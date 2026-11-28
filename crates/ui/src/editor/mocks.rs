@@ -9,13 +9,23 @@ use model::{
     FileKey, Projects, Source,
     fixtures::{FakeGit, PENSIVE_ROOT, SYNTAX_SAMPLE},
 };
-use theme::ActiveTheme;
+use theme::{ActiveTheme, Theme};
 
 use super::{Editor, Mode};
 
 pub(crate) fn mocks() -> Vec<Mock> {
     vec![
         Mock::new("editor", "syntax_changes", |window, cx| {
+            editor(Mode::Changes, Source::Uncommitted, window, cx)
+        })
+        .size(760., 390.),
+        Mock::new("editor", "syntax_changes_light", |window, cx| {
+            cx.set_global(Theme::pensive_light());
+            editor(Mode::Changes, Source::Uncommitted, window, cx)
+        })
+        .size(760., 390.),
+        Mock::new("editor", "syntax_changes_paper", |window, cx| {
+            cx.set_global(Theme::pensive_paper());
             editor(Mode::Changes, Source::Uncommitted, window, cx)
         })
         .size(760., 390.),
