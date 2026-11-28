@@ -3,6 +3,7 @@
 mod activity;
 mod breadcrumb;
 mod button;
+mod button_group;
 mod card;
 mod command_palette;
 mod diff;
@@ -47,11 +48,12 @@ use gpui::{App, ElementId, SharedString, StatefulInteractiveElement, Window};
 pub use activity::Activity;
 pub use breadcrumb::Breadcrumb;
 pub use button::{Button, ButtonStyle};
+pub use button_group::ButtonGroup;
 pub use card::Card;
 pub use command_palette::{
     CommandPalette, KeyHint, Leading, PaletteChip, PaletteEntry, PaletteSection, TrailingText,
 };
-pub use diff::{DiffRow, LineKind};
+pub use diff::{DiffRow, LINE_FILL, LineKind};
 pub use diff_stat::DiffStat;
 pub use fade_text::FadeText;
 #[cfg(feature = "mocks")]
@@ -133,6 +135,7 @@ pub fn mocks() -> Vec<mock::Mock> {
         scroll_to_change::mocks(),
         tab_strip::mocks(),
         button::mocks(),
+        button_group::mocks(),
         icon_button::mocks(),
         breadcrumb::mocks(),
         status_ring::mocks(),

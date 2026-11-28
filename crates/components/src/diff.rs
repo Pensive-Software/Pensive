@@ -6,6 +6,10 @@ use std::ops::Range;
 use gpui::{AnyElement, App, Hsla, Window, div, prelude::*};
 use theme::{ActiveTheme, ThemeColors, dp};
 
+/// How strongly a changed line's hue tints its row. A fold between changes uses it too, so it sits
+/// at the same strength.
+pub const LINE_FILL: f32 = 0.08;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     Context,
@@ -76,7 +80,7 @@ impl RenderOnce for DiffRow {
                     .min_w_0()
                     .pl_3()
                     .overflow_hidden()
-                    .when_some(hue, |code, hue| code.bg(hue.opacity(0.08)))
+                    .when_some(hue, |code, hue| code.bg(hue.opacity(LINE_FILL)))
                     .child(self.content),
             )
     }
