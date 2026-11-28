@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use components::{Button, DiffRow, IconName, LineKind};
+use components::{Button, ButtonGroup, ButtonStyle, DiffRow, IconName, LINE_FILL, LineKind};
 use gpui::{
     AnyElement, App, Context, CursorStyle, ElementId, ElementInputHandler, MouseButton, WeakEntity,
     Window, canvas, div, list, prelude::*,
@@ -174,33 +174,33 @@ impl Editor {
             .my_0p5()
             .px_2()
             .border_y_1()
-            .border_color(theme.colors.border_subtle)
-            .bg(theme.colors.surface_panel)
+            .border_color(theme.colors.accent_border)
+            .bg(theme.colors.accent_solid.opacity(LINE_FILL))
             .font_family(theme.fonts.ui.clone())
             .typeset(density.small)
-            .text_color(theme.colors.text_faint)
-            .when(down, |fold| {
-                fold.child(
-                    Button::new(id("down"), step.to_string())
-                        .icon(IconName::ArrowDown)
-                        .small()
-                        .on_click(reveal(lines.start..lines.start + step)),
-                )
-            })
-            .when(up, |fold| {
-                fold.child(
-                    Button::new(id("up"), step.to_string())
-                        .icon(IconName::ArrowUp)
-                        .small()
-                        .on_click(reveal(lines.end - step..lines.end)),
-                )
-            })
-            .child(
-                Button::new(id("all"), "All")
-                    .icon(IconName::ChevronsUpDown)
-                    .small()
-                    .on_click(reveal(lines.clone())),
-            )
+            .text_color(theme.colors.accent_fg)
+            .child(ButtonGroup::new(
+                [
+                    down.then(|| {
+                        Button::new(id("down"), step.to_string())
+                            .icon(IconName::ArrowDown)
+                            .on_click(reveal(lines.start..lines.start + step))
+                    }),
+                    up.then(|| {
+                        Button::new(id("up"), step.to_string())
+                            .icon(IconName::ArrowUp)
+                            .on_click(reveal(lines.end - step..lines.end))
+                    }),
+                    Some(
+                        Button::new(id("all"), "All")
+                            .icon(IconName::ChevronsUpDown)
+                            .on_click(reveal(lines.clone())),
+                    ),
+                ]
+                .into_iter()
+                .flatten()
+                .map(|button| button.style(ButtonStyle::Tinted).small()),
+            ))
             .child(div().pl_2().child(match lines.len() {
                 1 => "1 unchanged line".to_string(),
                 count => format!("{count} unchanged lines"),

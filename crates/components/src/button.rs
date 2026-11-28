@@ -17,6 +17,8 @@ pub enum ButtonStyle {
     Outline,
     /// The accent blue.
     Accent,
+    /// A faint accent fill and edge, for actions on an accent-tinted surface such as a fold.
+    Tinted,
 }
 
 struct Tone {
@@ -63,8 +65,24 @@ impl ButtonStyle {
                 divider: colors.accent_border,
                 hint: colors.accent_label.opacity(0.8),
             },
+            ButtonStyle::Tinted => Tone {
+                fill: colors.accent_solid.opacity(0.1),
+                hover: colors.accent_solid.opacity(0.2),
+                border: colors.accent_border,
+                label: colors.accent_fg,
+                divider: colors.accent_border,
+                hint: colors.accent_fg,
+            },
         }
     }
+}
+
+/// Where a button sits in a [`ButtonGroup`](crate::ButtonGroup): only the group's outer ends
+/// are rounded, and neighbors share the edge between them.
+#[derive(Clone, Copy)]
+pub(crate) struct Joined {
+    pub(crate) first: bool,
+    pub(crate) last: bool,
 }
 
 #[derive(IntoElement)]
@@ -76,6 +94,8 @@ pub struct Button {
     shortcut: Option<SharedString>,
     small: bool,
     disabled: bool,
+    hovered: bool,
+    pub(crate) joined: Option<Joined>,
     on_click: Option<Callback<()>>,
 }
 
@@ -89,6 +109,8 @@ impl Button {
             shortcut: None,
             small: false,
             disabled: false,
+            hovered: false,
+            joined: None,
             on_click: None,
         }
     }
@@ -121,6 +143,12 @@ impl Button {
         self
     }
 
+    /// Draws it as hovered, for a mock. The pointer does the same.
+    pub fn hovered(mut self, hovered: bool) -> Self {
+        self.hovered = hovered;
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(callback(handler));
         self
@@ -138,33 +166,48 @@ impl RenderOnce for Button {
                 colors.border_subtle,
                 colors.text_disabled,
             )
+        } else if self.hovered {
+            (tone.hover, tone.border, tone.label)
         } else {
             (tone.fill, tone.border, tone.label)
+        };
+        let radius = if self.small {
+            density.radius_sm
+        } else {
+            density.radius_md
+        };
+        let Joined { first, last } = self.joined.unwrap_or(Joined {
+            first: true,
+            last: true,
+        });
+        // A joined button is one segment of a group, so its icon sits closer to a short label.
+        let icon = |icon| match self.joined {
+            Some(_) => Icon::new(icon).exact_size(density.icon_sm - dp(2.)),
+            None => Icon::new(icon).size(IconSize::Small),
         };
         div()
             .id(self.id)
             .flex()
             .flex_none()
             .items_center()
-            .gap_2()
+            .when_else(
+                self.joined.is_some(),
+                |button| button.gap_1(),
+                |button| button.gap_2(),
+            )
             .h(if self.small { dp(24.) } else { dp(28.) })
             .when_else(self.small, |button| button.px_2(), |button| button.px_3())
-            .rounded(if self.small {
-                density.radius_sm
-            } else {
-                density.radius_md
-            })
-            .border_1()
+            .when(first, |button| button.rounded_l(radius).border_l_1())
+            .when(last, |button| button.rounded_r(radius))
+            .border_y_1()
+            .border_r_1()
             .border_color(border)
             .bg(fill)
             .text_color(label)
             .typeset(density.small)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .children(
-                self.icon
-                    .map(|icon| Icon::new(icon).size(IconSize::Small).color(label)),
-            )
+            .children(self.icon.map(|name| icon(name).color(label)))
             .child(self.label)
             .when(!self.disabled, |button| {
                 button
@@ -223,6 +266,6 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 )
                 .into_any_element()
         })
-        .size(1280., 320.),
+        .size(1280., 384.),
     ]
 }
