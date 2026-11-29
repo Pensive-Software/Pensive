@@ -55,7 +55,7 @@ pub struct ThemeColors {
     pub button_secondary: Hsla,
     /// The outline a switch keeps on and off, between `border` and `text_disabled`.
     pub control_outline: Hsla,
-    /// The edges of a success toast or tooltip.
+    /// The edges of a success toast or tooltip, drawn over its fill.
     pub success_outline: Hsla,
     /// The edges of a warning toast or tooltip.
     pub warning_outline: Hsla,

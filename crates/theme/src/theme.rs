@@ -407,10 +407,8 @@ mod tests {
     }
 
     #[test]
-    fn a_role_can_fade_a_name_and_lay_it_over_another() {
-        let theme = theme(
-            "[colors]\nselection = \"accent_solid 50%\"\nwarning_outline = \"text 50% over border\"",
-        );
+    fn a_role_can_fade_a_name() {
+        let theme = theme("[colors]\nselection = \"accent_solid 50%\"");
         let colors = &theme.colors;
         // Roles resolve to 8-bit hex, so a worked-out color rounds to the nearest step.
         let close = |a: Hsla, b: Hsla| {
@@ -420,10 +418,6 @@ mod tests {
                 .all(|channel| channel.abs() <= 1. / 255.)
         };
         assert!(close(colors.selection, colors.accent_solid.opacity(0.5)));
-        assert!(close(
-            colors.warning_outline,
-            colors.border.blend(colors.text.opacity(0.5))
-        ));
     }
 
     #[test]
