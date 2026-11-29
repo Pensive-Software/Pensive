@@ -1,6 +1,6 @@
 //! The language server backend: it starts rust-analyzer and tsgo over the Language Server
 //! Protocol, using a project's own or one on the `PATH`, and installing a pinned release into
-//! the user's cache when there's neither.
+//! a folder of its own when there's neither.
 
 mod install;
 mod protocol;
@@ -13,6 +13,7 @@ use std::{
     io::BufReader,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{PoisonError, RwLock},
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -24,35 +25,40 @@ use session::Session;
 
 #[derive(Debug)]
 pub struct LanguageServers {
-    /// Where installed servers go, when there's a cache folder.
-    cache: Option<PathBuf>,
+    /// Where servers are installed when a project has none, if anywhere.
+    folder: RwLock<Option<PathBuf>>,
     /// The `PATH`'s folders, where installed servers are looked for first.
     paths: Vec<PathBuf>,
 }
 
 impl LanguageServers {
-    pub fn new(cache: Option<PathBuf>, paths: Vec<PathBuf>) -> Self {
-        Self { cache, paths }
+    pub fn new(folder: Option<PathBuf>, paths: Vec<PathBuf>) -> Self {
+        Self {
+            folder: RwLock::new(folder),
+            paths,
+        }
     }
 
-    /// The `PATH` and the user's cache folder, as the environment names them.
+    /// The `PATH`, with nowhere to install a server until [`Self::set_folder`] names one.
     pub fn from_env() -> Self {
-        let var = std::env::var_os;
-        #[cfg(windows)]
-        let cache = var("LOCALAPPDATA").map(PathBuf::from);
-        #[cfg(target_os = "macos")]
-        let cache = var("HOME").map(|home| PathBuf::from(home).join("Library/Caches"));
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let cache = var("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".cache")));
-        let paths = var("PATH")
+        let paths = std::env::var_os("PATH")
             .map(|paths| std::env::split_paths(&paths).collect())
             .unwrap_or_default();
-        Self::new(
-            cache.map(|cache| cache.join("Pensive").join("language-servers")),
-            paths,
-        )
+        Self::new(None, paths)
+    }
+
+    /// Where servers are installed.
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.folder
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Installs servers into `folder` from now on. A server already running keeps going from
+    /// where it was.
+    pub fn set_folder(&self, folder: Option<PathBuf>) {
+        *self.folder.write().unwrap_or_else(PoisonError::into_inner) = folder;
     }
 }
 
@@ -75,13 +81,14 @@ impl LanguageServerBackend for LanguageServers {
         let command = match kind.discover(worktree, &self.paths) {
             Some(command) if install::runs(&command.program, worktree) => command,
             _ => {
-                let Some(cache) = &self.cache else {
+                let Some(folder) = self.folder() else {
                     bail!(
-                        "{} isn't installed, and there's no cache folder to install it in",
+                        "{} isn't installed, and there's no folder to install it in. Set \
+                         cache.folder in settings.toml to choose one",
                         kind.program()
                     );
                 };
-                Installs::new(cache.clone())
+                Installs::new(folder)
                     .install_for(kind)
                     .with_context(|| format!("Couldn't set up {} support", kind.label()))?
             }
