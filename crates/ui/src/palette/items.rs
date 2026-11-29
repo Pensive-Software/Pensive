@@ -159,7 +159,8 @@ fn setting_item(row: &SettingRow, matches: Vec<Range<usize>>) -> Item {
     }
 }
 
-/// Switching to work opens its project. Checking out the branch waits on the Git backend.
+/// Switching to a branch checks it out in its project's main worktree. Switching to a worktree
+/// opens its project.
 fn work_item(
     query: &Query,
     work: Work,
@@ -179,12 +180,19 @@ fn work_item(
     if let Some(detail) = detail {
         entry = entry.detail(detail);
     }
-    Item {
-        entry,
-        action: Action::Open {
+    let action = match work.kind {
+        WorkKind::Branch => Action::Switch {
+            project: work.project,
+            branch: work.name,
+        },
+        WorkKind::Main | WorkKind::Linked(_) => Action::Open {
             project: work.project,
             new_window: false,
         },
+    };
+    Item {
+        entry,
+        action,
         secondary: Action::Open {
             project: work.project,
             new_window: true,

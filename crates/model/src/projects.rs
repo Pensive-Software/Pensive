@@ -574,6 +574,62 @@ impl Projects {
         })
     }
 
+    /// Checks out `branch` in `worktree`, then reads the project's branches and the worktree's
+    /// files again. Git refuses rather than overwrite uncommitted changes.
+    pub fn switch_branch(
+        &mut self,
+        project: ProjectId,
+        worktree: &Path,
+        branch: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let switch = self.write(
+            worktree,
+            "Couldn't switch branch",
+            cx,
+            move |git, worktree| git.switch_branch(worktree, &branch),
+        );
+        self.after_branch_change(project, worktree, switch, cx)
+    }
+
+    /// Starts a branch named `name` where `worktree` is and checks it out, as
+    /// [`Self::switch_branch`] does.
+    pub fn create_branch(
+        &mut self,
+        project: ProjectId,
+        worktree: &Path,
+        name: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let create = self.write(
+            worktree,
+            "Couldn't create branch",
+            cx,
+            move |git, worktree| git.create_branch(worktree, &name),
+        );
+        self.after_branch_change(project, worktree, create, cx)
+    }
+
+    /// Waits for `change`, then reads what a new branch changes besides the changes, which the
+    /// write reads itself.
+    fn after_branch_change(
+        &mut self,
+        project: ProjectId,
+        worktree: &Path,
+        change: Task<Result<()>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let worktree = worktree.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let changed = change.await;
+            this.update(cx, |this, cx| {
+                this.read_repository(project, cx).detach();
+                this.read_files(worktree, cx).detach();
+            })?;
+            changed
+        })
+    }
+
     /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
     /// made, then reads the changes again whether or not Git accepted it. A failure is reported
     /// under `title` and returned.

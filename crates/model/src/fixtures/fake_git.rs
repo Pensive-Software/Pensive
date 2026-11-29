@@ -1,10 +1,11 @@
 //! A `GitBackend` that answers from the sample repositories instead of running Git, and keeps
-//! saved files, staging, commits and what's been pushed and pulled in memory.
+//! saved files, staging, commits, branches and what's been pushed and pulled in memory.
 
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::SystemTime,
 };
 
 use anyhow::{Result, bail};
@@ -12,7 +13,7 @@ use gpui::SharedString;
 
 use super::changes;
 use crate::{
-    Changes, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, FixtureGap,
+    Branch, Changes, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, FixtureGap,
     GitBackend, PROJECT_FILE, Repository, Source, Upstream, Version, WorktreeFiles,
 };
 
@@ -35,7 +36,8 @@ command = "cargo mocks"
 
 #[derive(Debug)]
 pub struct FakeGit {
-    repositories: Vec<Repository>,
+    /// The samples, with the branches created and checked out since.
+    repositories: Mutex<Vec<Repository>>,
     /// Whether the main worktrees have the sample changes. Without them nothing has changed.
     sample_changes: bool,
     /// Files written in the main worktrees, over the samples.
@@ -62,10 +64,12 @@ struct MadeCommit {
 impl Default for FakeGit {
     fn default() -> Self {
         Self {
-            repositories: super::repositories()
-                .into_iter()
-                .map(|(repository, _)| repository)
-                .collect(),
+            repositories: Mutex::new(
+                super::repositories()
+                    .into_iter()
+                    .map(|(repository, _)| repository)
+                    .collect(),
+            ),
             sample_changes: true,
             saved: Mutex::default(),
             staged: Mutex::default(),
@@ -92,6 +96,16 @@ impl FakeGit {
         } else {
             Err(FixtureGap(format!("{} has no sample versions", path.display())).into())
         }
+    }
+
+    /// Refuses, as Git does, to change branch while a merge is left to finish.
+    fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
+        let changes = self.changes(worktree, 0)?;
+        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
+        if changes.uncommitted.iter().any(conflicted) {
+            bail!("a merge is left to finish");
+        }
+        Ok(())
     }
 
     /// The versions of the file at `path` in the commit with `sha`, if it was made here, with
@@ -124,6 +138,8 @@ impl FakeGit {
 impl GitBackend for FakeGit {
     fn repository(&self, path: &Path) -> Result<Repository> {
         self.repositories
+            .lock()
+            .expect("not poisoned")
             .iter()
             .find(|repository| {
                 repository
@@ -357,6 +373,61 @@ impl GitBackend for FakeGit {
             .or_default()
             .extend(changes.commits.into_iter().map(|commit| commit.sha));
         Ok(())
+    }
+
+    /// Checks out `branch`. The worktree keeps its sample changes whichever branch it's on.
+    fn switch_branch(&self, worktree: &Path, branch: &str) -> Result<()> {
+        self.refuse_mid_merge(worktree)?;
+        let mut repositories = self.repositories.lock().expect("not poisoned");
+        let repository = repositories
+            .iter_mut()
+            .find(|repository| repository.worktrees.iter().any(|it| it.path == worktree))
+            .ok_or_else(|| FixtureGap(format!("{} has no sample", worktree.display())))?;
+        if !repository.branches.iter().any(|it| it.name == branch) {
+            bail!("there's no branch named {branch}");
+        }
+        let elsewhere = repository
+            .worktrees
+            .iter()
+            .find(|it| it.path != worktree && it.branch.as_deref() == Some(branch));
+        if let Some(elsewhere) = elsewhere {
+            bail!("{branch} is checked out at {}", elsewhere.path.display());
+        }
+        let checked_out = repository
+            .worktrees
+            .iter_mut()
+            .find(|it| it.path == worktree)
+            .expect("found above");
+        checked_out.branch = Some(branch.to_owned().into());
+        Ok(())
+    }
+
+    fn create_branch(&self, worktree: &Path, name: &str) -> Result<()> {
+        self.refuse_mid_merge(worktree)?;
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            bail!("{name:?} isn't a valid branch name");
+        }
+        let repository = self.repository(worktree)?;
+        if repository.branches.iter().any(|it| it.name == name) {
+            bail!("a branch named {name} already exists");
+        }
+        let last_commit = repository
+            .worktrees
+            .iter()
+            .find(|it| it.path == worktree)
+            .map_or(SystemTime::UNIX_EPOCH, |it| it.last_change);
+        self.repositories
+            .lock()
+            .expect("not poisoned")
+            .iter_mut()
+            .find(|it| it.root == repository.root)
+            .expect("read above")
+            .branches
+            .push(Branch {
+                name: name.to_owned().into(),
+                last_commit,
+            });
+        self.switch_branch(worktree, name)
     }
 }
 

@@ -7,8 +7,8 @@ mod results;
 
 use components::{CommandPalette, PaletteChip, PaletteSection};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, Subscription, Window,
-    actions, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, SharedString,
+    Subscription, Window, actions, div, prelude::*,
 };
 use model::{Notice, Notices, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,7 @@ actions!(
         PreviousTab,
         Confirm,
         ConfirmSecondary,
+        CreateBranch,
         Dismiss,
     ]
 );
@@ -47,6 +48,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("shift-tab", PreviousTab, Some(CONTEXT), cx),
         key_binding("enter", Confirm, Some(CONTEXT), cx),
         key_binding("secondary-enter", ConfirmSecondary, Some(CONTEXT), cx),
+        key_binding("secondary-n", CreateBranch, Some(CONTEXT), cx),
         key_binding("escape", Dismiss, Some(CONTEXT), cx),
     ]);
 }
@@ -124,6 +126,16 @@ pub(crate) enum Action {
     Step(&'static str),
     OpenSettings,
     OpenFolder,
+    /// Checks out a branch that isn't checked out anywhere.
+    Switch {
+        project: ProjectId,
+        branch: SharedString,
+    },
+    /// Starts a branch named after the query, where the project's main worktree is.
+    CreateBranch {
+        project: ProjectId,
+        name: SharedString,
+    },
     /// Goes to the commit message.
     Commit,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
@@ -144,6 +156,16 @@ pub enum PaletteEvent {
         category: Option<&'static settings::Category>,
     },
     OpenFolder,
+    /// Shows the project, checked out on `branch`.
+    Switch {
+        project: ProjectId,
+        branch: SharedString,
+    },
+    /// Shows the project, on a new branch named `name`.
+    CreateBranch {
+        project: ProjectId,
+        name: SharedString,
+    },
     /// Closes the palette on the project's commit message.
     Commit,
     /// Closes the palette and fetches, pulls or pushes the project.
@@ -328,6 +350,15 @@ impl PaletteView {
         self.activate(self.selected, true, cx);
     }
 
+    /// Ctrl N: the row that creates a branch from the query, wherever it is in the results.
+    fn create_branch(&mut self, _: &CreateBranch, _: &mut Window, cx: &mut Context<Self>) {
+        let mut items = self.results(cx).into_items();
+        let create = items.position(|item| matches!(item.action, Action::CreateBranch { .. }));
+        if let Some(index) = create {
+            self.activate(index, false, cx);
+        }
+    }
+
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(PaletteEvent::Dismiss);
     }
@@ -361,6 +392,10 @@ impl PaletteView {
             Action::Step(key) => self.step_setting(key, 1, cx),
             Action::OpenSettings => cx.emit(PaletteEvent::OpenSettings { category: None }),
             Action::OpenFolder => cx.emit(PaletteEvent::OpenFolder),
+            Action::Switch { project, branch } => cx.emit(PaletteEvent::Switch { project, branch }),
+            Action::CreateBranch { project, name } => {
+                cx.emit(PaletteEvent::CreateBranch { project, name })
+            }
             Action::Commit => cx.emit(PaletteEvent::Commit),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             // The palette's scrim would cover the toast, so it closes.
@@ -533,6 +568,7 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::confirm_secondary))
+            .on_action(cx.listener(Self::create_branch))
             .on_action(cx.listener(Self::dismiss))
             .capture_action(cx.listener(Self::narrow))
             .capture_action(cx.listener(Self::previous_choice))

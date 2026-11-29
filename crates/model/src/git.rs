@@ -60,6 +60,15 @@ pub trait GitBackend: Send + Sync + Debug {
     /// Sends the branch's commits to its upstream, setting one up on the repository's remote when
     /// the branch has none.
     fn push(&self, worktree: &Path) -> Result<()>;
+
+    /// Checks out `branch` in the worktree. Uncommitted changes come along, and Git refuses when
+    /// they'd be overwritten, when the branch is checked out in another worktree, or while a merge
+    /// is left to finish.
+    fn switch_branch(&self, worktree: &Path, branch: &str) -> Result<()>;
+
+    /// Starts a branch named `name` where the worktree is, and checks it out. Fails when the name
+    /// is taken or isn't one Git allows.
+    fn create_branch(&self, worktree: &Path, name: &str) -> Result<()>;
 }
 
 /// A repository as Git reports it.

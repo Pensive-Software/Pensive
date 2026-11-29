@@ -12,7 +12,7 @@ use crate::{
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
 /// is one. Its repository needs a remote to push to. The checks write a file, change what's
-/// staged, commit and push.
+/// staged, commit, push, and create and switch branches.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     a_written_file_reads_back(backend, worktree);
@@ -23,6 +23,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     files_are_what_is_on_disk(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
+    a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
@@ -210,6 +211,48 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
     pulled.unwrap();
     let upstream = backend.changes(worktree, 0).unwrap().upstream.unwrap();
     assert_eq!(upstream.behind, 0, "the pull left commits behind");
+}
+
+/// A new branch is checked out where it starts, and switching back returns to the first one. A
+/// taken name and a branch checked out in another worktree are refused, and so is any change of
+/// branch while a merge is left to finish.
+fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, worktree: &Path) {
+    let branch = || {
+        let repository = backend.repository(worktree).unwrap();
+        repository.worktrees[0].branch.clone()
+    };
+    let first = branch().expect("the worktree is on a branch");
+    let conflicted = backend
+        .changes(worktree, 0)
+        .unwrap()
+        .uncommitted
+        .iter()
+        .any(|file| file.status() == FileStatus::Conflicted);
+    let created = backend.create_branch(worktree, "contract/new");
+    if conflicted {
+        assert!(
+            created.is_err(),
+            "changed branch with a merge left to finish"
+        );
+        return;
+    }
+    created.unwrap();
+    assert_eq!(branch().as_deref(), Some("contract/new"));
+    assert!(
+        backend.create_branch(worktree, "contract/new").is_err(),
+        "created a branch whose name is taken"
+    );
+    let repository = backend.repository(worktree).unwrap();
+    let linked = repository.worktrees[1].branch.clone();
+    let linked = linked.expect("the linked worktree is on a branch");
+    assert!(
+        backend.switch_branch(worktree, &linked).is_err(),
+        "checked out {linked}, which another worktree has"
+    );
+    backend.switch_branch(worktree, &first).unwrap();
+    assert_eq!(branch(), Some(first));
+    let branches = backend.repository(worktree).unwrap().branches;
+    assert!(branches.iter().any(|branch| branch.name == "contract/new"));
 }
 
 /// Both versions of `file`, checked against its status: a new file has no old version, a deleted

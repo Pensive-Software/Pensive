@@ -1,5 +1,6 @@
 //! A `GitBackend` that runs the `git` command line.
 
+mod branches;
 mod changes;
 mod command;
 mod commit;
@@ -93,6 +94,14 @@ impl GitBackend for GitCli {
 
     fn push(&self, worktree: &Path) -> Result<()> {
         remote::push(self, worktree)
+    }
+
+    fn switch_branch(&self, worktree: &Path, branch: &str) -> Result<()> {
+        branches::switch_branch(self, worktree, branch)
+    }
+
+    fn create_branch(&self, worktree: &Path, name: &str) -> Result<()> {
+        branches::create_branch(self, worktree, name)
     }
 }
 

@@ -701,6 +701,37 @@ impl ProjectView {
         }
     }
 
+    /// Checks out `branch`, creating it first when `create`, then shows its changes from the
+    /// top. Git's refusal shows in the notices.
+    pub(crate) fn change_branch(
+        &mut self,
+        branch: SharedString,
+        create: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (project, worktree) = (self.project, self.worktree.clone());
+        let change = self.projects.update(cx, |projects, cx| {
+            if create {
+                projects.create_branch(project, &worktree, branch, cx)
+            } else {
+                projects.switch_branch(project, &worktree, branch, cx)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if change.await.is_ok() {
+                this.update(cx, |this, cx| {
+                    this.open_commit = None;
+                    this.selected = None;
+                    this.select_first(cx);
+                    this.show_selected(cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// Shows the Changes panel with the commit message focused, as the palette's Commit does.
     pub(crate) fn focus_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_panel(Panel::Changes, cx);
