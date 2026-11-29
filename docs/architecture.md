@@ -14,7 +14,7 @@ Pensive is a Cargo workspace. A crate can only use the crates it lists as depend
 | `language` | Language catalog, provider selection and syntax tokens. Java syntax is portable, and desktop builds also include Tree-sitter grammars. | `text` |
 | `git` | The Git backend, which runs the `git` command line. | `model` |
 | `config` | The config folder backend, which reads, writes and watches the settings and theme files. | `model` |
-| `lsp` | The language server backend, which starts rust-analyzer and tsgo over the Language Server Protocol, and installs a pinned release of either when the machine has none. | `model`, `text` |
+| `lsp` | The language server backend, which starts rust-analyzer and tsgo over the Language Server Protocol, from pinned releases it installs in a cache folder of its own. | `model`, `text` |
 | `settings` | Declared settings, and the store that holds the settings file's text and the values in it. It does no I/O. | |
 | `theme` | Color, type and spacing roles, with user themes and the appearance settings. | `settings` |
 | `mock` | Named mock states for views, rendered without a window. | `theme`, `assets` |

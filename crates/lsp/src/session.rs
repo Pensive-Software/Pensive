@@ -611,7 +611,13 @@ impl Inner {
             .ok();
         // Asked for before the server said which features it has.
         let backlog = std::mem::take(&mut state.backlog);
-        for message in backlog {
+        let identifier = state.capabilities["diagnosticProvider"].get("identifier");
+        for mut message in backlog {
+            if message["method"] == "textDocument/diagnostic"
+                && let Some(identifier) = identifier
+            {
+                message["params"]["identifier"] = identifier.clone();
+            }
             let feature = match message["method"].as_str() {
                 Some("textDocument/diagnostic") => Some("diagnosticProvider"),
                 Some("textDocument/hover") => Some("hoverProvider"),

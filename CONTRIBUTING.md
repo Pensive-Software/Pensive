@@ -75,7 +75,7 @@ The entry also adds Pensive to your app launcher. The launcher runs `pensive` fr
 | System libraries | Your OS's desktop and graphics stack | Your package manager (step 2) |
 | Git, 2.36 or newer | Runs every Git command Pensive makes, so it must be on your `PATH` | You, or your package manager. macOS includes it with Xcode |
 | Trunk | Builds Pensive for the browser and serves it | You, with `cargo install trunk --locked` |
-| rust-analyzer and tsgo | Language servers for Rust and for JavaScript and TypeScript, which report problems, types and docs in the files you review | A project's own tsgo or one on your `PATH` if it runs. Otherwise Pensive downloads the release it pins, checks its checksum and keeps it in your user cache folder, under `Pensive/language-servers`. To keep them somewhere else, pick a Cache folder in Settings, under Storage, and they go in its `language-servers` folder |
+| rust-analyzer and tsgo | Language servers for Rust and for JavaScript and TypeScript, which report problems, types and docs in the files you review | Nothing to install: Pensive downloads the release it pins, checks its checksum and keeps it in your user cache folder, under `Pensive/language-servers`. It never runs a server from a project or your `PATH`, since a repository under review could plant one. To keep them somewhere else, pick a Cache folder in Settings, under Storage, and they go in its `language-servers` folder |
 
 ## Inspecting dependencies in a debugger
 

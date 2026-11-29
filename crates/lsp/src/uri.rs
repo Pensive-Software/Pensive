@@ -9,16 +9,33 @@ pub(crate) fn folder_uri(path: &Path) -> Result<String> {
     let Some(text) = path.to_str() else {
         bail!("{} isn't valid UTF-8", path.display());
     };
-    let text = text.replace('\\', "/");
-    // Windows' verbatim prefix, as `canonicalize` adds.
-    let text = text.strip_prefix("//?/").unwrap_or(&text);
-    let text = text.trim_end_matches('/');
     if !path.is_absolute() {
         bail!("{} isn't an absolute path", path.display());
     }
-    // A Windows path starts with its drive letter, which a URI puts after a slash.
-    let slash = if text.starts_with('/') { "" } else { "/" };
-    Ok(format!("file://{slash}{}", encode(text)))
+    let text = text.replace('\\', "/");
+    let text = text.trim_end_matches('/');
+    if cfg!(windows) {
+        // A share, such as `\\wsl.localhost\Ubuntu`, is the URI's host, in either spelling.
+        // Windows' verbatim prefix, as `canonicalize` adds, comes off a drive's path.
+        if let Some(share) = text.strip_prefix("//?/UNC/").or_else(|| {
+            text.strip_prefix("//")
+                .filter(|rest| !rest.starts_with("?/"))
+        }) {
+            return Ok(format!("file://{}", encode(share)));
+        }
+        let drive = text.strip_prefix("//?/").unwrap_or(text);
+        // It starts with its drive letter, which a URI puts after a slash.
+        return Ok(format!("file:///{}", encode(drive)));
+    }
+    // The root keeps its slash.
+    Ok(format!(
+        "file://{}",
+        if text.is_empty() {
+            "/".into()
+        } else {
+            encode(text)
+        }
+    ))
 }
 
 /// The URI of the file at `path`, relative to the folder at `root`.
@@ -96,6 +113,18 @@ mod tests {
         let file = file_uri(&root, Path::new("src/naïve #1.rs")).unwrap();
         assert_eq!(file, format!("{expected}/src/na%C3%AFve%20%231.rs"));
         assert!(folder_uri(Path::new("relative")).is_err());
+        if cfg!(windows) {
+            for (path, uri) in [
+                (r"\\?\C:\Projects\app", "file:///C:/Projects/app"),
+                (
+                    r"\\wsl.localhost\Ubuntu\home\sam\app",
+                    "file://wsl.localhost/Ubuntu/home/sam/app",
+                ),
+                (r"\\?\UNC\server\share\app\", "file://server/share/app"),
+            ] {
+                assert_eq!(folder_uri(Path::new(path)).unwrap(), uri, "{path}");
+            }
+        }
 
         let sent = key("file:///C:/Projects/my%20app/src/main.rs");
         for spelling in [

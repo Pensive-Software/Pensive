@@ -23,7 +23,7 @@ static FOLDER: Setting<Option<Folder>> = Setting {
         unset: |cx| {
             cx.try_global::<DefaultFolder>()
                 .and_then(|folder| folder.0.clone())
-                .unwrap_or_else(|| "None".into())
+                .unwrap_or_else(|| "Not set".into())
         },
     },
 };
@@ -97,7 +97,7 @@ mod tests {
 
     #[gpui::test]
     fn servers_install_in_the_cache_folder_and_a_relative_one_is_ignored(cx: &mut TestAppContext) {
-        let servers = Arc::new(lsp::LanguageServers::new(None, Vec::new()));
+        let servers = Arc::new(lsp::LanguageServers::default());
         let by_default = default().as_deref().map(language_servers);
         cx.update(|cx| init(servers.clone(), cx));
         assert_eq!(servers.folder(), by_default);

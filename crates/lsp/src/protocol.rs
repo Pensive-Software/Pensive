@@ -207,44 +207,14 @@ const MAX_LABEL_CHARS: usize = 48;
 pub(crate) fn compact_label(full_type: &str) -> String {
     let text = full_type.trim();
     let chars: Vec<_> = text.chars().collect();
-    let mut stack = Vec::new();
-    let mut groups = Vec::new();
-    let mut quote = None;
-    let mut escaped = false;
-    let mut depth = 0;
-    for (i, &ch) in chars.iter().enumerate() {
-        if let Some(delimiter) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == delimiter {
-                quote = None;
-            }
-            continue;
+    // A quote that never closes wasn't one, so the brackets are read again without it.
+    let mut not_quotes = Vec::new();
+    let (groups, depth) = loop {
+        match bracket_groups(&chars, &not_quotes) {
+            Ok(found) => break found,
+            Err(quote) => not_quotes.push(quote),
         }
-        if matches!(ch, '\'' | '"' | '`') {
-            quote = Some(ch);
-            continue;
-        }
-        if let Some(close) = match ch {
-            '<' => Some('>'),
-            '{' => Some('}'),
-            '[' => Some(']'),
-            '(' => Some(')'),
-            _ => None,
-        } {
-            stack.push((i, close));
-            depth = depth.max(stack.len());
-        } else if !(ch == '>' && i > 0 && chars[i - 1] == '=')
-            && stack.last().is_some_and(|(_, close)| *close == ch)
-            && let Some((start, _)) = stack.pop()
-            && stack.is_empty()
-            && i > start + 1
-        {
-            groups.push(start..i);
-        }
-    }
+    };
     if chars.len() <= MAX_LABEL_CHARS && depth <= 2 && !text.contains(['\n', '\r']) {
         return text.into();
     }
@@ -266,6 +236,68 @@ pub(crate) fn compact_label(full_type: &str) -> String {
     } else {
         compact
     }
+}
+
+/// The outermost bracket groups in `chars`, each from its opening bracket to its closing one,
+/// and how deep brackets nest. Brackets in quotes don't count, though the characters at
+/// `not_quotes` don't start one. A quote that never closes is the error, with where it starts.
+fn bracket_groups(
+    chars: &[char],
+    not_quotes: &[usize],
+) -> Result<(Vec<Range<usize>>, usize), usize> {
+    let mut stack = Vec::new();
+    let mut groups = Vec::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut depth = 0;
+    for (i, &ch) in chars.iter().enumerate() {
+        if let Some((_, delimiter)) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '\'' | '"' | '`') && !not_quotes.contains(&i) && !lifetime(chars, i) {
+            quote = Some((i, ch));
+            continue;
+        }
+        if let Some(close) = match ch {
+            '<' => Some('>'),
+            '{' => Some('}'),
+            '[' => Some(']'),
+            '(' => Some(')'),
+            _ => None,
+        } {
+            stack.push((i, close));
+            depth = depth.max(stack.len());
+        } else if !(ch == '>' && i > 0 && matches!(chars[i - 1], '=' | '-'))
+            && stack.last().is_some_and(|(_, close)| *close == ch)
+            && let Some((start, _)) = stack.pop()
+            && stack.is_empty()
+            && i > start + 1
+        {
+            groups.push(start..i);
+        }
+    }
+    match quote {
+        Some((start, _)) => Err(start),
+        None => Ok((groups, depth)),
+    }
+}
+
+/// Whether the `'` at `i` starts a Rust lifetime, such as `'static`, rather than a quote: a name
+/// follows it, and no `'` right after the name closes it.
+fn lifetime(chars: &[char], i: usize) -> bool {
+    let name = |ch: &char| ch.is_alphanumeric() || *ch == '_';
+    chars[i] == '\''
+        && chars
+            .get(i + 1)
+            .is_some_and(|ch| ch.is_alphabetic() || *ch == '_')
+        && chars[i + 1..].iter().find(|ch| !name(ch)) != Some(&'\'')
 }
 
 #[cfg(test)]
@@ -351,6 +383,24 @@ mod tests {
             ": Promise<…>"
         );
         assert_eq!(compact_label(": {\n id: string;\n}"), ": {…}");
+        // An arrow closes nothing, and a lifetime opens no quote.
+        assert_eq!(
+            compact_label(": Arc<dyn Fn(Request) -> Result<Response, Error> + Send + Sync>"),
+            ": Arc<…>"
+        );
+        assert_eq!(
+            compact_label(": HashMap<&'static str, Vec<Box<dyn Fn() + Send + 'static>>>"),
+            ": HashMap<…>"
+        );
+        // Quotes still hide their brackets, and one left open is read as text.
+        assert_eq!(
+            compact_label(": Record<\"a>\", Map<string, Set<number>>>"),
+            ": Record<…>"
+        );
+        assert_eq!(
+            compact_label(": Wrapper<\"open, Map<K, Set<V>>>"),
+            ": Wrapper<…>"
+        );
         let long = format!(": {}", "変数".repeat(50));
         assert_eq!(compact_label(&long).chars().count(), MAX_LABEL_CHARS);
         assert!(compact_label(&long).ends_with('…'));

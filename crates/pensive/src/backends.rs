@@ -37,7 +37,7 @@ pub fn startup() -> Startup {
     // Until Pensive remembers projects, they come from the command line.
     let paths = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let git = Arc::new(git::GitCli::from_env());
-    let language_servers = Arc::new(lsp::LanguageServers::from_env());
+    let language_servers = Arc::new(lsp::LanguageServers::default());
     Startup {
         projects: Projects::new(git.clone()),
         paths,

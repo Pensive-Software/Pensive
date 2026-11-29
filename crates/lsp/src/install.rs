@@ -1,4 +1,4 @@
-//! Servers Pensive installs itself, when a machine has none: pinned releases, verified by
+//! The servers Pensive runs, which it installs itself: pinned releases, verified by
 //! checksum, unpacked into a cache shared by every project and every running Pensive, and
 //! published whole or not at all. No package manager, Node or toolchain is needed.
 
@@ -6,7 +6,6 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -158,36 +157,6 @@ fn target() -> Result<&'static str> {
         ("linux", "x86_64") if !cfg!(target_env = "musl") => Ok("x86_64-unknown-linux-gnu"),
         ("linux", "aarch64") if !cfg!(target_env = "musl") => Ok("aarch64-unknown-linux-gnu"),
         (os, arch) => bail!("Pensive can't install language servers on {os}/{arch}"),
-    }
-}
-
-/// Whether `program --version` succeeds within a few seconds. rustup's `rust-analyzer` proxy
-/// is on the `PATH` even without the component, and fails.
-pub(crate) fn runs(program: &Path, root: &Path) -> bool {
-    let mut command = Command::new(program);
-    command
-        .arg("--version")
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    crate::hide_window(&mut command);
-    let Ok(mut child) = command.spawn() else {
-        return false;
-    };
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if started.elapsed() < Duration::from_secs(5) => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                child.kill().ok();
-                child.wait().ok();
-                return false;
-            }
-        }
     }
 }
 

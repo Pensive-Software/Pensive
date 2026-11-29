@@ -14,12 +14,17 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use futures::channel::{mpsc, oneshot};
+use futures::{
+    FutureExt,
+    channel::{mpsc, oneshot},
+    future,
+};
 use text::TextSnapshot;
 
 use crate::{
     Diagnostic, DiagnosticSeverity, FileEvent, FixtureGap, Hover, InlayHint, InlayHintKind,
     LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile, Stamped, Started,
+    Starting,
 };
 
 /// Its one server's provider ID.
@@ -40,22 +45,24 @@ impl LanguageServerBackend for FakeLanguageServers {
         }]
     }
 
-    fn start(&self, _worktree: &Path, provider: &str) -> Result<Started> {
+    fn start(&self, _worktree: &Path, provider: &str) -> Starting {
         if provider != FAKE_SERVER {
-            return Err(FixtureGap(format!(
+            return future::ready(Err(FixtureGap(format!(
                 "FakeLanguageServers has no server called {provider}"
             ))
-            .into());
+            .into()))
+            .boxed();
         }
         // It never stops, so the sender goes with the session.
         let (stop, stopped) = oneshot::channel();
-        Ok(Started {
+        future::ready(Ok(Started {
             session: Arc::new(FakeSession {
                 open: Arc::default(),
                 _stop: Mutex::new(Some(stop)),
             }),
             stopped,
-        })
+        }))
+        .boxed()
     }
 }
 

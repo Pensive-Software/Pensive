@@ -34,6 +34,7 @@ pub use language::{TokenRole, TokenSpan};
 pub use language_server::{
     Diagnostic, DiagnosticSeverity, FileEvent, Hover, InlayHint, InlayHintKind,
     LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile, Stamped, Started,
+    Starting,
 };
 pub use notice::{FixtureGap, Notice, Origin, Severity};
 pub use notices::{Held, Notices};

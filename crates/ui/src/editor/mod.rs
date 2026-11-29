@@ -120,6 +120,7 @@ impl Editor {
         self._document = document.as_ref().map(|document| {
             cx.observe(document, |this, _, cx| {
                 this.clamp_selection(cx);
+                this.follow_text_under_hover(cx);
                 if this.row_input != this.row_input(cx) {
                     this.update_rows(cx);
                 } else {
@@ -880,6 +881,23 @@ mod tests {
         cx.executor().advance_clock(hover::HOVER_DELAY);
         cx.run_until_parked();
         assert!(editor.read_with(cx, |editor, _| editor.hover.is_none()));
+
+        // A change to the text, as a reload makes, closes the card. An offset from lines painted
+        // before it that's now past the end opens none.
+        editor.update(cx, |editor, cx| {
+            editor.hover(call + 1, gpui::Pixels::ZERO, cx)
+        });
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.hover.is_some()));
+        let document = editor.read_with(cx, |editor, _| editor.document.clone().unwrap());
+        document.update(cx, |document, cx| document.edit(0..0, "// ", cx));
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.hover.is_none()));
+        editor.update(cx, |editor, cx| {
+            let past_the_end = editor.text(cx).unwrap().len_bytes() + 10;
+            editor.hover(past_the_end, gpui::Pixels::ZERO, cx);
+            assert!(editor.hover.is_none());
+        });
     }
 
     fn token_at(

@@ -18,6 +18,7 @@ use anyhow::{Result, anyhow};
 use futures::{
     FutureExt,
     channel::{mpsc, oneshot},
+    future::BoxFuture,
 };
 use text::{SourceStamp, TextSnapshot};
 
@@ -32,17 +33,20 @@ pub struct ServerProvider {
     pub languages: Vec<String>,
 }
 
-/// Starting a server blocks, so models run it off the UI thread. A running session answers
-/// without blocking: its replies and events arrive on channels.
+/// Nothing it does blocks: starting a server answers once it's running, and a running session's
+/// replies and events arrive on channels.
 pub trait LanguageServerBackend: Send + Sync + Debug {
     /// Every server it can start.
     fn providers(&self) -> Vec<ServerProvider>;
 
-    /// Starts the server `provider` names for the worktree at `worktree`. Blocks while the server
-    /// is found, or installed when it isn't, and its process starts. It then initializes in the
-    /// background, and files opened meanwhile wait for it.
-    fn start(&self, worktree: &Path, provider: &str) -> Result<Started>;
+    /// Starts the server `provider` names for the worktree at `worktree`, answering once it's
+    /// installed, which can take minutes the first time, and its process runs. It then
+    /// initializes in the background, and files opened meanwhile wait for it.
+    fn start(&self, worktree: &Path, provider: &str) -> Starting;
 }
+
+/// A server starting.
+pub type Starting = BoxFuture<'static, Result<Started>>;
 
 /// A session that just started.
 pub struct Started {

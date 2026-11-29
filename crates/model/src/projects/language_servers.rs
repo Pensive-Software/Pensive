@@ -138,9 +138,9 @@ impl Projects {
             .sessions
             .insert(key.clone(), Slot::Starting(vec![document.downgrade()]));
         let (worktree, provider) = key.clone();
-        let start = servers.backend.call(
+        let start = servers.backend.wait(
             format!("Couldn't start {label}"),
-            move |backend| backend.start(&worktree, &provider),
+            |backend| backend.start(&worktree, &provider),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -181,6 +181,7 @@ impl Projects {
             .sessions
             .insert(key.clone(), Slot::Running(session.clone()));
         let provider = key.1.clone();
+        let running = Arc::downgrade(&session);
         cx.spawn(async move |this, cx| {
             // A session dropped without stopping says nothing.
             let Ok(reason) = stopped.await else {
@@ -193,8 +194,13 @@ impl Projects {
                 detail: Some(reason.into()),
             };
             this.update(cx, |this, cx| {
-                if let Some(servers) = &mut this.language_servers {
-                    servers.sessions.insert(key, Slot::Failed);
+                // A server started since, as for a file opened before this was heard, keeps
+                // its slot.
+                if let Some(servers) = &mut this.language_servers
+                    && let Some(slot) = servers.sessions.get_mut(&key)
+                    && matches!(slot, Slot::Running(session) if running.ptr_eq(&Arc::downgrade(session)))
+                {
+                    *slot = Slot::Failed;
                 }
                 Notices::post(notice, cx);
             })
@@ -206,5 +212,128 @@ impl Projects {
                 document.attach_language_server(&provider, &session, cx)
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use futures::{
+        FutureExt,
+        channel::{mpsc, oneshot},
+    };
+    use gpui::{AppContext as _, TestAppContext};
+    use text::TextSnapshot;
+
+    use super::*;
+    use crate::{
+        FileEvent, FileKey, SessionFile, Source, Starting,
+        fixtures::{FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT},
+    };
+
+    /// The fake's server, which starts when a test lets it and stops when told.
+    #[derive(Debug, Default)]
+    struct Controlled {
+        /// What lets each start finish.
+        gates: Mutex<Vec<oneshot::Sender<()>>>,
+        /// Each session's running flag, and what says it stopped.
+        stops: Mutex<Vec<(Arc<AtomicBool>, oneshot::Sender<String>)>>,
+    }
+
+    impl LanguageServerBackend for Controlled {
+        fn providers(&self) -> Vec<ServerProvider> {
+            FakeLanguageServers.providers()
+        }
+
+        fn start(&self, worktree: &Path, provider: &str) -> Starting {
+            let starting = FakeLanguageServers.start(worktree, provider);
+            let (gate, opened) = oneshot::channel();
+            self.gates.lock().unwrap().push(gate);
+            let running = Arc::new(AtomicBool::new(true));
+            let (stop, stopped) = oneshot::channel();
+            self.stops.lock().unwrap().push((running.clone(), stop));
+            async move {
+                opened.await.ok();
+                let session = starting.await?.session;
+                Ok(Started {
+                    session: Arc::new(Stoppable { session, running }),
+                    stopped,
+                })
+            }
+            .boxed()
+        }
+    }
+
+    struct Stoppable {
+        session: Arc<dyn LanguageSession>,
+        running: Arc<AtomicBool>,
+    }
+
+    impl LanguageSession for Stoppable {
+        fn open(
+            &self,
+            path: &Path,
+            language: &str,
+            text: TextSnapshot,
+        ) -> Result<(Box<dyn SessionFile>, mpsc::UnboundedReceiver<FileEvent>)> {
+            self.session.open(path, language, text)
+        }
+
+        fn is_running(&self) -> bool {
+            self.running.load(Ordering::Acquire)
+        }
+    }
+
+    #[gpui::test]
+    async fn a_restarted_server_survives_hearing_the_last_one_stopped(cx: &mut TestAppContext) {
+        let servers = Arc::new(Controlled::default());
+        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        projects.update(cx, |projects, cx| {
+            projects.set_language_servers(servers.clone(), cx)
+        });
+        let open = async |path: &str, cx: &mut TestAppContext| {
+            let key = FileKey {
+                source: Source::Uncommitted,
+                path: path.into(),
+            };
+            projects
+                .update(cx, |projects, cx| {
+                    projects.open_document(PENSIVE_ROOT.into(), key.clone(), cx)
+                })
+                .await
+                .unwrap();
+            cx.run_until_parked();
+            projects.read_with(cx, |projects, _| {
+                projects
+                    .document(Path::new(PENSIVE_ROOT), &key)
+                    .unwrap()
+                    .clone()
+            })
+        };
+        // Lets the oldest start still waiting finish.
+        let release = || servers.gates.lock().unwrap().remove(0).send(()).unwrap();
+
+        let first = open(LANGUAGE_SAMPLE, cx).await;
+        release();
+        cx.run_until_parked();
+        first.read_with(cx, |document, _| {
+            assert_eq!(document.language_server(), Some(FAKE_SERVER));
+        });
+
+        // It stops, and a file opens before Pensive hears, which starts another.
+        let (running, stop) = servers.stops.lock().unwrap().remove(0);
+        running.store(false, Ordering::Release);
+        let second = open("crates/components/src/palette/row.rs", cx).await;
+        stop.send("It crashed.".into()).unwrap();
+        cx.run_until_parked();
+        release();
+        cx.run_until_parked();
+        second.read_with(cx, |document, _| {
+            assert_eq!(document.language_server(), Some(FAKE_SERVER));
+        });
     }
 }

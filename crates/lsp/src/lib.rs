@@ -1,6 +1,6 @@
 //! The language server backend: it starts rust-analyzer and tsgo over the Language Server
-//! Protocol, using a project's own or one on the `PATH`, and installing a pinned release into
-//! a folder of its own when there's neither.
+//! Protocol, from the pinned releases it installs in a folder of its own. A server in a project,
+//! such as one in `node_modules`, never runs, as a repository under review could plant one.
 
 mod install;
 mod protocol;
@@ -14,37 +14,28 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{PoisonError, RwLock},
+    thread,
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use model::{LanguageServerBackend, ServerProvider, Started};
+use futures::{FutureExt, channel::oneshot, future};
+use model::{LanguageServerBackend, ServerProvider, Started, Starting};
 
 use install::Installs;
 use servers::ServerKind;
 use session::Session;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LanguageServers {
-    /// Where servers are installed when a project has none, if anywhere.
+    /// Where servers are installed, if anywhere.
     folder: RwLock<Option<PathBuf>>,
-    /// The `PATH`'s folders, where installed servers are looked for first.
-    paths: Vec<PathBuf>,
 }
 
 impl LanguageServers {
-    pub fn new(folder: Option<PathBuf>, paths: Vec<PathBuf>) -> Self {
+    pub fn new(folder: Option<PathBuf>) -> Self {
         Self {
             folder: RwLock::new(folder),
-            paths,
         }
-    }
-
-    /// The `PATH`, with nowhere to install a server until [`Self::set_folder`] names one.
-    pub fn from_env() -> Self {
-        let paths = std::env::var_os("PATH")
-            .map(|paths| std::env::split_paths(&paths).collect())
-            .unwrap_or_default();
-        Self::new(None, paths)
     }
 
     /// Where servers are installed.
@@ -74,47 +65,67 @@ impl LanguageServerBackend for LanguageServers {
             .collect()
     }
 
-    fn start(&self, worktree: &Path, provider: &str) -> Result<Started> {
-        let kind = ServerKind::named(provider)
-            .ok_or_else(|| anyhow!("Pensive doesn't know a language server called {provider}"))?;
-        let root_uri = uri::folder_uri(worktree)?;
-        let command = match kind.discover(worktree, &self.paths) {
-            Some(command) if install::runs(&command.program, worktree) => command,
-            _ => {
-                let Some(folder) = self.folder() else {
-                    bail!(
-                        "{} isn't installed, and there's no folder to install it in. Set \
-                         cache.folder in settings.toml to choose one",
-                        kind.program()
-                    );
-                };
-                Installs::new(folder)
-                    .install_for(kind)
-                    .with_context(|| format!("Couldn't set up {} support", kind.label()))?
-            }
+    /// Installing can wait minutes for a download or another Pensive's install, so it runs on a
+    /// thread of its own rather than holding one other work needs.
+    fn start(&self, worktree: &Path, provider: &str) -> Starting {
+        let Some(kind) = ServerKind::named(provider) else {
+            return future::ready(Err(anyhow!(
+                "Pensive doesn't know a language server called {provider}"
+            )))
+            .boxed();
         };
-        let mut process = Command::new(&command.program);
-        process
-            .args(&command.args)
-            .current_dir(worktree)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        hide_window(&mut process);
-        let mut child = process
-            .spawn()
-            .with_context(|| format!("Couldn't run {}", command.program.display()))?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            bail!("{} has no standard input or output", kind.program());
-        };
-        Session::start(
-            kind.program(),
-            root_uri,
-            BufReader::new(stdout),
-            stdin,
-            Some(child),
-        )
+        let (worktree, folder) = (worktree.to_path_buf(), self.folder());
+        let (answer, answered) = oneshot::channel();
+        let spawned = thread::Builder::new()
+            .name(format!("{} start", kind.program()))
+            .spawn(move || {
+                answer.send(start(kind, &worktree, folder)).ok();
+            });
+        if let Err(error) = spawned {
+            return future::ready(Err(error.into())).boxed();
+        }
+        async move {
+            answered
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("{} stopped starting", kind.program())))
+        }
+        .boxed()
     }
+}
+
+/// Installs `kind` into `folder` when it isn't there, and starts it for `worktree`.
+fn start(kind: ServerKind, worktree: &Path, folder: Option<PathBuf>) -> Result<Started> {
+    let root_uri = uri::folder_uri(worktree)?;
+    let Some(folder) = folder else {
+        bail!(
+            "There's no folder to install {} in. Set cache.folder in settings.toml to choose one",
+            kind.program()
+        );
+    };
+    let command = Installs::new(folder)
+        .install_for(kind)
+        .with_context(|| format!("Couldn't set up {} support", kind.label()))?;
+    let mut process = Command::new(&command.program);
+    process
+        .args(&command.args)
+        .current_dir(worktree)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_window(&mut process);
+    let mut child = process
+        .spawn()
+        .with_context(|| format!("Couldn't run {}", command.program.display()))?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        bail!("{} has no standard input or output", kind.program());
+    };
+    Session::start(
+        kind.program(),
+        root_uri,
+        BufReader::new(stdout),
+        stdin,
+        Some(child),
+    )
 }
 
 /// Keeps a console program from opening a window on Windows.

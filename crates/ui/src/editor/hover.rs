@@ -18,6 +18,8 @@ const LEAVE_DELAY: Duration = Duration::from_millis(250);
 pub(super) struct HoverState {
     /// The byte under the pointer.
     pub offset: usize,
+    /// The revision of the text `offset` is in.
+    revision: usize,
     pub line: usize,
     /// Where the card's left edge goes, from the editor's.
     pub x: Pixels,
@@ -43,7 +45,13 @@ impl Editor {
         let Some(document) = self.document.clone() else {
             return;
         };
-        let text = document.read(cx).text();
+        let document_now = document.read(cx);
+        let text = document_now.text();
+        // Where lines were painted can be from before the text changed.
+        if offset > text.len_bytes() || text.char_to_byte(text.byte_to_char(offset)) != offset {
+            return;
+        }
+        let revision = document_now.snapshot().stamp().revision;
         let line = text.byte_to_line(offset);
         let range = word_at(text, offset);
         let task = cx.spawn(async move |this, cx| {
@@ -74,6 +82,7 @@ impl Editor {
         // Replacing the hover drops its task, so an older answer can't land on it.
         self.hover = Some(HoverState {
             offset,
+            revision,
             line,
             x,
             range,
@@ -117,6 +126,21 @@ impl Editor {
                 hover.leaving = None;
             }
         } else {
+            self.clear_hover(cx);
+        }
+    }
+
+    /// Closes the card once the text it's about changes, as when the file reloads.
+    pub(super) fn follow_text_under_hover(&mut self, cx: &mut Context<Self>) {
+        let revision = self
+            .document
+            .as_ref()
+            .map(|document| document.read(cx).snapshot().stamp().revision);
+        if self
+            .hover
+            .as_ref()
+            .is_some_and(|hover| Some(hover.revision) != revision)
+        {
             self.clear_hover(cx);
         }
     }
@@ -242,31 +266,66 @@ fn blocks(markdown: &str) -> Vec<HoverBlock> {
     blocks
 }
 
-/// A line of markdown without its inline markup.
+/// A line of markdown without its inline markup. Code shows as written, and a link as its text.
 fn plain(line: &str) -> String {
     let line = line.trim_start_matches('#').trim_start();
+    let chars: Vec<_> = line.chars().collect();
     let mut plain = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        i += 1;
         match c {
-            '\\' => plain.extend(chars.next()),
-            '`' => {}
-            '*' | '_' if chars.peek() == Some(&c) => {
-                chars.next();
+            '\\' => {
+                plain.extend(chars.get(i));
+                i += 1;
             }
-            // A link shows its text: `[text](target)`.
-            ']' if chars.peek() == Some(&'(') => {
-                for c in chars.by_ref() {
-                    if c == ')' {
-                        break;
-                    }
+            '`' => {
+                let run = |at: usize| chars[at..].iter().take_while(|&&c| c == '`').count();
+                let ticks = 1 + run(i);
+                let start = i + ticks - 1;
+                // A span closes at the next run of as many backticks.
+                let mut end = start;
+                while end < chars.len() && !(chars[end] == '`' && run(end) == ticks) {
+                    end += if chars[end] == '`' { run(end) } else { 1 };
+                }
+                if end < chars.len() {
+                    let code: String = chars[start..end].iter().collect();
+                    let padded = code.len() > 2 && code.starts_with(' ') && code.ends_with(' ');
+                    plain.push_str(if padded {
+                        &code[1..code.len() - 1]
+                    } else {
+                        &code
+                    });
+                    i = end + ticks;
+                } else {
+                    plain.extend(&chars[i - 1..start]);
+                    i = start;
                 }
             }
-            '[' => {}
+            '*' | '_' if chars.get(i) == Some(&c) => i += 1,
+            // A link shows its text: `[text](target)`.
+            '[' => match link(&chars[i..]) {
+                Some((text, length)) => {
+                    plain.push_str(&self::plain(&text));
+                    i += length;
+                }
+                None => plain.push('['),
+            },
             c => plain.push(c),
         }
     }
     plain
+}
+
+/// The text of the link `chars` starts with, just after its `[`, and how many characters the
+/// rest of the link takes.
+fn link(chars: &[char]) -> Option<(String, usize)> {
+    let close = chars.iter().position(|&c| c == ']')?;
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let end = close + 1 + chars[close + 1..].iter().position(|&c| c == ')')?;
+    Some((chars[..close].iter().collect(), end + 1))
 }
 
 #[cfg(test)]
@@ -285,6 +344,12 @@ mod tests {
                 HoverBlock::Text("Returns the answer, see Answer. It never panics.".into()),
                 HoverBlock::Text("- first\n- second".into()),
             ]
+        );
+        assert_eq!(
+            blocks("Calls `__init__` on a `[u8; 4]`, or ``a `b` c``, in [a] list."),
+            [HoverBlock::Text(
+                "Calls __init__ on a [u8; 4], or a `b` c, in [a] list.".into()
+            )]
         );
         assert_eq!(
             blocks("plain\\_text with 2 * 3"),

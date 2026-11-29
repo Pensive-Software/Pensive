@@ -234,6 +234,16 @@ fn server_requests_are_answered_and_refreshes_reach_each_file() {
 }
 
 #[test]
+fn a_pull_asked_for_before_the_server_initializes_names_its_identifier() {
+    let (Started { session, .. }, mut peer) = connect();
+    let source = SourceId::default();
+    let (_file, _events) = open(session.as_ref(), &snapshot(&source, 0, "bad"));
+    peer.initialize(json!({"diagnosticProvider": {"identifier": "rust"}}));
+    let pull = peer.expect("textDocument/diagnostic");
+    assert_eq!(pull["params"]["identifier"], "rust");
+}
+
+#[test]
 fn dropping_a_reply_cancels_its_request_and_a_pull_is_asked_after_each_edit() {
     let (Started { session, .. }, mut peer) = connect();
     peer.initialize(
@@ -362,7 +372,13 @@ impl LanguageServerBackend for PipedServers {
         }]
     }
 
-    fn start(&self, worktree: &Path, provider: &str) -> anyhow::Result<Started> {
+    fn start(&self, worktree: &Path, provider: &str) -> Starting {
+        futures::future::ready(self.start_now(worktree, provider)).boxed()
+    }
+}
+
+impl PipedServers {
+    fn start_now(&self, worktree: &Path, provider: &str) -> anyhow::Result<Started> {
         if provider != "piped" {
             bail!("no server called {provider}");
         }
@@ -400,7 +416,7 @@ fn a_session_keeps_the_contract() {
 
 #[test]
 fn the_backend_offers_each_server_for_its_languages_and_no_other() {
-    let backend = LanguageServers::new(None, Vec::new());
+    let backend = LanguageServers::new(None);
     let providers = backend.providers();
     let ids: Vec<_> = providers
         .iter()
@@ -409,14 +425,12 @@ fn the_backend_offers_each_server_for_its_languages_and_no_other() {
     assert_eq!(ids, ["rust-analyzer", "tsgo"]);
     assert_eq!(providers[1].languages, ["typescript", "tsx", "javascript"]);
     let worktree = tempfile::tempdir().unwrap();
-    assert!(backend.start(worktree.path(), "no-such-server").is_err());
-    // Nothing on the PATH and nowhere to install it.
-    let error = backend
-        .start(worktree.path(), "rust-analyzer")
+    assert!(block_on(backend.start(worktree.path(), "no-such-server")).is_err());
+    let error = block_on(backend.start(worktree.path(), "rust-analyzer"))
         .err()
         .unwrap();
     assert!(
-        error.to_string().contains("no folder to install it in"),
+        error.to_string().contains("no folder to install"),
         "{error}"
     );
 }
@@ -447,7 +461,7 @@ fn wait_for<T>(
 #[ignore = "runs the real servers; set PENSIVE_LSP_SMOKE_CACHE to a cache folder, which may download them"]
 fn real_servers_report_problems_hints_and_hovers() {
     let cache = std::env::var_os("PENSIVE_LSP_SMOKE_CACHE").expect("a cache folder");
-    let backend = LanguageServers::new(Some(cache.into()), Vec::new());
+    let backend = LanguageServers::new(Some(cache.into()));
     let folder = tempfile::tempdir().unwrap();
     let cases = [
         (
@@ -482,7 +496,7 @@ fn real_servers_report_problems_hints_and_hovers() {
             .unwrap();
         }
         std::fs::write(root.join(path), source).unwrap();
-        let Started { session, .. } = backend.start(&root, provider).unwrap();
+        let Started { session, .. } = block_on(backend.start(&root, provider)).unwrap();
         let text = snapshot(&SourceId::default(), 0, source);
         let (file, mut events) = session.open(Path::new(path), language, text).unwrap();
         let wrong = source.find("wrong").unwrap();

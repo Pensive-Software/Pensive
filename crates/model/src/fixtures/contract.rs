@@ -45,10 +45,10 @@ pub fn language_server(
 ) {
     providers_are_distinct(backend, provider);
     assert!(
-        backend.start(worktree, "no-such-server").is_err(),
+        block_on(backend.start(worktree, "no-such-server")).is_err(),
         "an unknown server starts"
     );
-    let Started { session, .. } = backend.start(worktree, provider).unwrap();
+    let Started { session, .. } = block_on(backend.start(worktree, provider)).unwrap();
     assert!(session.is_running());
     let source = SourceId::default();
     let snapshot = |revision, text: &str| {
