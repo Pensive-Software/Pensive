@@ -145,6 +145,7 @@ fn setting_item(row: &SettingRow, matches: Vec<Range<usize>>) -> Item {
     let control = setting_control(setting, &row.state);
     let hint = match &row.state {
         ControlState::Toggle(_) => KeyHint::new("Enter", "Toggle"),
+        ControlState::Folder { .. } => KeyHint::new("Enter", "Choose"),
         _ => KeyHint::new("←→", "Change"),
     };
     Item {

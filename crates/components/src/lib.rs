@@ -10,6 +10,7 @@ mod diff;
 mod diff_stat;
 mod fade_text;
 mod file_icon;
+mod folder_field;
 #[cfg(feature = "mocks")]
 mod gallery;
 mod hover_card;
@@ -60,6 +61,7 @@ pub use diff::{DiffRow, LineKind};
 pub use diff_stat::DiffStat;
 pub use fade_text::FadeText;
 pub use file_icon::FileIcon;
+pub use folder_field::FolderField;
 #[cfg(feature = "mocks")]
 pub use gallery::Gallery;
 pub use hover_card::{HoverBlock, HoverCard};
@@ -135,6 +137,7 @@ pub fn mocks() -> Vec<mock::Mock> {
         notice_list::mocks(),
         toggle::mocks(),
         select::mocks(),
+        folder_field::mocks(),
         segmented_control::mocks(),
         stepper::mocks(),
         activity::mocks(),
