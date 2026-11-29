@@ -38,6 +38,9 @@ pub struct SelectAction {
 
 impl Global for Settings {}
 
+/// The table a project's settings file names its repository in, which isn't a setting.
+pub const PROJECT_TABLE: &str = "project";
+
 /// A settings file's text, and the values in it that are valid for a declared setting, by dotted
 /// key.
 #[derive(Default)]
@@ -115,7 +118,7 @@ impl Settings {
                 .map(|key| format!("Two settings are declared with the key `{key}`"))
                 .collect();
             let mut file = std::mem::take(&mut settings.user);
-            problems.extend(settings.read(&mut file, source, cx));
+            problems.extend(settings.read(&mut file, source, false, cx));
             settings.user = file;
             problems
         })
@@ -127,10 +130,15 @@ impl Settings {
         cx.default_global::<Settings>();
         Settings::update_global(cx, |settings, cx| {
             let mut file = settings.projects.remove(&project).unwrap_or_default();
-            let problems = settings.read(&mut file, source, cx);
+            let problems = settings.read(&mut file, source, true, cx);
             settings.projects.insert(project, file);
             problems
         })
+    }
+
+    /// The projects that have settings of their own, by id.
+    pub fn projects(&self) -> impl Iterator<Item = usize> + '_ {
+        self.projects.keys().copied()
     }
 
     /// Where edits go. Everywhere unless the Settings window shows a project's settings.
@@ -145,12 +153,16 @@ impl Settings {
         }
     }
 
-    /// Keeps `source` in `file`, and its values when it's valid TOML.
-    fn read(&self, file: &mut File, source: &str, cx: &App) -> Vec<String> {
+    /// Keeps `source` in `file`, and its values when it's valid TOML. A project's file names its
+    /// repository in its `PROJECT_TABLE`, which is left out.
+    fn read(&self, file: &mut File, source: &str, project: bool, cx: &App) -> Vec<String> {
         file.source = source.to_string();
         let mut problems = Vec::new();
         match source.parse::<toml::Table>() {
-            Ok(table) => {
+            Ok(mut table) => {
+                if project {
+                    table.remove(PROJECT_TABLE);
+                }
                 let mut values = HashMap::new();
                 self.read_table(table, "", &mut values, &mut problems, cx);
                 file.values = values;
@@ -359,7 +371,7 @@ mod tests {
             ..Default::default()
         };
         let mut file = File::default();
-        let problems = settings.read(&mut file, source, cx);
+        let problems = settings.read(&mut file, source, false, cx);
         settings.user = file;
         (settings, problems)
     }
@@ -488,7 +500,7 @@ mod tests {
         cx.update(|cx| {
             let (mut settings, _) = settings("density = \"dense\"", cx);
             let mut file = std::mem::take(&mut settings.user);
-            let problems = settings.read(&mut file, "density = ", cx);
+            let problems = settings.read(&mut file, "density = ", false, cx);
             settings.user = file;
             assert_eq!(problems.len(), 1);
             assert_eq!(

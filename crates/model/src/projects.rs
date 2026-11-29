@@ -606,6 +606,23 @@ impl Projects {
             .spawn(async move { written.await? })
     }
 
+    /// Keeps `project_id` in the Git config of `id`'s repository, off the UI thread, so its settings
+    /// file finds it wherever it's moved.
+    pub fn set_project_id(&mut self, id: ProjectId, project_id: String, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.iter_mut().find(|project| project.id == id) else {
+            return;
+        };
+        project.repository.identity.id = Some(project_id.clone());
+        let root = project.repository.root.clone();
+        self.git
+            .call(
+                "Couldn't keep the project's id in its Git config",
+                move |git| git.set_project_id(&root, &project_id),
+                cx,
+            )
+            .detach();
+    }
+
     pub fn project(&self, id: ProjectId) -> Option<&Project> {
         self.projects.iter().find(|project| project.id == id)
     }
@@ -636,6 +653,7 @@ impl Projects {
                 root,
                 worktrees,
                 branches,
+                ..
             } = &project.repository;
             work.extend(worktrees.iter().map(|worktree| Work {
                 project: project.id,
@@ -693,7 +711,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Notices, Staging,
+        Identity, Notices, Staging,
         fixtures::{self, FakeGit},
     };
 
@@ -721,6 +739,7 @@ mod tests {
                 last_change: opened,
             }],
             branches: Vec::new(),
+            identity: Identity::default(),
         };
         projects.add(repository, opened);
         let day = Duration::from_secs(24 * 60 * 60);
@@ -745,6 +764,7 @@ mod tests {
             root: "~/code/new".into(),
             worktrees: Vec::new(),
             branches: Vec::new(),
+            identity: Identity::default(),
         };
         let id = projects.add(repository, SystemTime::UNIX_EPOCH);
         assert!(!taken.contains(&id), "{id:?} was taken");
@@ -779,6 +799,7 @@ mod tests {
             root: root.clone(),
             worktrees: Vec::new(),
             branches: Vec::new(),
+            identity: Identity::default(),
         };
         let project = projects.update(cx, |projects, _| projects.add(before, opened));
         projects.update(cx, |projects, cx| projects.refresh(project, root, cx));

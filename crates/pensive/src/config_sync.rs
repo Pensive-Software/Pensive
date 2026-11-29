@@ -4,13 +4,13 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{App, AppContext, Entity};
-use model::{ConfigBackend, ConfigEvent, ConfigFiles, Notice, Notices, Origin, Severity};
+use model::{ConfigBackend, ConfigEvent, ConfigFiles, Notice, Notices, Origin, Projects, Severity};
 use settings::{SelectAction, Settings};
 use theme::{ActiveTheme, UserThemes};
 
 /// Loads the config files through `backend` and keeps them loaded. Call it after every crate has
 /// declared its settings.
-pub fn init(backend: Arc<dyn ConfigBackend>, cx: &mut App) {
+pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mut App) {
     let files = cx.new(|_| ConfigFiles::new(backend));
     cx.subscribe(&files, |files, event, cx| match event {
         ConfigEvent::SettingsRead => {
@@ -19,6 +19,8 @@ pub fn init(backend: Arc<dyn ConfigBackend>, cx: &mut App) {
             let problems = Settings::load(&source, cx);
             warn("Setting ignored", problems, cx);
         }
+        // Project files load once the projects they belong to are open.
+        ConfigEvent::ProjectsRead => {}
         ConfigEvent::ThemesRead => {
             let files = files.read(cx);
             let (themes, folder) = (files.themes.clone(), files.themes_folder.clone());
@@ -46,6 +48,7 @@ pub fn init(backend: Arc<dyn ConfigBackend>, cx: &mut App) {
         }),
     };
     Settings::add_action(theme::THEME.key, duplicate, cx);
+    crate::project_files::init(files.clone(), projects, cx);
     files.update(cx, |files, cx| files.load(cx));
 }
 
@@ -70,7 +73,7 @@ fn apply_theme(cx: &mut App) {
 
 /// One warning per problem, each with `title`. The same problem on a later load counts as a
 /// repeat.
-fn warn(title: &'static str, problems: impl IntoIterator<Item = String>, cx: &mut App) {
+pub(crate) fn warn(title: &'static str, problems: impl IntoIterator<Item = String>, cx: &mut App) {
     for problem in problems {
         let notice = Notice {
             severity: Severity::Warning,
@@ -85,18 +88,66 @@ fn warn(title: &'static str, problems: impl IntoIterator<Item = String>, cx: &mu
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use model::fixtures::FakeConfig;
+    use model::fixtures::{FakeConfig, PENSIVE};
+    use settings::Scope;
 
     use super::*;
 
     /// The app's globals, kept in step with `config` as the app keeps them.
-    fn synced(config: &Arc<FakeConfig>, cx: &mut TestAppContext) {
+    /// The app's globals, kept in step with `config` as the app keeps them, with the sample
+    /// projects open.
+    fn synced(config: &Arc<FakeConfig>, cx: &mut TestAppContext) -> Entity<Projects> {
+        let projects = cx.new(|_| model::fixtures::projects());
         cx.update(|cx| {
             theme::init(cx);
             ui::init(cx);
-            init(config.clone(), cx);
+            init(config.clone(), projects.clone(), cx);
         });
         cx.run_until_parked();
+        projects
+    }
+
+    #[gpui::test]
+    fn a_project_file_applies_in_its_project_and_records_the_repository(cx: &mut TestAppContext) {
+        let config = Arc::new(FakeConfig::new("", &[]));
+        let text = "theme = \"pensive-paper\"\n\n[project]\npath = \"~/Projects/pensive\"\n";
+        config.edit_project("mine", text);
+        let projects = synced(&config, cx);
+        cx.update(|cx| {
+            Scope::Project(PENSIVE.0).read(cx);
+            assert_eq!(theme::THEME.get(cx), "pensive-paper");
+            Scope::Everywhere.read(cx);
+            assert_eq!(theme::THEME.get(cx), "pensive-dark");
+        });
+        let id = projects.read_with(cx, |projects, _| {
+            let project = projects.project(PENSIVE).unwrap();
+            project.repository.identity.id.clone().unwrap()
+        });
+        let saved = config.read_projects().unwrap();
+        let (_, saved) = saved.iter().find(|(name, _)| name == "mine").unwrap();
+        assert!(saved.contains(&format!("id = \"{id}\"")), "{saved}");
+        assert!(saved.contains("first_commit = "), "{saved}");
+    }
+
+    #[gpui::test]
+    fn the_first_edit_in_a_project_starts_its_file(cx: &mut TestAppContext) {
+        let config = Arc::new(FakeConfig::new("", &[]));
+        synced(&config, cx);
+        cx.update(|cx| {
+            Settings::edit_in(Scope::Project(PENSIVE.0), cx);
+            let density = cx.global::<Settings>().find("density").unwrap();
+            density.step(1, cx);
+        });
+        cx.run_until_parked();
+        let saved = config.read_projects().unwrap();
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        let (name, text) = &saved[0];
+        assert_eq!(name, "pensive");
+        assert!(
+            text.contains("[project]") && text.contains("density = "),
+            "{text}"
+        );
+        assert_eq!(config.settings(), "");
     }
 
     #[gpui::test]
