@@ -165,6 +165,11 @@ pub(crate) fn mocks() -> Vec<Mock> {
             theme::apply(cx);
             window(untouched, w, cx)
         }),
+        mock_window::mock("settings", "project_changes_density", |w, cx| {
+            Settings::load_project(PENSIVE.0, "density = \"dense\"\n", cx);
+            theme::apply(cx);
+            window(|view, cx| view.jump_to(SIZE, None, cx), w, cx)
+        }),
         mock_window::fixed("settings", "dense", |w, cx| {
             cx.set_global(DensityPreset::Dense.density());
             window(untouched, w, cx)
