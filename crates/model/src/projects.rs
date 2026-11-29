@@ -13,8 +13,8 @@ use gpui::{AppContext as _, Context, Entity, SharedString, Subscription, Task};
 
 use crate::{
     Backend, Changes, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Notice, Notices,
-    Origin, PROJECT_FILE, Repository, RunConfig, Source, Version, WorktreeFiles, clock,
-    document::Contents, queue::Queue, run_configs,
+    Origin, PROJECT_FILE, PROJECT_THEMES, Repository, RunConfig, Source, Version, WorktreeFiles,
+    clock, document::Contents, queue::Queue, run_configs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -105,6 +105,9 @@ pub struct Projects {
     files: HashMap<PathBuf, Arc<WorktreeFiles>>,
     /// Each project's run configurations, once read.
     run_configs: HashMap<ProjectId, Vec<RunConfig>>,
+    /// The themes each project shares in `PROJECT_THEMES`, as each file's name without `.toml`
+    /// and its text.
+    themes: HashMap<ProjectId, Vec<(String, String)>>,
     _saves: Vec<Subscription>,
 }
 
@@ -125,6 +128,7 @@ impl Projects {
             earlier: HashMap::new(),
             files: HashMap::new(),
             run_configs: HashMap::new(),
+            themes: HashMap::new(),
             _saves: Vec::new(),
         }
     }
@@ -230,6 +234,42 @@ impl Projects {
     }
 
     /// The run configurations `project` saves, once read. None until then.
+    /// The themes `project` shares, once they're read.
+    pub fn themes(&self, project: ProjectId) -> Option<&[(String, String)]> {
+        self.themes.get(&project).map(Vec::as_slice)
+    }
+
+    /// Reads the themes in `project`'s `PROJECT_THEMES` again, off the UI thread.
+    pub fn read_themes(&mut self, project: ProjectId, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let Some(root) = self.project(project).map(|it| it.repository.root.clone()) else {
+            return Task::ready(Ok(()));
+        };
+        let read = self.git.call(
+            format!("Couldn't read {PROJECT_THEMES}"),
+            move |git| git.read_folder(&root, Path::new(PROJECT_THEMES)),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let themes = read
+                .await?
+                .into_iter()
+                .filter(|(path, _)| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "toml")
+                })
+                .filter_map(|(path, text)| {
+                    Some((path.file_stem()?.to_string_lossy().into_owned(), text))
+                })
+                .collect();
+            this.update(cx, |this, cx| {
+                if this.themes.get(&project) != Some(&themes) {
+                    this.themes.insert(project, themes);
+                    cx.notify();
+                }
+            })
+        })
+    }
+
     pub fn run_configs(&self, project: ProjectId) -> &[RunConfig] {
         self.run_configs.get(&project).map_or(&[], Vec::as_slice)
     }

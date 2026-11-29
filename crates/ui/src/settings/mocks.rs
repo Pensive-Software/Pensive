@@ -2,7 +2,9 @@
 
 use gpui::{AnyView, App, Context, Window};
 use mock::Mock;
-use model::fixtures::PENSIVE;
+use std::path::Path;
+
+use model::fixtures::{PENSIVE, SAMPLE_PROJECT_THEME};
 use settings::Settings;
 use theme::DensityPreset;
 
@@ -169,6 +171,23 @@ pub(crate) fn mocks() -> Vec<Mock> {
             Settings::load_project(PENSIVE.0, "density = \"dense\"\n", cx);
             theme::apply(cx);
             window(|view, cx| view.jump_to(SIZE, None, cx), w, cx)
+        }),
+        mock_window::mock("settings", "project_theme", |w, cx| {
+            cx.set_global(model::Desktop {
+                home: Some("~".into()),
+                file_manager: "Files".into(),
+            });
+            let theme = ("team-dusk".to_string(), SAMPLE_PROJECT_THEME.to_string());
+            let folder = Path::new("~/Projects/pensive").join(model::PROJECT_THEMES);
+            cx.default_global::<theme::UserThemes>().load_project(
+                PENSIVE.0,
+                "pensive".into(),
+                [theme],
+                folder,
+            );
+            Settings::load_project(PENSIVE.0, "theme = \"pensive/team-dusk\"\n", cx);
+            theme::apply(cx);
+            window(untouched, w, cx)
         }),
         mock_window::fixed("settings", "dense", |w, cx| {
             cx.set_global(DensityPreset::Dense.density());

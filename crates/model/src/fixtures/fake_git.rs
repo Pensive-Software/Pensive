@@ -33,6 +33,18 @@ name = "mocks"
 command = "cargo mocks"
 "#;
 
+/// A theme the pensive sample shares in `.pensive/themes/team-dusk.toml`.
+pub const SAMPLE_PROJECT_THEME: &str = r##"# The team's theme, shared in the repository.
+extends = "pensive-dark"
+
+[palette]
+gray_1 = "#11131a"
+gray_2 = "#161925"
+gray_3 = "#1d2130"
+blue = "#7aa2f7"
+purple = "#bb9af7"
+"##;
+
 #[derive(Debug)]
 pub struct FakeGit {
     repositories: Vec<Repository>,
@@ -248,6 +260,26 @@ impl GitBackend for FakeGit {
         };
         Ok(changes::versions(worktree, &key, None)
             .map_or(Version::Missing, |versions| versions.new))
+    }
+
+    /// The pensive sample's shared theme, and the files saved in `folder`.
+    fn read_folder(&self, worktree: &Path, folder: &Path) -> Result<Vec<(PathBuf, String)>> {
+        self.repository(worktree)?;
+        let mut files: Vec<_> = self
+            .saved
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .filter(|((saved_in, path), _)| saved_in == worktree && path.parent() == Some(folder))
+            .map(|((_, path), text)| (path.clone(), text.clone()))
+            .collect();
+        let sample = Path::new(".pensive/themes/team-dusk.toml");
+        if worktree == Path::new(super::PENSIVE_ROOT) && sample.parent() == Some(folder) {
+            files.push((sample.into(), SAMPLE_PROJECT_THEME.into()));
+        }
+        files.sort();
+        files.dedup_by(|a, b| a.0 == b.0);
+        Ok(files)
     }
 
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()> {

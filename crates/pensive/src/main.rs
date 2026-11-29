@@ -6,6 +6,7 @@ mod desktop;
 #[cfg(all(feature = "demo", not(target_family = "wasm")))]
 mod mock_thumbnails;
 mod project_files;
+mod project_themes;
 
 use gpui::{App, AppContext};
 use model::Notices;

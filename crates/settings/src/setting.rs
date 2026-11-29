@@ -103,6 +103,7 @@ pub struct Choice<T> {
     also: Option<T>,
     section: Option<SharedString>,
     note: Option<Note>,
+    only_in: Option<Scope>,
 }
 
 /// A line a setting's row shows under its description while the setting holds a choice.
@@ -126,12 +127,20 @@ impl<T> Choice<T> {
             also: None,
             section: None,
             note: None,
+            only_in: None,
         }
     }
 
     /// Lists the choice under `name` in a select's menu, with the choices after it that share it.
     pub fn section(mut self, name: impl Into<SharedString>) -> Self {
         self.section = Some(name.into());
+        self
+    }
+
+    /// Makes the choice only make sense in `scope`, such as a project's own theme, so picking it
+    /// always sets it there, wherever edits go otherwise.
+    pub fn only_in(mut self, scope: Scope) -> Self {
+        self.only_in = Some(scope);
         self
     }
 
@@ -370,8 +379,12 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
     }
 
     fn choose(&self, index: usize, cx: &mut App) {
-        if let Some(choice) = self.choices(cx).into_iter().nth(index) {
-            self.set(choice.value, cx);
+        let Some(choice) = self.choices(cx).into_iter().nth(index) else {
+            return;
+        };
+        match choice.only_in {
+            Some(scope) => Settings::edit_in(scope, cx, |cx| self.set(choice.value, cx)),
+            None => self.set(choice.value, cx),
         }
     }
 

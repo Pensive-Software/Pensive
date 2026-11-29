@@ -221,9 +221,10 @@ impl Pensive {
             self.project_gear = Some(cx.subscribe_in(&view, window, Self::use_gear));
             self.project = Some((project, view));
             self.run_choice = 0;
-            self.projects
-                .update(cx, |projects, cx| projects.read_run_configs(project, cx))
-                .detach();
+            self.projects.update(cx, |projects, cx| {
+                projects.read_run_configs(project, cx).detach();
+                projects.read_themes(project, cx).detach();
+            });
         }
         if let Some((_, view)) = &self.project {
             window.focus(&view.focus_handle(cx), cx);

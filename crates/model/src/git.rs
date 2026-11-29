@@ -38,6 +38,10 @@ pub trait GitBackend: Send + Sync + Debug {
 
     /// Reads the file at `path` in the worktree as it is on disk.
     fn read_file(&self, worktree: &Path, path: &Path) -> Result<Version>;
+    /// Each file directly in `folder`, relative to the worktree, with its path relative to the
+    /// worktree and its text. None when the folder doesn't exist, and unreadable files are left
+    /// out.
+    fn read_folder(&self, worktree: &Path, folder: &Path) -> Result<Vec<(PathBuf, String)>>;
 
     /// Replaces the file at `path` in the worktree with `text`.
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()>;

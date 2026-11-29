@@ -48,7 +48,8 @@ pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mu
         }),
     };
     Settings::add_action(theme::THEME.key, duplicate, cx);
-    crate::project_files::init(files.clone(), projects, cx);
+    crate::project_files::init(files.clone(), projects.clone(), cx);
+    crate::project_themes::init(projects, cx);
     files.update(cx, |files, cx| files.load(cx));
 }
 
@@ -65,7 +66,7 @@ fn duplicate_theme(files: &Entity<ConfigFiles>, cx: &mut App) {
 }
 
 /// Installs the theme and density the settings ask for, and reports what went wrong.
-fn apply_theme(cx: &mut App) {
+pub(crate) fn apply_theme(cx: &mut App) {
     let problems = theme::apply(cx);
     warn("Theme problem", problems, cx);
     cx.refresh_windows();
@@ -127,6 +128,36 @@ mod tests {
         let (_, saved) = saved.iter().find(|(name, _)| name == "mine").unwrap();
         assert!(saved.contains(&format!("id = \"{id}\"")), "{saved}");
         assert!(saved.contains("first_commit = "), "{saved}");
+    }
+
+    #[gpui::test]
+    fn picking_a_theme_a_project_shares_sets_it_only_in_that_project(cx: &mut TestAppContext) {
+        let config = Arc::new(FakeConfig::new("", &[]));
+        let projects = synced(&config, cx);
+        projects.update(cx, |projects, cx| {
+            projects.read_themes(PENSIVE, cx).detach()
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            Scope::Project(PENSIVE.0).read(cx);
+            let theme = cx.global::<Settings>().find("theme").unwrap();
+            let settings::ControlState::Select { options, .. } = theme.state(cx) else {
+                panic!("the theme is a select");
+            };
+            let dusk = options
+                .iter()
+                .position(|option| *option == "team-dusk")
+                .unwrap();
+            theme.choose(dusk, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(cx.theme().name, "pensive/team-dusk"));
+        assert_eq!(config.settings(), "");
+        let saved = config.read_projects().unwrap();
+        assert!(
+            saved[0].1.contains("theme = \"pensive/team-dusk\""),
+            "{saved:?}"
+        );
     }
 
     #[gpui::test]

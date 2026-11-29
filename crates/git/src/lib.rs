@@ -119,6 +119,23 @@ impl GitBackend for GitCli {
         changes::write_file(worktree, path, text)
     }
 
+    fn read_folder(&self, worktree: &Path, folder: &Path) -> Result<Vec<(PathBuf, String)>> {
+        let entries = match fs::read_dir(worktree.join(folder)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        let mut files: Vec<_> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| {
+                let text = fs::read_to_string(entry.path()).ok()?;
+                Some((folder.join(entry.file_name()), text))
+            })
+            .collect();
+        files.sort();
+        Ok(files)
+    }
+
     fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()> {
         staging::set_staged(self, worktree, paths, staged)
     }

@@ -35,6 +35,6 @@ pub use language::{TokenRole, TokenSpan};
 pub use notice::{FixtureGap, Notice, Origin, Severity};
 pub use notices::{Held, Notices};
 pub use projects::{Branch, Project, ProjectId, Projects, Work, WorkKind, Worktree};
-pub use run::{PROJECT_FILE, RunConfig, run_configs};
+pub use run::{PROJECT_FILE, PROJECT_THEMES, RunConfig, run_configs};
 pub use text::Rope;
 pub use worktree_files::WorktreeFiles;
