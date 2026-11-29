@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, Context, ListAlignment, ListState, Pixels, SharedString, Window, deferred,
     div, list, prelude::*, px,
 };
-use model::{Changes, Commit, FileKey, Staging, short_sha};
+use model::{Changes, Commit, FileChange, FileKey, Staging, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
@@ -241,6 +241,41 @@ impl ProjectView {
             );
             items.push(Item::CommitFilesEnd { era });
         }
+    }
+
+    /// The timeline's file and symbol rows, in order, each with its index among the rows, the
+    /// file it shows and the symbol, for the keys to move through.
+    pub(super) fn timeline_files(&self, cx: &App) -> Vec<(usize, FileKey, Option<usize>)> {
+        let changes = self.changes(cx);
+        let files = |source: &Source| -> Option<&[FileChange]> {
+            match source {
+                Source::Uncommitted => Some(&changes.uncommitted),
+                Source::Commit(sha) => Some(&changes.commit(sha)?.files),
+            }
+        };
+        self.timeline
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let (source, row) = match item {
+                    Item::UncommittedFile(row) => (Source::Uncommitted, row),
+                    Item::CommitFile { sha, row, .. } => (Source::Commit(sha.clone()), row),
+                    _ => return None,
+                };
+                let (file, symbol) = match *row {
+                    FileRow::File { index, .. } => (index, None),
+                    FileRow::Symbol { file, symbol } => (file, Some(symbol)),
+                    FileRow::Folder { .. } => return None,
+                };
+                let path = files(&source)?.get(file)?.path.clone();
+                Some((index, FileKey { source, path }, symbol))
+            })
+            .collect()
+    }
+
+    pub(super) fn reveal_timeline_row(&self, index: usize) {
+        self.timeline.list.scroll_to_reveal_item(index);
     }
 
     /// Draws the timeline's row at `index`, which the list asks for only while it's on screen.

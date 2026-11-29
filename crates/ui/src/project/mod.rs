@@ -6,6 +6,7 @@ mod file_tree;
 mod files;
 pub(crate) mod files_options;
 mod files_panel;
+mod keyboard;
 mod main_view;
 #[cfg(feature = "mocks")]
 mod mocks;
@@ -57,6 +58,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-enter", CommitStaged, Some(CONTEXT), cx),
         key_binding("secondary-p", FilterFiles, Some(CONTEXT), cx),
     ]);
+    keyboard::bind_keys(cx);
 }
 
 /// How the Changes panel lays out files, for the uncommitted work and any commit that's open.
@@ -806,6 +808,11 @@ impl Render for ProjectView {
             .on_action(cx.listener(Self::copy_path))
             .on_action(cx.listener(Self::commit_staged))
             .on_action(cx.listener(Self::filter_files))
+            .on_action(cx.listener(Self::previous_file))
+            .on_action(cx.listener(Self::next_file))
+            .on_action(cx.listener(Self::toggle_selected_staged))
+            .on_action(cx.listener(Self::edit_file))
+            .on_action(cx.listener(Self::back_to_files))
             .flex()
             .flex_1()
             .min_h_0()
@@ -971,5 +978,80 @@ mod tests {
             assert_eq!(notice.title, "Couldn't pull");
             assert!(!view.is_running(Control::Pull));
         });
+    }
+
+    fn selected(view: &Entity<ProjectView>, cx: &mut VisualTestContext) -> Option<FileKey> {
+        view.read_with(cx, |view, _| view.selected.clone())
+    }
+
+    fn uncommitted(path: &Path) -> Option<FileKey> {
+        Some(FileKey {
+            source: Source::Uncommitted,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Focuses the project, as clicking its panel does.
+    fn focus_panels(view: &Entity<ProjectView>, cx: &mut VisualTestContext) {
+        view.update_in(cx, |view, window, cx| window.focus(&view.focus_handle, cx));
+    }
+
+    #[gpui::test]
+    async fn up_and_down_pick_the_file_beside_and_stop_at_the_ends(cx: &mut TestAppContext) {
+        let (view, projects, _, cx) = project_window(cx).await;
+        let files: Vec<PathBuf> = changes(&projects, cx)
+            .uncommitted
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        focus_panels(&view, cx);
+        assert_eq!(selected(&view, cx), uncommitted(&files[0]));
+
+        cx.simulate_keystrokes("down down");
+        assert_eq!(selected(&view, cx), uncommitted(&files[2]));
+        cx.simulate_keystrokes("up up up");
+        assert_eq!(selected(&view, cx), uncommitted(&files[0]));
+        let to_the_end = vec!["down"; files.len() + 2].join(" ");
+        cx.simulate_keystrokes(&to_the_end);
+        assert_eq!(selected(&view, cx), uncommitted(files.last().unwrap()));
+    }
+
+    #[gpui::test]
+    async fn space_stages_the_selected_file_and_unstages_it_again(cx: &mut TestAppContext) {
+        let (view, projects, _, cx) = project_window(cx).await;
+        focus_panels(&view, cx);
+        let path = selected(&view, cx).unwrap().path;
+        let staging =
+            |cx: &mut VisualTestContext| changes(&projects, cx).file(&path).unwrap().staging();
+        let before = staging(cx);
+
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        let after = staging(cx);
+        assert_ne!(after, before);
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        assert_ne!(staging(cx), after);
+    }
+
+    #[gpui::test]
+    async fn enter_goes_to_the_editor_and_escape_comes_back(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = project_window(cx).await;
+        focus_panels(&view, cx);
+        let focused = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                (
+                    view.focus_handle.is_focused(window),
+                    view.editor.focus_handle(cx).is_focused(window),
+                )
+            })
+        };
+
+        cx.simulate_keystrokes("enter");
+        assert_eq!(focused(cx), (false, true));
+        cx.simulate_keystrokes("down space");
+        assert_eq!(focused(cx), (false, true), "the editor keeps its own keys");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(focused(cx), (true, false));
     }
 }

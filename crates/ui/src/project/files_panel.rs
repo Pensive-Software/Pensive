@@ -300,6 +300,23 @@ impl ProjectView {
             .collect()
     }
 
+    /// The tree's file rows, in order, each with its index among the rows.
+    pub(super) fn tree_files(&self) -> Vec<(usize, PathBuf)> {
+        self.tree
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row.kind, RowKind::File { .. }))
+            .map(|(index, row)| (index, row.path.clone()))
+            .collect()
+    }
+
+    pub(super) fn reveal_tree_row(&self, index: usize) {
+        self.tree
+            .scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+
     fn toggle_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !self.files_open.remove(&path) {
             self.files_open.insert(path);
