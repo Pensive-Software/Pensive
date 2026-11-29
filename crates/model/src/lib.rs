@@ -4,6 +4,7 @@ mod backend;
 mod changes;
 mod clock;
 mod config;
+mod desktop;
 mod diff;
 mod document;
 #[cfg(any(test, feature = "fixtures"))]
@@ -23,6 +24,7 @@ pub use changes::{
     Upstream, short_sha,
 };
 pub use config::{ConfigBackend, ConfigEvent, ConfigFiles};
+pub use desktop::Desktop;
 pub use diff::{
     ChangedLines, FileOrigin, FileSource, FileVersions, LineDiff, Version, changed_words,
 };

@@ -1,7 +1,7 @@
 //! The trait that config folder backends implement, and the settings and theme files read through
 //! it.
 
-use std::{fmt::Debug, sync::Arc, time::Duration};
+use std::{fmt::Debug, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use futures::{StreamExt, channel::mpsc};
@@ -17,6 +17,8 @@ pub trait ConfigBackend: Send + Sync + Debug {
     fn write_settings(&self, text: &str) -> Result<()>;
     /// Each theme file, as its name without `.toml` and its text.
     fn read_themes(&self) -> Result<Vec<(String, String)>>;
+    /// The folder the theme files are in, to show and open. `None` when they aren't on disk.
+    fn themes_folder(&self) -> Option<PathBuf>;
     /// Adds a theme file called `name`, without `.toml`. Fails when one by that name exists, so
     /// it never replaces a theme.
     fn write_theme(&self, name: &str, text: &str) -> Result<()>;
@@ -36,6 +38,8 @@ pub enum ConfigEvent {
 pub struct ConfigFiles {
     pub settings: String,
     pub themes: Vec<(String, String)>,
+    /// Where `themes` are on disk, when they are.
+    pub themes_folder: Option<PathBuf>,
     backend: Backend<dyn ConfigBackend>,
     /// Settings text waiting to be written.
     unsaved: Option<String>,
@@ -52,6 +56,7 @@ impl ConfigFiles {
         Self {
             settings: String::new(),
             themes: Vec::new(),
+            themes_folder: backend.themes_folder(),
             backend: Backend::new(backend, Origin::Config),
             unsaved: None,
             writes: Queue::default(),

@@ -5,6 +5,7 @@ use components::{
     Card, CategoryHeading, Icon, IconName, NavItem, NavList, PageHeading, SettingRow,
 };
 use gpui::{AnyElement, App, Context, SharedString, div, prelude::*};
+use model::Desktop;
 use settings::{AnySetting, Note};
 use theme::{ActiveTheme, HAIRLINE, IconSize, Typeset, dp};
 
@@ -109,12 +110,14 @@ impl SettingsView {
     }
 
     fn row(setting: &'static dyn AnySetting, hit: Option<&Hit>, cx: &App) -> SettingRow {
-        let (note, warning) = match setting.note(cx) {
-            Some(Note::Info(note)) => (Some(note), None),
-            Some(Note::Warning(warning)) => (None, Some(warning)),
-            None => (None, None),
+        let (note, file, warning) = match setting.note(cx) {
+            Some(Note::Info(note)) => (Some(note), None, None),
+            Some(Note::File { label, path }) => (Some(label), Some(path), None),
+            Some(Note::Warning(warning)) => (None, None, Some(warning)),
+            None => (None, None, None),
         };
-        SettingRow::new(
+        let desktop = Desktop::global(cx);
+        let row = SettingRow::new(
             setting.key(),
             setting.name(),
             setting.description(),
@@ -124,7 +127,15 @@ impl SettingsView {
         .note(note)
         .warning(warning)
         .changed_from(setting.changed_from(cx))
-        .on_reset(move |_, cx| setting.reset(cx))
+        .on_reset(move |_, cx| setting.reset(cx));
+        match file {
+            Some(path) => row.link(
+                desktop.shown(&path),
+                format!("Click to open in {}", desktop.file_manager),
+                move |_, cx| cx.reveal_path(&path),
+            ),
+            None => row,
+        }
     }
 
     /// `category`'s heading and its pages, each one child of the scroll with its anchor. The

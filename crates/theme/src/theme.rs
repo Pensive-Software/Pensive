@@ -1,7 +1,7 @@
 //! A named set of colors and fonts, the themes Pensive ships, and the user themes layered over
 //! them.
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
 
 use gpui::{Global, Hsla, SharedString};
 use refineable::Refineable;
@@ -84,9 +84,12 @@ pub struct Theme {
 
 impl Global for Theme {}
 
-/// The user's themes, by name.
+/// The user's themes, by name, and the folder their files are in when they're on disk.
 #[derive(Debug, Default)]
-pub struct UserThemes(BTreeMap<SharedString, ThemeFile>);
+pub struct UserThemes {
+    themes: BTreeMap<SharedString, ThemeFile>,
+    folder: Option<PathBuf>,
+}
 
 impl Global for UserThemes {}
 
@@ -157,7 +160,7 @@ fn layered(
             next = default;
             continue;
         }
-        let file = match (BuiltIn::find(&key), themes.0.get(&key)) {
+        let file = match (BuiltIn::find(&key), themes.themes.get(&key)) {
             (Some(built_in), _) => built_in.file(),
             (None, Some(file)) => file,
             (None, None) => {
@@ -204,9 +207,13 @@ fn fill_missing(roles: &mut toml::Table, from: &toml::Table, prefix: &str) -> Ve
 
 impl UserThemes {
     /// Replaces the themes with the files given, as each file's name without `.toml` and its
-    /// text. A file that isn't valid TOML keeps its last good version. Returns what's wrong with
-    /// the files, each problem naming its file.
-    pub fn load(&mut self, files: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
+    /// text, found in `folder` when they're on disk. A file that isn't valid TOML keeps its last
+    /// good version. Returns what's wrong with the files, each problem naming its file.
+    pub fn load(
+        &mut self,
+        files: impl IntoIterator<Item = (String, String)>,
+        folder: Option<PathBuf>,
+    ) -> Vec<String> {
         let mut themes = BTreeMap::new();
         let mut problems = Vec::new();
         for (name, source) in files {
@@ -227,18 +234,24 @@ impl UserThemes {
                 }
                 Err(error) => {
                     problems.push(format!("{name}.toml: {error}"));
-                    if let Some(last_good) = self.0.remove(name.as_str()) {
+                    if let Some(last_good) = self.themes.remove(name.as_str()) {
                         themes.insert(name.into(), last_good);
                     }
                 }
             }
         }
-        self.0 = themes;
+        self.themes = themes;
+        self.folder = folder;
         problems
     }
 
     pub fn names(&self) -> impl Iterator<Item = &SharedString> {
-        self.0.keys()
+        self.themes.keys()
+    }
+
+    /// Where the theme called `name` is on disk, when it is.
+    pub fn path(&self, name: &str) -> Option<PathBuf> {
+        Some(self.folder.as_ref()?.join(format!("{name}.toml")))
     }
 }
 
@@ -252,11 +265,10 @@ mod tests {
     use gpui::rgb;
 
     fn load(themes: &mut UserThemes, files: &[(&str, &str)]) -> Vec<String> {
-        themes.load(
-            files
-                .iter()
-                .map(|(name, source)| (name.to_string(), source.to_string())),
-        )
+        let files = files
+            .iter()
+            .map(|(name, source)| (name.to_string(), source.to_string()));
+        themes.load(files, None)
     }
 
     fn themes(files: &[(&str, &str)]) -> (UserThemes, Vec<String>) {
