@@ -11,8 +11,8 @@ use crate::{
     colors::{SyntaxColorsRefinement, ThemeColorsRefinement},
 };
 
-/// A theme file. Roles are named by their field names, and each one is a hex color or the name
-/// of a palette entry:
+/// A theme file. Roles are named by their field names, and each one is a hex color, the name of a
+/// palette entry, or the name of another role, which it then follows:
 ///
 /// ```toml
 /// extends = "pensive-dark"
@@ -25,6 +25,7 @@ use crate::{
 ///
 /// [syntax]
 /// keyword = "#ffd2a8"
+/// method_call = "keyword"
 ///
 /// [fonts]
 /// code = "Geist Mono"
@@ -43,8 +44,9 @@ pub struct ThemeFile {
 #[derive(Clone, Debug)]
 pub enum ColorValue {
     Hex(Hsla),
-    /// The name of a palette entry, looked up once every theme in the chain has set its palette.
-    Palette(SharedString),
+    /// A palette entry, or failing that another role, looked up once every theme on the chain has
+    /// set its palette and roles.
+    Name(SharedString),
 }
 
 impl<'de> Deserialize<'de> for ColorValue {
@@ -54,7 +56,7 @@ impl<'de> Deserialize<'de> for ColorValue {
             let color = Rgba::try_from(value.as_str()).map_err(serde::de::Error::custom)?;
             Ok(Self::Hex(color.into()))
         } else {
-            Ok(Self::Palette(value.into()))
+            Ok(Self::Name(value.into()))
         }
     }
 }
@@ -95,7 +97,8 @@ impl ThemeFile {
     }
 
     /// The roles as hex colors, `syntax` nested, in the shape `ThemeColors` deserializes from. A
-    /// role naming a palette entry that isn't there is reported and left out.
+    /// role naming something that isn't there, or a loop of roles naming each other, is reported
+    /// and left out.
     pub(crate) fn resolve(&self, problems: &mut Vec<String>) -> toml::Table {
         let mut colors = self.resolve_table("colors", &self.colors, problems);
         let syntax = self.resolve_table("syntax", &self.syntax, problems);
@@ -112,22 +115,43 @@ impl ThemeFile {
         roles
             .iter()
             .filter_map(|(role, value)| {
-                let color = match value {
-                    ColorValue::Hex(color) => *color,
-                    ColorValue::Palette(name) => match self.palette.get(name) {
-                        Some(color) => *color,
-                        None => {
-                            problems.push(format!(
-                                "`{table}.{role}` names `{name}`, which isn't in the palette"
-                            ));
-                            return None;
-                        }
-                    },
+                let color = match self.color(value, &mut vec![role.as_ref()]) {
+                    Ok(color) => color,
+                    Err(problem) => {
+                        problems.push(format!("`{table}.{role}` {problem}"));
+                        return None;
+                    }
                 };
                 let hex = toml::Value::try_from(color).expect("a color serializes as hex");
                 Some((role.to_string(), hex))
             })
             .collect()
+    }
+
+    /// The color `value` stands for. `following` is the roles it was reached through, to catch a
+    /// loop.
+    fn color<'a>(
+        &'a self,
+        value: &'a ColorValue,
+        following: &mut Vec<&'a str>,
+    ) -> Result<Hsla, String> {
+        let name = match value {
+            ColorValue::Hex(color) => return Ok(*color),
+            ColorValue::Name(name) => name.as_ref(),
+        };
+        if let Some(color) = self.palette.get(name) {
+            return Ok(*color);
+        }
+        let Some(role) = self.colors.get(name).or_else(|| self.syntax.get(name)) else {
+            return Err(format!(
+                "names `{name}`, which isn't a palette entry or a role"
+            ));
+        };
+        if following.contains(&name) {
+            return Err("names roles that lead back to it".into());
+        }
+        following.push(name);
+        self.color(role, following)
     }
 }
 

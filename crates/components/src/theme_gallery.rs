@@ -29,7 +29,7 @@ code = "Geist Mono"
 const HUES: [&str; 7] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple"];
 
 pub(crate) fn mocks() -> Vec<Mock> {
-    let size = |mock: Mock| mock.size(1280., 1560.);
+    let size = |mock: Mock| mock.size(1280., 1640.);
     vec![
         size(Mock::component("theme", "gallery", || {
             ThemeGallery.into_any_element()

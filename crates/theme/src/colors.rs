@@ -83,15 +83,23 @@ pub struct SyntaxColors {
     pub number: Hsla,
     pub comment: Hsla,
     pub r#type: Hsla,
+    pub type_parameter: Hsla,
     pub function: Hsla,
+    pub method: Hsla,
     pub call: Hsla,
+    pub method_call: Hsla,
+    /// Local variables. Plain text in the built-in themes.
+    pub variable: Hsla,
     pub parameter: Hsla,
+    /// A variable a closure or inner function uses from around it.
+    pub captured_variable: Hsla,
     pub property: Hsla,
     pub constant: Hsla,
     pub annotation: Hsla,
     pub operator: Hsla,
     pub tag: Hsla,
     pub tag_attribute: Hsla,
+    pub tag_value: Hsla,
 }
 
 /// A role's name and color, for showing every role at once.
@@ -159,15 +167,21 @@ impl SyntaxColors {
             role("number", self.number),
             role("comment", self.comment),
             role("type", self.r#type),
+            role("type_parameter", self.type_parameter),
             role("function", self.function),
+            role("method", self.method),
             role("call", self.call),
+            role("method_call", self.method_call),
+            role("variable", self.variable),
             role("parameter", self.parameter),
+            role("captured_variable", self.captured_variable),
             role("property", self.property),
             role("constant", self.constant),
             role("annotation", self.annotation),
             role("operator", self.operator),
             role("tag", self.tag),
             role("tag_attribute", self.tag_attribute),
+            role("tag_value", self.tag_value),
         ]
     }
 
