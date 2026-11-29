@@ -175,6 +175,34 @@ impl Projects {
         id
     }
 
+    /// Reads again what Git may have changed outside Pensive, as a commit or checkout in a
+    /// terminal does: the project's worktrees and branches, and the changes and files of the
+    /// worktree at `worktree`, with its open uncommitted files. Each failure is reported.
+    pub fn refresh(&mut self, project: ProjectId, worktree: PathBuf, cx: &mut Context<Self>) {
+        self.read_repository(project, cx).detach();
+        self.read_changes(worktree.clone(), cx).detach();
+        self.read_files(worktree, cx).detach();
+    }
+
+    /// Reads the project's worktrees and branches again. Unlike [`Self::open`], this leaves when
+    /// it was last opened alone.
+    fn read_repository(&mut self, project: ProjectId, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let Some(root) = self.project(project).map(|it| it.repository.root.clone()) else {
+            return Task::ready(Ok(()));
+        };
+        let title = format!("Couldn't read {}", root.display());
+        let read = self.git.call(title, move |git| git.repository(&root), cx);
+        cx.spawn(async move |this, cx| {
+            let repository = read.await?;
+            this.update(cx, |this, cx| {
+                if let Some(known) = this.projects.iter_mut().find(|it| it.id == project) {
+                    known.repository = repository;
+                    cx.notify();
+                }
+            })
+        })
+    }
+
     /// The files in the worktree at `worktree`, once read. Shared, as the changes are.
     pub fn files(&self, worktree: &Path) -> Option<&Arc<WorktreeFiles>> {
         self.files.get(worktree)
@@ -670,6 +698,29 @@ mod tests {
                 projects.current_branch(ProjectId(0)).unwrap(),
                 "morgan/ui-scaling"
             );
+        });
+    }
+
+    #[gpui::test]
+    async fn refresh_reads_the_repository_but_leaves_when_it_was_opened(cx: &mut TestAppContext) {
+        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let opened = SystemTime::UNIX_EPOCH;
+        // As it was before a branch was checked out in a terminal.
+        let before = Repository {
+            root: root.clone(),
+            worktrees: Vec::new(),
+            branches: Vec::new(),
+        };
+        let project = projects.update(cx, |projects, _| projects.add(before, opened));
+        projects.update(cx, |projects, cx| projects.refresh(project, root, cx));
+        cx.run_until_parked();
+        projects.read_with(cx, |projects, _| {
+            assert_eq!(
+                projects.current_branch(project).unwrap(),
+                "feat/command-palette"
+            );
+            assert_eq!(projects.project(project).unwrap().last_opened, opened);
         });
     }
 
