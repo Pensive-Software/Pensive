@@ -361,10 +361,15 @@ impl PaletteView {
     }
 
     fn step_setting(&mut self, key: &str, step: isize, cx: &mut Context<Self>) {
-        if let Some(setting) = find_setting(key, cx) {
+        let Some(setting) = find_setting(key, cx) else {
+            return;
+        };
+        if matches!(setting.state(cx), ControlState::Folder { .. }) {
+            crate::setting_control::pick_folder(setting, cx);
+        } else {
             setting.step(step, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     /// ← and → change the selected setting's choice while the query is empty. With text in the
@@ -377,12 +382,17 @@ impl PaletteView {
         let Some(Action::Step(key)) = selected.map(|item| item.action) else {
             return false;
         };
-        let toggle = find_setting(key, cx)
-            .is_some_and(|setting| matches!(setting.state(cx), ControlState::Toggle(_)));
-        if !toggle {
+        // A toggle flips and a folder opens a dialog, on Enter only.
+        let fixed = find_setting(key, cx).is_some_and(|setting| {
+            matches!(
+                setting.state(cx),
+                ControlState::Toggle(_) | ControlState::Folder { .. }
+            )
+        });
+        if !fixed {
             self.step_setting(key, step, cx);
         }
-        !toggle
+        !fixed
     }
 
     /// → at the end of the query applies the selected row's keyword, such as `project:`, or
