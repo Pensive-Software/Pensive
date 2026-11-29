@@ -18,11 +18,49 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, FileKey, FileVersions, GitBackend, Repository, Version, Worktree,
+    Branch, Changes, FileKey, FileVersions, GitBackend, Identity, Repository, Version, Worktree,
     WorktreeFiles,
 };
 
 pub use crate::find::Git;
+
+/// The key in a repository's Git config that holds its project id.
+const PROJECT_ID: &str = "pensive.project";
+
+/// What tells the repository at `root` apart. Each part Git can't give is left out: a missing id,
+/// no commits yet, or no remotes.
+fn identity(git: &GitCli, root: &Path) -> Identity {
+    let text = |args: &[&str]| {
+        git.git(root, args)
+            .ok()
+            .map(|output| String::from_utf8_lossy(&output).into_owned())
+    };
+    let id = text(&["config", "--local", "--get", PROJECT_ID])
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty());
+    let shallow = text(&["rev-parse", "--is-shallow-repository"])
+        .is_some_and(|shallow| shallow.trim() == "true");
+    let first_commits = match shallow {
+        true => Vec::new(),
+        false => text(&["rev-list", "--max-parents=0", "HEAD"])
+            .map(|commits| commits.lines().map(String::from).collect())
+            .unwrap_or_default(),
+    };
+    let remotes = text(&["config", "--get-regexp", r"^remote\..*\.url$"])
+        .map(|remotes| {
+            remotes
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .map(|(_, url)| model::remote_key(url))
+                .collect()
+        })
+        .unwrap_or_default();
+    Identity {
+        id,
+        first_commits,
+        remotes,
+    }
+}
 use crate::{find::Finder, parse::ListedWorktree};
 
 /// Runs the `git` command line, with the Git it finds on first use.
@@ -46,8 +84,14 @@ impl GitBackend for GitCli {
         Ok(Repository {
             worktrees: worktrees(self, &root, listed)?,
             branches: branches(self, &root)?,
+            identity: identity(self, &root),
             root,
         })
+    }
+
+    fn set_project_id(&self, path: &Path, id: &str) -> Result<()> {
+        self.git(path, &["config", "--local", PROJECT_ID, id])?;
+        Ok(())
     }
 
     fn changes(&self, worktree: &Path, earlier: usize) -> Result<Changes> {

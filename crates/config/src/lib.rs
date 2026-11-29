@@ -36,6 +36,47 @@ impl ConfigFolder {
     fn themes_dir(&self) -> PathBuf {
         self.dir.join("themes")
     }
+
+    fn projects_dir(&self) -> PathBuf {
+        self.dir.join("projects")
+    }
+}
+
+/// Each `.toml` file in `folder`, as its name without `.toml` and its text, sorted by name.
+/// Unreadable files are left out, and a folder that doesn't exist has none.
+fn toml_files(folder: &Path) -> Result<Vec<(String, String)>> {
+    let entries = match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "toml")
+        })
+        .filter_map(|path| {
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            Some((name, fs::read_to_string(&path).ok()?))
+        })
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Replaces the file at `path` in one step, so a crash never leaves half a file. When it's a
+/// symlink, even one whose target doesn't exist yet, this replaces the target, so the link
+/// survives.
+fn replace_file(path: &Path, text: &str) -> Result<()> {
+    let target = link_target(path);
+    if let Some(folder) = target.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let temporary = target.with_extension("toml.saving");
+    fs::write(&temporary, text)?;
+    fs::rename(&temporary, &target)?;
+    Ok(())
 }
 
 impl ConfigBackend for ConfigFolder {
@@ -46,39 +87,20 @@ impl ConfigBackend for ConfigFolder {
         }
     }
 
-    /// Replaces the file in one step, so a crash never leaves half a file. When it's a symlink,
-    /// even one whose target doesn't exist yet, this replaces the target, so the link survives.
     fn write_settings(&self, text: &str) -> Result<()> {
-        let target = link_target(&self.settings_file());
-        if let Some(folder) = target.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        let temporary = target.with_extension("toml.saving");
-        fs::write(&temporary, text)?;
-        fs::rename(&temporary, &target)?;
-        Ok(())
+        replace_file(&self.settings_file(), text)
     }
 
-    /// Unreadable files are left out.
     fn read_themes(&self) -> Result<Vec<(String, String)>> {
-        let entries = match fs::read_dir(self.themes_dir()) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            entries => entries?,
-        };
-        let mut themes: Vec<_> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "toml")
-            })
-            .filter_map(|path| {
-                let name = path.file_stem()?.to_string_lossy().into_owned();
-                Some((name, fs::read_to_string(&path).ok()?))
-            })
-            .collect();
-        themes.sort();
-        Ok(themes)
+        toml_files(&self.themes_dir())
+    }
+
+    fn read_projects(&self) -> Result<Vec<(String, String)>> {
+        toml_files(&self.projects_dir())
+    }
+
+    fn write_project(&self, name: &str, text: &str) -> Result<()> {
+        replace_file(&self.projects_dir().join(format!("{name}.toml")), text)
     }
 
     fn themes_folder(&self) -> Option<PathBuf> {
@@ -111,9 +133,10 @@ impl ConfigBackend for ConfigFolder {
             .parent()
             .map(Path::to_path_buf)
             .filter(|linked| *linked != self.dir);
-        for folder in [Some(self.dir.clone()), Some(self.themes_dir()), linked]
+        let folders = [self.dir.clone(), self.themes_dir(), self.projects_dir()];
+        for folder in folders
             .into_iter()
-            .flatten()
+            .chain(linked)
             .filter(|folder| folder.is_dir())
         {
             watcher.watch(&folder, RecursiveMode::NonRecursive)?;

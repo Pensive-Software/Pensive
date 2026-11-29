@@ -16,7 +16,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::{Branch, GitBackend, ProjectId, Projects, Repository, Worktree, WorktreeFiles};
+use crate::{
+    Branch, GitBackend, Identity, ProjectId, Projects, Repository, Worktree, WorktreeFiles,
+};
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
@@ -124,6 +126,10 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
             root: root.into(),
             worktrees,
             branches,
+            identity: Identity {
+                first_commits: vec![format!("first commit of {root}")],
+                ..Identity::default()
+            },
         };
         (repository, ago(opened))
     };

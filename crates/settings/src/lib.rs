@@ -10,4 +10,4 @@ mod store;
 
 pub use scope::Scope;
 pub use setting::{AnySetting, Category, Choice, Control, ControlState, Note, Page, Setting};
-pub use store::{SelectAction, Settings, bad_value};
+pub use store::{PROJECT_TABLE, SelectAction, Settings, bad_value};
