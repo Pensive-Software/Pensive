@@ -15,8 +15,9 @@ macro_rules! bundled {
     };
 }
 
-/// Pensive's logo, Lucide icons (ISC license, `assets/icons/LICENSE`) at the version named in
-/// each file, and the window controls, drawn for Pensive.
+/// Pensive's logo, Lucide icons (ISC license, `assets/icons/LICENSE`) and language logos from Simple
+/// Icons (CC0, `assets/icons/languages/LICENSE`), each at the version named in its file, and the
+/// window controls, drawn for Pensive.
 const FILES: &[(&str, &[u8])] = bundled![
     "logo.svg",
     "icons/archive.svg",
@@ -39,18 +40,33 @@ const FILES: &[(&str, &[u8])] = bundled![
     "icons/command.svg",
     "icons/download.svg",
     "icons/ellipsis.svg",
+    "icons/file.svg",
+    "icons/file-code.svg",
     "icons/file-cog.svg",
     "icons/file-diff.svg",
+    "icons/file-image.svg",
+    "icons/file-lock.svg",
+    "icons/file-terminal.svg",
     "icons/file-text.svg",
     "icons/files.svg",
     "icons/fold-vertical.svg",
     "icons/folder.svg",
     "icons/folder-git-2.svg",
+    "icons/folder-open.svg",
     "icons/git-branch.svg",
     "icons/git-commit-horizontal.svg",
     "icons/git-merge.svg",
     "icons/git-pull-request.svg",
     "icons/hash.svg",
+    "icons/languages/git.svg",
+    "icons/languages/go.svg",
+    "icons/languages/javascript.svg",
+    "icons/languages/json.svg",
+    "icons/languages/markdown.svg",
+    "icons/languages/python.svg",
+    "icons/languages/rust.svg",
+    "icons/languages/toml.svg",
+    "icons/languages/typescript.svg",
     "icons/list.svg",
     "icons/list-tree.svg",
     "icons/locate-fixed.svg",

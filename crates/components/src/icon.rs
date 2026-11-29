@@ -4,8 +4,9 @@ use gpui::{App, Hsla, IntoElement, RenderOnce, SharedString, Styled, Window, svg
 use strum::{IntoStaticStr, VariantArray};
 use theme::{ActiveTheme, Dp, IconSize};
 
-/// A Lucide icon, named as Lucide names it, or a window control, which are drawn to match each
-/// other in size where Lucide's minus, square and x don't. Each one is a file in `assets/icons`.
+/// A Lucide icon, named as Lucide names it, a language's logo from Simple Icons, or a window
+/// control, which are drawn to match each other in size where Lucide's minus, square and x don't.
+/// Each one is a file in `assets/icons`, and each logo one in `assets/icons/languages`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum IconName {
@@ -29,14 +30,20 @@ pub enum IconName {
     Command,
     Download,
     Ellipsis,
+    File,
+    FileCode,
     FileCog,
     FileDiff,
+    FileImage,
+    FileLock,
+    FileTerminal,
     FileText,
     Files,
     FoldVertical,
     Folder,
     #[strum(serialize = "folder-git-2")]
     FolderGit2,
+    FolderOpen,
     GitBranch,
     GitCommitHorizontal,
     GitMerge,
@@ -62,11 +69,35 @@ pub enum IconName {
     WindowMaximize,
     WindowMinimize,
     X,
+
+    #[strum(serialize = "languages/git")]
+    Git,
+    #[strum(serialize = "languages/go")]
+    Go,
+    #[strum(serialize = "languages/javascript")]
+    JavaScript,
+    #[strum(serialize = "languages/json")]
+    Json,
+    #[strum(serialize = "languages/markdown")]
+    Markdown,
+    #[strum(serialize = "languages/python")]
+    Python,
+    #[strum(serialize = "languages/rust")]
+    Rust,
+    #[strum(serialize = "languages/toml")]
+    Toml,
+    #[strum(serialize = "languages/typescript")]
+    TypeScript,
 }
 
 impl IconName {
     pub fn path(self) -> SharedString {
         format!("icons/{}.svg", <&str>::from(self)).into()
+    }
+
+    /// A language's logo, which fills its box edge to edge where Lucide's icons leave a margin.
+    pub fn is_logo(self) -> bool {
+        <&str>::from(self).starts_with("languages/")
     }
 }
 
