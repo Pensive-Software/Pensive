@@ -296,7 +296,10 @@ impl PaletteView {
                 })
             })
             .collect();
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
         results(&Query {
+            keymap: &keymap,
             projects: self.projects.read(cx),
             current: self.current,
             tab: self.tab,

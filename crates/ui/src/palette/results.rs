@@ -3,12 +3,12 @@
 use std::time::Duration;
 
 use components::{IconName, KeyHint, PaletteEntry};
-use gpui::SharedString;
+use gpui::{Keymap, SharedString};
 use model::{Checkout, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState, Scope};
 
 use super::{
-    Action, Keyword, Tab,
+    Action, Confirm, ConfirmSecondary, CreateBranch, Keyword, Tab,
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
     options::days_label,
@@ -28,6 +28,24 @@ pub(crate) struct Query<'a> {
     pub settings: &'a [SettingRow],
     /// How far back the Active tab looks.
     pub active_days: u32,
+    /// The bindings, for the keys a row names.
+    pub keymap: &'a Keymap,
+}
+
+impl Query<'_> {
+    /// The keys bound to `action`, or none when nothing binds it.
+    pub fn keys(&self, action: &dyn gpui::Action) -> Option<SharedString> {
+        crate::shortcut::shortcut_in(self.keymap, action)
+    }
+
+    /// A hint that the keys bound to `action` do `label`, unless nothing binds them.
+    pub fn hint(
+        &self,
+        action: &dyn gpui::Action,
+        label: impl Into<SharedString>,
+    ) -> Option<KeyHint> {
+        Some(KeyHint::new(self.keys(action)?, label))
+    }
 }
 
 /// A setting, the category it's listed under, what its control shows now, and where a change to
@@ -240,7 +258,7 @@ fn in_project(query: &Query, id: ProjectId) -> Results {
         let search_everywhere = Item {
             entry: PaletteEntry::new(format!("Search every project for \"{}\"", query.text))
                 .icon(IconName::Search)
-                .hints([KeyHint::new("Enter", "Search")]),
+                .hints(query.hint(&Confirm, "Search")),
             action: Action::ClearKeyword,
             secondary: Action::None,
             narrow: None,
@@ -274,9 +292,11 @@ fn in_project(query: &Query, id: ProjectId) -> Results {
 fn create_branch_row(query: &Query, id: ProjectId) -> Option<Item> {
     let project = query.projects.project(id)?;
     (!query.text.is_empty()).then(|| Item {
-        entry: PaletteEntry::new(format!("Create branch {} in {}", query.text, project.name))
-            .icon(IconName::Plus)
-            .kbd("Ctrl N"),
+        entry: kbd(
+            PaletteEntry::new(format!("Create branch {} in {}", query.text, project.name))
+                .icon(IconName::Plus),
+            query.keys(&CreateBranch),
+        ),
         action: Action::CheckOut {
             project: id,
             checkout: Checkout::New(query.text.to_owned().into()),
@@ -402,10 +422,14 @@ fn clone(query: &Query, repo: Repo) -> Results {
         entry: PaletteEntry::new(format!("Clone {}", repo.path))
             .icon(IconName::Download)
             .detail(format!("into ~/Projects/{}", repo.name))
-            .hints([
-                KeyHint::new("Enter", "Clone"),
-                KeyHint::new("Ctrl Enter", "Clone into…"),
-            ]),
+            .hints(
+                [
+                    query.hint(&Confirm, "Clone"),
+                    query.hint(&ConfirmSecondary, "Clone into…"),
+                ]
+                .into_iter()
+                .flatten(),
+            ),
         action: Action::NotWired("Clone"),
         secondary: Action::NotWired("Clone into a folder"),
         narrow: None,
@@ -434,7 +458,16 @@ fn available_commands(query: &Query) -> Vec<(Listed, Command)> {
         query
             .current
             .and_then(|current| query.projects.current_branch(current)),
+        query.keymap,
     )
+}
+
+/// `entry` showing `keys` at its end, when there are some.
+pub(super) fn kbd(entry: PaletteEntry, keys: Option<SharedString>) -> PaletteEntry {
+    match keys {
+        Some(keys) => entry.kbd(keys),
+        None => entry,
+    }
 }
 
 /// A repository named by a pasted clone URL.
@@ -493,6 +526,8 @@ mod tests {
             text,
             settings: &[],
             active_days: 7,
+            // Nothing bound, so rows name no keys.
+            keymap: Box::leak(Box::default()),
         }
     }
 
