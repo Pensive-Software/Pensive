@@ -70,6 +70,7 @@ const FILES: &[(&str, &[u8])] = bundled![
     "icons/languages/typescript.svg",
     "icons/list.svg",
     "icons/list-tree.svg",
+    "icons/loader-circle.svg",
     "icons/locate-fixed.svg",
     "icons/minus.svg",
     "icons/palette.svg",

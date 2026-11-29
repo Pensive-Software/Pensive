@@ -27,6 +27,7 @@ mod segmented_control;
 mod select;
 mod setting_row;
 mod settings_heading;
+mod spinner;
 mod status_mark;
 mod status_ring;
 mod stepper;
@@ -74,6 +75,7 @@ pub use segmented_control::SegmentedControl;
 pub use select::Select;
 pub use setting_row::SettingRow;
 pub use settings_heading::{CategoryHeading, PageHeading};
+pub use spinner::Spinner;
 pub use status_mark::StatusMark;
 pub use status_ring::{RingFill, StatusRing};
 pub use stepper::Stepper;
@@ -140,6 +142,7 @@ pub fn mocks() -> Vec<mock::Mock> {
         button::mocks(),
         button_group::mocks(),
         icon_button::mocks(),
+        spinner::mocks(),
         breadcrumb::mocks(),
         status_ring::mocks(),
         diff_stat::mocks(),

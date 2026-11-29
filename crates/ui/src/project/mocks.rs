@@ -56,21 +56,28 @@ pub(crate) fn mocks() -> Vec<Mock> {
         }),
         mock_window::mock("project", "push_not_wired", |window, cx| {
             framed(
-                |view, _, cx| view.show_notice(Control::Push, cx),
+                |view, _, cx| view.show_not_wired(Control::Push, cx),
                 window,
                 cx,
             )
         }),
         mock_window::mock("project", "pull_requests_not_wired", |window, cx| {
             framed(
-                |view, _, cx| view.show_notice(Control::Panel(Panel::PullRequests), cx),
+                |view, _, cx| view.show_not_wired(Control::Panel(Panel::PullRequests), cx),
                 window,
                 cx,
             )
         }),
-        mock_window::mock("project", "commit_not_wired", |window, cx| {
+        mock_window::mock("project", "committing", |window, cx| {
+            framed(|view, _, cx| view.show_committing(cx), window, cx)
+        }),
+        mock_window::mock("project", "commit_failed", |window, cx| {
             framed(
-                |view, _, cx| view.show_notice(Control::Commit, cx),
+                |view, _, cx| {
+                    let error = "`git commit -q --file=-` failed in ~/Projects/pensive: \
+                        Author identity unknown";
+                    view.show_failure(Control::Commit, error, cx)
+                },
                 window,
                 cx,
             )

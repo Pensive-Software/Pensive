@@ -52,6 +52,7 @@ pub enum IconName {
     Hash,
     List,
     ListTree,
+    LoaderCircle,
     LocateFixed,
     Minus,
     Palette,

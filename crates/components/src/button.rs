@@ -1,10 +1,11 @@
-//! A labeled button in one of four emphases, with an optional icon and shortcut.
+//! A labeled button in one of four emphases, with an optional icon and shortcut, that can show
+//! its work running.
 
 use gpui::{App, ElementId, FontWeight, Hsla, SharedString, Window, div, prelude::*};
 use strum::{IntoStaticStr, VariantArray};
 use theme::{ActiveTheme, HAIRLINE, IconSize, ThemeColors, Typeset, dp};
 
-use crate::{Callback, Icon, IconName, OnClick as _, callback};
+use crate::{Callback, Icon, IconName, OnClick as _, Spinner, callback};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, IntoStaticStr)]
 pub enum ButtonStyle {
@@ -94,6 +95,7 @@ pub struct Button {
     shortcut: Option<SharedString>,
     small: bool,
     disabled: bool,
+    busy: bool,
     hovered: bool,
     pub(crate) joined: Option<Joined>,
     on_click: Option<Callback<()>>,
@@ -109,6 +111,7 @@ impl Button {
             shortcut: None,
             small: false,
             disabled: false,
+            busy: false,
             hovered: false,
             joined: None,
             on_click: None,
@@ -140,6 +143,13 @@ impl Button {
     /// Grayed out, without its shortcut, and ignoring clicks.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Running what it started: a spinner in place of its icon, and clicks ignored, without
+    /// graying out. The label should say what's running, such as "Committing…".
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -207,9 +217,15 @@ impl RenderOnce for Button {
             .typeset(density.small)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .children(self.icon.map(|name| icon(name).color(label)))
+            .map(|button| {
+                if self.busy {
+                    button.child(Spinner::new("busy").color(label))
+                } else {
+                    button.children(self.icon.map(|name| icon(name).color(label)))
+                }
+            })
             .child(self.label)
-            .when(!self.disabled, |button| {
+            .when(!self.disabled && !self.busy, |button| {
                 button
                     .hover(move |button| button.bg(tone.hover))
                     .when_some(self.shortcut, |button, keys| {
@@ -236,6 +252,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
         Icon,
         Small,
         Disabled,
+        Busy,
     }
 
     vec![
@@ -260,12 +277,15 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             Shape::Disabled => Button::new("button", "Nothing staged")
                                 .style(style)
                                 .disabled(true),
+                            Shape::Busy => {
+                                Button::new("button", "Committing…").style(style).busy(true)
+                            }
                         }
                         .into_any_element()
                     },
                 )
                 .into_any_element()
         })
-        .size(1280., 384.),
+        .size(1440., 384.),
     ]
 }

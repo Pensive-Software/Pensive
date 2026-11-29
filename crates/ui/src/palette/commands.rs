@@ -66,7 +66,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
                     "Commit…",
                     None,
                     "Git",
-                    Action::NotWired("Commit"),
+                    Action::Commit,
                 ),
             ),
             (

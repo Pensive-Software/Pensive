@@ -23,7 +23,7 @@ use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window, actions, div, prelude::*,
 };
-use model::{Changes, FileChange, FileKey, Notice, ProjectId, Projects, Source, Staging};
+use model::{Changes, FileChange, FileKey, Notice, Origin, ProjectId, Projects, Source, Staging};
 use strum::VariantArray;
 
 use self::{changes_panel::Timeline, files_panel::FileTree};
@@ -119,7 +119,7 @@ impl Panel {
     }
 }
 
-/// A control that answers with a notice.
+/// A control that can show a notice beside it, such as why it failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Fetch,
@@ -132,16 +132,15 @@ pub enum Control {
 }
 
 impl Control {
-    /// None of them has anything behind it yet.
-    fn notice(self) -> Notice {
-        Notice::not_wired(match self {
+    fn name(self) -> &'static str {
+        match self {
             Control::Fetch => "Fetch",
             Control::Pull => "Pull",
             Control::Push => "Push",
             Control::Commit => "Commit",
             Control::NewFile => "New file",
             Control::Panel(_) => "This panel",
-        })
+        }
     }
 }
 
@@ -170,6 +169,8 @@ pub struct ProjectView {
     copied: Option<Task<()>>,
     /// What the control used last had to say, until the task clears it.
     notice: Option<(Control, Notice, Task<()>)>,
+    /// Set while a commit runs.
+    committing: Option<Task<()>>,
     /// What the panel beside the rail shows.
     panel: Panel,
     rail_hovered: Option<usize>,
@@ -267,6 +268,7 @@ impl ProjectView {
             tooltip_delay: None,
             copied: None,
             notice: None,
+            committing: None,
             panel: Panel::Changes,
             rail_hovered: None,
             gear_hovered: false,
@@ -385,10 +387,30 @@ impl ProjectView {
         self.copied = Some(Task::ready(()));
     }
 
-    /// Shows the notice `control` answers with, as if it had just been used.
+    /// Shows that `control` isn't wired up yet, as if it had just been used.
     #[cfg(feature = "mocks")]
-    pub fn show_notice(&mut self, control: Control, cx: &mut Context<Self>) {
-        self.notice = Some((control, control.notice(), Task::ready(())));
+    pub fn show_not_wired(&mut self, control: Control, cx: &mut Context<Self>) {
+        self.notice = Some((control, Notice::not_wired(control.name()), Task::ready(())));
+        cx.notify();
+    }
+
+    /// Shows that `control` failed with Git's `error`, as if it had just been used.
+    #[cfg(feature = "mocks")]
+    pub fn show_failure(&mut self, control: Control, error: &str, cx: &mut Context<Self>) {
+        let notice = Notice {
+            severity: model::Severity::Error,
+            origin: Origin::Git,
+            title: format!("Couldn't {}", control.name().to_lowercase()).into(),
+            detail: Some(error.to_owned().into()),
+        };
+        self.notice = Some((control, notice, Task::ready(())));
+        cx.notify();
+    }
+
+    /// Shows a commit running, as if Ctrl Enter had just been pressed.
+    #[cfg(feature = "mocks")]
+    pub fn show_committing(&mut self, cx: &mut Context<Self>) {
+        self.committing = Some(Task::ready(()));
         cx.notify();
     }
 
@@ -569,14 +591,76 @@ impl ProjectView {
         cx.notify();
     }
 
-    fn use_control(&mut self, control: Control, cx: &mut Context<Self>) {
+    /// Shows `notice` beside `control` for a while.
+    fn show_notice(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
         let clear = clear_after(NOTICE_FOR, |this| this.notice = None, cx);
-        self.notice = Some((control, control.notice(), clear));
+        self.notice = Some((control, notice, clear));
         cx.notify();
     }
 
-    fn commit_staged(&mut self, _: &CommitStaged, _window: &mut Window, cx: &mut Context<Self>) {
-        self.use_control(Control::Commit, cx);
+    /// Answers a control with nothing behind it yet.
+    fn use_control(&mut self, control: Control, cx: &mut Context<Self>) {
+        self.show_notice(control, Notice::not_wired(control.name()), cx);
+    }
+
+    /// Commits what's staged with the message typed, then clears the message. With nothing
+    /// staged or no message, the button says so instead.
+    fn commit_staged(&mut self, _: &CommitStaged, window: &mut Window, cx: &mut Context<Self>) {
+        if self.committing.is_some() {
+            return;
+        }
+        if self.changes(cx).staged_count() == 0 {
+            return self.show_notice(Control::Commit, Notice::hint("Stage a file to commit"), cx);
+        }
+        let message = self.message.read(cx).text().to_string();
+        if message.trim().is_empty() {
+            window.focus(&self.message.focus_handle(cx), cx);
+            let notice = Notice::hint("Write a commit message first");
+            return self.show_notice(Control::Commit, notice, cx);
+        }
+        let worktree = self.worktree.clone();
+        let commit = self
+            .projects
+            .update(cx, |projects, cx| projects.commit(&worktree, message, cx));
+        self.notice = None;
+        self.committing = Some(cx.spawn(async move |this, cx| {
+            let committed = commit.await;
+            this.update(cx, |this, cx| {
+                this.committing = None;
+                match committed {
+                    Ok(()) => this.committed(cx),
+                    Err(error) => {
+                        let notice = Notice::failed("Couldn't commit", Origin::Git, &error);
+                        this.show_notice(Control::Commit, notice, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Clears the message, and moves off a selected file the commit took.
+    fn committed(&mut self, cx: &mut Context<Self>) {
+        self.message
+            .update(cx, |message, cx| message.set_text("", cx));
+        let changes = self.changes(cx);
+        let gone = self
+            .selected
+            .as_ref()
+            .is_some_and(|key| key.source == Source::Uncommitted && changes.find(key).is_none());
+        if gone {
+            self.selected = None;
+            self.select_first(cx);
+            self.show_selected(cx);
+        }
+    }
+
+    /// Shows the Changes panel with the commit message focused, as the palette's Commit does.
+    pub(crate) fn focus_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_panel(Panel::Changes, cx);
+        window.focus(&self.message.focus_handle(cx), cx);
     }
 
     /// Shows `panel` beside the rail, or answers with a notice for one with nothing in it yet.
@@ -669,7 +753,7 @@ impl Render for ProjectView {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
     use model::{
         GitBackend,
         fixtures::{FakeGit, PENSIVE_ROOT},
@@ -677,44 +761,103 @@ mod tests {
 
     use super::*;
 
-    #[gpui::test]
-    async fn staging_outside_pensive_shows_when_the_window_is_focused_again(
+    /// A window on the pensive sample's view, with the fake Git it reads.
+    async fn project_window(
         cx: &mut TestAppContext,
+    ) -> (
+        Entity<ProjectView>,
+        Entity<Projects>,
+        Arc<FakeGit>,
+        &mut VisualTestContext,
     ) {
         crate::test_support::init(cx);
         let git = Arc::new(FakeGit::default());
         let projects = cx.new(|_| Projects::new(git.clone()));
         let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
         let project = open.await.unwrap();
-        let (_, cx) = cx
+        let (view, cx) = cx
             .add_window_view(|window, cx| ProjectView::new(projects.clone(), project, window, cx));
         cx.run_until_parked();
-        let root = Path::new(PENSIVE_ROOT);
-        let staging = |path: &Path, cx: &mut gpui::VisualTestContext| {
-            projects.read_with(cx, |projects, _| {
-                projects
-                    .changes(root)
-                    .unwrap()
-                    .file(path)
-                    .unwrap()
-                    .staging()
-            })
-        };
-        let path = projects.read_with(cx, |projects, _| {
-            let changes = projects.changes(root).unwrap();
-            let mut uncommitted = changes.uncommitted.iter();
-            let unstaged = uncommitted.find(|file| file.staging() == Staging::Unstaged);
-            unstaged.unwrap().path.clone()
+        (view, projects, git, cx)
+    }
+
+    fn changes(projects: &Entity<Projects>, cx: &mut VisualTestContext) -> Arc<Changes> {
+        projects.read_with(cx, |projects, _| {
+            projects.changes(Path::new(PENSIVE_ROOT)).unwrap().clone()
+        })
+    }
+
+    fn type_message(view: &Entity<ProjectView>, text: &str, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| {
+            view.message
+                .update(cx, |message, cx| message.set_text(text.to_owned(), cx))
         });
+    }
+
+    fn press_commit(view: &Entity<ProjectView>, cx: &mut VisualTestContext) {
+        view.update_in(cx, |view, window, cx| {
+            view.commit_staged(&CommitStaged, window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn staging_outside_pensive_shows_when_the_window_is_focused_again(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, projects, git, cx) = project_window(cx).await;
+        let root = Path::new(PENSIVE_ROOT);
+        let unstaged = changes(&projects, cx);
+        let unstaged = unstaged.uncommitted.iter();
+        let path = unstaged
+            .filter(|file| file.staging() == Staging::Unstaged)
+            .map(|file| file.path.clone())
+            .next()
+            .unwrap();
+        let staging =
+            |cx: &mut VisualTestContext| changes(&projects, cx).file(&path).unwrap().staging();
 
         cx.deactivate_window();
         git.set_staged(root, std::slice::from_ref(&path), true)
             .unwrap();
         cx.run_until_parked();
-        assert_eq!(staging(&path, cx), Staging::Unstaged);
+        assert_eq!(staging(cx), Staging::Unstaged);
 
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        assert_eq!(staging(&path, cx), Staging::Staged);
+        assert_eq!(staging(cx), Staging::Staged);
+    }
+
+    #[gpui::test]
+    async fn ctrl_enter_commits_whats_staged_and_clears_the_message(cx: &mut TestAppContext) {
+        let (view, projects, _, cx) = project_window(cx).await;
+        let staged = changes(&projects, cx).staged_count();
+        assert!(staged > 0, "the sample stages some files");
+        type_message(&view, "Commit from the view", cx);
+
+        press_commit(&view, cx);
+        let after = changes(&projects, cx);
+        assert_eq!(after.commits[0].title, "Commit from the view");
+        assert_eq!(after.commits[0].files.len(), staged);
+        view.read_with(cx, |view, cx| {
+            assert!(view.message.read(cx).text().is_empty());
+            assert!(view.committing.is_none());
+            assert!(view.notice.is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn ctrl_enter_without_a_message_commits_nothing(cx: &mut TestAppContext) {
+        let (view, projects, _, cx) = project_window(cx).await;
+        let before = changes(&projects, cx).commits.len();
+        type_message(&view, "  ", cx);
+
+        press_commit(&view, cx);
+        assert_eq!(changes(&projects, cx).commits.len(), before);
+        view.read_with(cx, |view, _| {
+            let (control, notice, _) = view.notice.as_ref().unwrap();
+            assert_eq!(*control, Control::Commit);
+            assert_eq!(notice.title, "Write a commit message first");
+        });
     }
 }

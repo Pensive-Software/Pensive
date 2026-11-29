@@ -59,6 +59,16 @@ impl Notice {
         }
     }
 
+    /// A warning about how a control was used, such as committing with nothing staged.
+    pub fn hint(title: impl Into<SharedString>) -> Self {
+        Self {
+            severity: Severity::Warning,
+            origin: Origin::Ui,
+            title: title.into(),
+            detail: None,
+        }
+    }
+
     /// A warning that `action` has no handler yet, such as "Push isn't wired up yet".
     pub fn not_wired(action: &str) -> Self {
         Self {
