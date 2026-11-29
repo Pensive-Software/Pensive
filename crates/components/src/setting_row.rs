@@ -6,9 +6,9 @@ use std::ops::Range;
 use gpui::{
     AnyElement, App, ElementId, HighlightStyle, SharedString, StyledText, Window, div, prelude::*,
 };
-use theme::{ActiveTheme, Typeset, dp};
+use theme::{ActiveTheme, IconSize, Typeset, dp};
 
-use crate::{Callback, IconButton, IconName, callback};
+use crate::{Callback, Icon, IconButton, IconName, callback};
 
 #[derive(IntoElement)]
 pub struct SettingRow {
@@ -17,6 +17,7 @@ pub struct SettingRow {
     description: SharedString,
     matches: Vec<Range<usize>>,
     control: AnyElement,
+    warning: Option<SharedString>,
     default: Option<SharedString>,
     on_reset: Option<Callback<()>>,
 }
@@ -34,6 +35,7 @@ impl SettingRow {
             description: description.into(),
             matches: Vec::new(),
             control: control.into_any_element(),
+            warning: None,
             default: None,
             on_reset: None,
         }
@@ -42,6 +44,12 @@ impl SettingRow {
     /// Byte ranges of the name that matched a search.
     pub fn matches(mut self, matches: Vec<Range<usize>>) -> Self {
         self.matches = matches;
+        self
+    }
+
+    /// Shows `warning` under the description, for a value that costs something.
+    pub fn warning(mut self, warning: Option<SharedString>) -> Self {
+        self.warning = warning;
         self
     }
 
@@ -100,7 +108,22 @@ impl RenderOnce for SettingRow {
                             .typeset(density.small)
                             .text_color(colors.text_faint)
                             .child(self.description),
-                    ),
+                    )
+                    .children(self.warning.map(|warning| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .mt_0p5()
+                            .typeset(density.small)
+                            .text_color(colors.diff_modified)
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .size(IconSize::Small)
+                                    .color(colors.diff_modified),
+                            )
+                            .child(warning)
+                    })),
             )
             .child(
                 div()
@@ -149,10 +172,22 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         )
                         .matches(std::iter::once(0..4).collect())
                         .into_any_element(),
+                        SettingRow::new(
+                            "code-colors",
+                            "Code colors",
+                            "Syntax colors from another theme. Follows Theme until it's set",
+                            Select::new("code-colors-select", "Pensive Light"),
+                        )
+                        .warning(Some(
+                            "Made for light themes, so contrast might be harmed".into(),
+                        ))
+                        .changed_from(Some("From the theme".into()))
+                        .on_reset(|_, _| {})
+                        .into_any_element(),
                     ]),
                 )
                 .into_any_element()
         })
-        .size(640., 240.),
+        .size(640., 330.),
     ]
 }

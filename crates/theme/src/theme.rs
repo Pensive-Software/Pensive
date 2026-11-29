@@ -1,7 +1,7 @@
 //! A named set of colors and fonts, the themes Pensive ships, and the user themes layered over
 //! them.
 
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use gpui::{Global, Hsla, SharedString};
 use refineable::Refineable;
@@ -53,9 +53,19 @@ impl BuiltIn {
             .find(|built_in| built_in.key == key)
     }
 
-    fn file(&self) -> ThemeFile {
-        let (file, _) = ThemeFile::from_toml(self.source).expect("a built-in theme is valid TOML");
-        file
+    fn file(&self) -> &'static ThemeFile {
+        static FILES: LazyLock<BTreeMap<&str, ThemeFile>> = LazyLock::new(|| {
+            BUILT_IN
+                .iter()
+                .chain([&BLANK])
+                .map(|built_in| {
+                    let (file, _) = ThemeFile::from_toml(built_in.source)
+                        .expect("a built-in theme is valid TOML");
+                    (built_in.key, file)
+                })
+                .collect()
+        });
+        &FILES[self.key]
     }
 
     pub(crate) fn theme(&self) -> Theme {
@@ -138,7 +148,7 @@ fn layered(
     themes: &UserThemes,
     problems: &mut Vec<String>,
 ) -> (SharedString, ThemeFile) {
-    let mut chain: Vec<(SharedString, Cow<ThemeFile>)> = Vec::new();
+    let mut chain: Vec<(SharedString, &ThemeFile)> = Vec::new();
     let mut next = Some(SharedString::from(name.to_string()));
     while let Some(key) = next.take() {
         let default = (key != BUILT_IN[0].key).then(|| BUILT_IN[0].key.into());
@@ -148,8 +158,8 @@ fn layered(
             continue;
         }
         let file = match (BuiltIn::find(&key), themes.0.get(&key)) {
-            (Some(built_in), _) => Cow::Owned(built_in.file()),
-            (None, Some(file)) => Cow::Borrowed(file),
+            (Some(built_in), _) => built_in.file(),
+            (None, Some(file)) => file,
             (None, None) => {
                 problems.push(format!("There's no theme named `{key}`"));
                 next = default;

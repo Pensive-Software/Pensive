@@ -1,6 +1,6 @@
 //! The color roles components read: the interface's, and the code's in `SyntaxColors`.
 
-use gpui::Hsla;
+use gpui::{Hsla, Rgba};
 use refineable::Refineable;
 use serde::{Deserialize, Serialize};
 
@@ -105,7 +105,7 @@ impl ThemeColors {
     /// Every role in field order, with the group the theme gallery lists it under.
     pub fn roles(&self) -> Vec<Role> {
         let role = |group, name, color| Role { group, name, color };
-        vec![
+        let mut roles = vec![
             role("Surfaces", "surface_app", self.surface_app),
             role("Surfaces", "surface_panel", self.surface_panel),
             role("Surfaces", "surface_raised", self.surface_raised),
@@ -126,52 +126,84 @@ impl ThemeColors {
             role("Diff", "diff_added", self.diff_added),
             role("Diff", "diff_removed", self.diff_removed),
             role("Diff", "diff_modified", self.diff_modified),
-            role("Syntax", "syntax_keyword", self.syntax.keyword),
-            role("Syntax", "syntax_string", self.syntax.string),
-            role("Syntax", "syntax_number", self.syntax.number),
-            role("Syntax", "syntax_comment", self.syntax.comment),
-            role("Syntax", "syntax_type", self.syntax.r#type),
-            role("Syntax", "syntax_function", self.syntax.function),
-            role("Syntax", "syntax_call", self.syntax.call),
-            role("Syntax", "syntax_parameter", self.syntax.parameter),
-            role("Syntax", "syntax_property", self.syntax.property),
-            role("Syntax", "syntax_constant", self.syntax.constant),
-            role("Syntax", "syntax_annotation", self.syntax.annotation),
-            role("Syntax", "syntax_operator", self.syntax.operator),
-            role("Syntax", "syntax_tag", self.syntax.tag),
-            role("Syntax", "syntax_tag_attribute", self.syntax.tag_attribute),
+        ];
+        roles.extend(self.syntax.roles());
+        roles.extend([
             role("Accent", "accent_subtle", self.accent_subtle),
             role("Accent", "accent_border", self.accent_border),
             role("Accent", "accent_solid", self.accent_solid),
             role("Accent", "accent_solid_hover", self.accent_solid_hover),
             role("Accent", "accent_label", self.accent_label),
             role("Accent", "accent_fg", self.accent_fg),
+        ]);
+        roles
+    }
+
+    /// Whether the window is lighter than middle gray, so text on it is dark.
+    pub(crate) fn is_light(&self) -> bool {
+        contrast(self.surface_app, gpui::black()) > contrast(self.surface_app, gpui::white())
+    }
+}
+
+impl SyntaxColors {
+    /// Every role in field order, listed under Syntax.
+    pub fn roles(&self) -> Vec<Role> {
+        let role = |name, color| Role {
+            group: "Syntax",
+            name,
+            color,
+        };
+        vec![
+            role("syntax_keyword", self.keyword),
+            role("syntax_string", self.string),
+            role("syntax_number", self.number),
+            role("syntax_comment", self.comment),
+            role("syntax_type", self.r#type),
+            role("syntax_function", self.function),
+            role("syntax_call", self.call),
+            role("syntax_parameter", self.parameter),
+            role("syntax_property", self.property),
+            role("syntax_constant", self.constant),
+            role("syntax_annotation", self.annotation),
+            role("syntax_operator", self.operator),
+            role("syntax_tag", self.tag),
+            role("syntax_tag_attribute", self.tag_attribute),
         ]
     }
+
+    /// Whether every role reaches the contrast minimum on the surfaces code sits on in `colors`.
+    pub(crate) fn reads_on(&self, colors: &ThemeColors) -> bool {
+        self.roles().iter().all(|role| {
+            [colors.surface_app, colors.surface_panel]
+                .into_iter()
+                .all(|surface| contrast(role.color, surface) >= MINIMUM_CONTRAST)
+        })
+    }
+}
+
+/// The WCAG contrast ratio body text needs.
+const MINIMUM_CONTRAST: f32 = 4.5;
+
+/// WCAG's contrast ratio, from 1 (none) to 21 (black on white).
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let luminance = |color: Hsla| {
+        let Rgba { r, g, b, .. } = color.into();
+        let linear = |channel: f32| {
+            if channel <= 0.03928 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::Rgba;
-
     use super::*;
-
-    /// WCAG's contrast ratio, from 1 (none) to 21 (black on white).
-    fn contrast(a: Hsla, b: Hsla) -> f32 {
-        let luminance = |color: Hsla| {
-            let Rgba { r, g, b, .. } = color.into();
-            let linear = |channel: f32| {
-                if channel <= 0.03928 {
-                    channel / 12.92
-                } else {
-                    ((channel + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-        };
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
 
     #[test]
     fn text_meets_the_contrast_minimum_on_every_surface_it_sits_on() {
@@ -185,21 +217,15 @@ mod tests {
                 ("diff_removed", colors.diff_removed),
                 ("diff_modified", colors.diff_modified),
                 ("accent_fg", colors.accent_fg),
-                ("syntax_keyword", colors.syntax.keyword),
-                ("syntax_string", colors.syntax.string),
-                ("syntax_number", colors.syntax.number),
-                ("syntax_comment", colors.syntax.comment),
-                ("syntax_type", colors.syntax.r#type),
-                ("syntax_function", colors.syntax.function),
-                ("syntax_call", colors.syntax.call),
-                ("syntax_parameter", colors.syntax.parameter),
-                ("syntax_property", colors.syntax.property),
-                ("syntax_constant", colors.syntax.constant),
-                ("syntax_annotation", colors.syntax.annotation),
-                ("syntax_operator", colors.syntax.operator),
-                ("syntax_tag", colors.syntax.tag),
-                ("syntax_tag_attribute", colors.syntax.tag_attribute),
-            ];
+            ]
+            .into_iter()
+            .chain(
+                colors
+                    .syntax
+                    .roles()
+                    .into_iter()
+                    .map(|role| (role.name, role.color)),
+            );
             let surfaces = [
                 ("surface_app", colors.surface_app),
                 ("surface_panel", colors.surface_panel),
@@ -208,7 +234,7 @@ mod tests {
                 for (surface_name, surface) in surfaces {
                     let ratio = contrast(text, surface);
                     assert!(
-                        ratio >= 4.5,
+                        ratio >= MINIMUM_CONTRAST,
                         "{text_name} on {surface_name} is {ratio:.2}:1 in {}",
                         built_in.name
                     );

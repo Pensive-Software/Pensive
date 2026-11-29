@@ -116,6 +116,7 @@ impl SettingsView {
             setting_control(setting, &setting.state(cx)),
         )
         .matches(hit.map(|hit| hit.matches.clone()).unwrap_or_default())
+        .warning(setting.warning(cx))
         .changed_from(setting.changed_from(cx))
         .on_reset(move |_, cx| setting.reset(cx))
     }

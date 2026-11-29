@@ -8,7 +8,7 @@ use theme::{ActiveTheme, IconSize, Typeset};
 
 use crate::{
     Callback, Icon, IconName, child_id,
-    menu::{Leading, MIN_WIDTH, menu, menu_row},
+    menu::{Leading, MIN_WIDTH, menu, menu_row, menu_section},
 };
 
 #[derive(IntoElement)]
@@ -17,6 +17,7 @@ pub struct Select {
     value: SharedString,
     options: Vec<SharedString>,
     selected: Option<usize>,
+    sections: Vec<(usize, SharedString)>,
     open: Option<bool>,
     hovered: Option<usize>,
     on_choose: Option<Callback<usize>>,
@@ -29,6 +30,7 @@ impl Select {
             value: value.into(),
             options: Vec::new(),
             selected: None,
+            sections: Vec::new(),
             open: None,
             hovered: None,
             on_choose: None,
@@ -43,6 +45,12 @@ impl Select {
     ) -> Self {
         self.options = options.into_iter().map(Into::into).collect();
         self.selected = selected;
+        self
+    }
+
+    /// Names runs of options in the menu, each with the index of the first option under it.
+    pub fn sections(mut self, sections: Vec<(usize, SharedString)>) -> Self {
+        self.sections = sections;
         self
     }
 
@@ -65,7 +73,8 @@ impl RenderOnce for Select {
         let opened = window.use_keyed_state(child_id(&self.id, "open"), cx, |_, _| false);
         let open = self.open.unwrap_or(*opened.read(cx)) && !self.options.is_empty();
         let menu = open.then(|| {
-            let rows = self.options.into_iter().enumerate().map(|(index, option)| {
+            let mut rows = Vec::new();
+            for (index, option) in self.options.into_iter().enumerate() {
                 let opened = opened.clone();
                 let on_choose = self.on_choose.clone();
                 let leading = if self.selected == Some(index) {
@@ -73,17 +82,22 @@ impl RenderOnce for Select {
                 } else {
                     Leading::Blank
                 };
-                menu_row(index, leading, self.hovered == Some(index), cx)
-                    .child(option)
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        opened.write(cx, false);
-                        if let Some(handler) = &on_choose {
-                            handler(index, window, cx)
-                        }
-                    })
-                    .into_any_element()
-            });
+                if let Some((_, name)) = self.sections.iter().find(|(start, _)| *start == index) {
+                    rows.push(menu_section(name.clone(), cx));
+                }
+                rows.push(
+                    menu_row(index, leading, self.hovered == Some(index), cx)
+                        .child(option)
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            opened.write(cx, false);
+                            if let Some(handler) = &on_choose {
+                                handler(index, window, cx)
+                            }
+                        })
+                        .into_any_element(),
+                );
+            }
             let close = opened.clone();
             menu(rows, move |cx| close.write(cx, false), cx)
         });
@@ -167,6 +181,30 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 .into_any_element()
         })
         .size(480., 360.),
+        mock::Mock::component("select", "sections", || {
+            crate::Gallery::new("Select")
+                .section(
+                    "Open, with a section",
+                    [(
+                        "",
+                        Select::new("code-colors", "From the theme")
+                            .options(
+                                [
+                                    "From the theme",
+                                    "Pensive Dark",
+                                    "Pensive Light",
+                                    "Pensive Paper",
+                                ],
+                                Some(0),
+                            )
+                            .sections(vec![(2, "Made for light themes".into())])
+                            .open(Some(1))
+                            .into_any_element(),
+                    )],
+                )
+                .into_any_element()
+        })
+        .size(480., 400.),
     ]
 }
 

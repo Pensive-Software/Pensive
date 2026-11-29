@@ -146,6 +146,11 @@ pub(crate) fn mocks() -> Vec<Mock> {
             Settings::load("zoom = 110\ncode_size = 15\n", cx);
             view
         }),
+        mock_window::mock("settings", "code_colors_warning", |w, cx| {
+            Settings::load("code_colors = \"pensive-light\"\n", cx);
+            theme::apply(cx);
+            window(untouched, w, cx)
+        }),
         mock_window::fixed("settings", "dense", |w, cx| {
             cx.set_global(DensityPreset::Dense.density());
             window(untouched, w, cx)
