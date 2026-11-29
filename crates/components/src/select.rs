@@ -8,7 +8,7 @@ use theme::{ActiveTheme, IconSize, Typeset};
 
 use crate::{
     Callback, Icon, IconName, child_id,
-    menu::{Leading, MIN_WIDTH, menu, menu_row, menu_section},
+    menu::{Leading, MIN_WIDTH, menu, menu_divider, menu_row, menu_section},
 };
 
 #[derive(IntoElement)]
@@ -18,9 +18,11 @@ pub struct Select {
     options: Vec<SharedString>,
     selected: Option<usize>,
     sections: Vec<(usize, SharedString)>,
+    actions: Vec<(IconName, SharedString)>,
     open: Option<bool>,
     hovered: Option<usize>,
     on_choose: Option<Callback<usize>>,
+    on_action: Option<Callback<usize>>,
 }
 
 impl Select {
@@ -31,9 +33,11 @@ impl Select {
             options: Vec::new(),
             selected: None,
             sections: Vec::new(),
+            actions: Vec::new(),
             open: None,
             hovered: None,
             on_choose: None,
+            on_action: None,
         }
     }
 
@@ -51,6 +55,18 @@ impl Select {
     /// Names runs of options in the menu, each with the index of the first option under it.
     pub fn sections(mut self, sections: Vec<(usize, SharedString)>) -> Self {
         self.sections = sections;
+        self
+    }
+
+    /// Lists actions under the options, such as duplicating the current one.
+    pub fn actions(mut self, actions: Vec<(IconName, SharedString)>) -> Self {
+        self.actions = actions;
+        self
+    }
+
+    /// Called with the index of the action picked from the menu.
+    pub fn on_action(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_action = Some(Rc::new(handler));
         self
     }
 
@@ -92,6 +108,25 @@ impl RenderOnce for Select {
                             cx.stop_propagation();
                             opened.write(cx, false);
                             if let Some(handler) = &on_choose {
+                                handler(index, window, cx)
+                            }
+                        })
+                        .into_any_element(),
+                );
+            }
+            if !self.actions.is_empty() {
+                rows.push(menu_divider(cx));
+            }
+            for (index, (icon, label)) in self.actions.into_iter().enumerate() {
+                let opened = opened.clone();
+                let on_action = self.on_action.clone();
+                rows.push(
+                    menu_row(("action", index), Leading::Icon(icon), false, cx)
+                        .child(label)
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            opened.write(cx, false);
+                            if let Some(handler) = &on_action {
                                 handler(index, window, cx)
                             }
                         })
@@ -199,6 +234,22 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             )
                             .sections(vec![(2, "Made for light themes".into())])
                             .open(Some(1))
+                            .into_any_element(),
+                    )],
+                )
+                .into_any_element()
+        })
+        .size(480., 400.),
+        mock::Mock::component("select", "actions", || {
+            crate::Gallery::new("Select")
+                .section(
+                    "Open, with an action",
+                    [(
+                        "",
+                        Select::new("theme", "Pensive Dark")
+                            .options(["Pensive Dark", "Pensive Light", "Pensive Paper"], Some(0))
+                            .actions(vec![(IconName::Copy, "Duplicate Pensive Dark".into())])
+                            .open(None)
                             .into_any_element(),
                     )],
                 )

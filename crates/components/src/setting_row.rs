@@ -17,6 +17,7 @@ pub struct SettingRow {
     description: SharedString,
     matches: Vec<Range<usize>>,
     control: AnyElement,
+    note: Option<SharedString>,
     warning: Option<SharedString>,
     default: Option<SharedString>,
     on_reset: Option<Callback<()>>,
@@ -35,6 +36,7 @@ impl SettingRow {
             description: description.into(),
             matches: Vec::new(),
             control: control.into_any_element(),
+            note: None,
             warning: None,
             default: None,
             on_reset: None,
@@ -44,6 +46,12 @@ impl SettingRow {
     /// Byte ranges of the name that matched a search.
     pub fn matches(mut self, matches: Vec<Range<usize>>) -> Self {
         self.matches = matches;
+        self
+    }
+
+    /// Shows `note` under the description, for something worth knowing about the value.
+    pub fn note(mut self, note: Option<SharedString>) -> Self {
+        self.note = note;
         self
     }
 
@@ -109,6 +117,13 @@ impl RenderOnce for SettingRow {
                             .text_color(colors.text_faint)
                             .child(self.description),
                     )
+                    .children(self.note.map(|note| {
+                        div()
+                            .mt_0p5()
+                            .typeset(density.small)
+                            .text_color(colors.text_muted)
+                            .child(note)
+                    }))
                     .children(self.warning.map(|warning| {
                         div()
                             .flex()
@@ -152,8 +167,9 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             "theme",
                             "Theme",
                             "The colors, and the fonts unless they're set below",
-                            Select::new("theme-select", "Pensive Dark"),
+                            Select::new("theme-select", "nord"),
                         )
+                        .note(Some("Saved in themes/nord.toml".into()))
                         .into_any_element(),
                         SettingRow::new(
                             "density",
@@ -188,6 +204,6 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 )
                 .into_any_element()
         })
-        .size(640., 330.),
+        .size(640., 350.),
     ]
 }

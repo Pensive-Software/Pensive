@@ -46,7 +46,7 @@ static BLANK: BuiltIn = BuiltIn {
 };
 
 impl BuiltIn {
-    fn find(key: &str) -> Option<&'static Self> {
+    pub(crate) fn find(key: &str) -> Option<&'static Self> {
         BUILT_IN
             .iter()
             .chain([&BLANK])

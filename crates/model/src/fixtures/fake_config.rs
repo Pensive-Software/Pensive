@@ -2,24 +2,26 @@
 
 use std::sync::Mutex;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::ConfigBackend;
 
 #[derive(Debug, Default)]
 pub struct FakeConfig {
     settings: Mutex<String>,
-    themes: Vec<(String, String)>,
+    themes: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeConfig {
     pub fn new(settings: &str, themes: &[(&str, &str)]) -> Self {
         Self {
             settings: Mutex::new(settings.into()),
-            themes: themes
-                .iter()
-                .map(|(name, text)| (name.to_string(), text.to_string()))
-                .collect(),
+            themes: Mutex::new(
+                themes
+                    .iter()
+                    .map(|(name, text)| (name.to_string(), text.to_string()))
+                    .collect(),
+            ),
         }
     }
 
@@ -45,7 +47,17 @@ impl ConfigBackend for FakeConfig {
     }
 
     fn read_themes(&self) -> Result<Vec<(String, String)>> {
-        Ok(self.themes.clone())
+        Ok(self.themes.lock().unwrap().clone())
+    }
+
+    fn write_theme(&self, name: &str, text: &str) -> Result<()> {
+        let mut themes = self.themes.lock().unwrap();
+        if themes.iter().any(|(taken, _)| taken == name) {
+            bail!("{name}.toml already exists");
+        }
+        themes.push((name.into(), text.into()));
+        themes.sort();
+        Ok(())
     }
 
     fn watch(&self, _: Box<dyn Fn() + Send + Sync>) -> Result<Box<dyn Send>> {

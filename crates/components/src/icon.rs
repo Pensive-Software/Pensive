@@ -28,6 +28,7 @@ pub enum IconName {
     CircleX,
     Cloud,
     Command,
+    Copy,
     Download,
     Ellipsis,
     File,

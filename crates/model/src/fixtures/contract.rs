@@ -23,10 +23,11 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
-/// doesn't exist yet. The checks write `settings.toml`.
+/// doesn't exist yet. The checks write `settings.toml` and a theme.
 pub fn config(backend: &dyn ConfigBackend) {
     nothing_stored_reads_as_empty(backend);
     written_settings_read_back(backend);
+    a_written_theme_reads_back_and_is_never_replaced(backend);
 }
 
 fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
@@ -245,6 +246,14 @@ fn written_settings_read_back(backend: &dyn ConfigBackend) {
         backend.write_settings(text).unwrap();
         assert_eq!(backend.read_settings().unwrap(), text, "{text:?}");
     }
+}
+
+fn a_written_theme_reads_back_and_is_never_replaced(backend: &dyn ConfigBackend) {
+    let theme = ("nord-copy".to_string(), "extends = \"nord\"\n".to_string());
+    backend.write_theme(&theme.0, &theme.1).unwrap();
+    assert_eq!(backend.read_themes().unwrap(), std::slice::from_ref(&theme));
+    assert!(backend.write_theme(&theme.0, "").is_err());
+    assert_eq!(backend.read_themes().unwrap(), [theme]);
 }
 
 /// Every uncommitted file on disk is listed, and a deleted one isn't.

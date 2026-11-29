@@ -1,8 +1,9 @@
 //! The control that changes a declared setting, built from what it shows now.
 
-use components::{ScrollToChange, SegmentedControl, Select, Stepper, Toggle};
+use components::{IconName, ScrollToChange, SegmentedControl, Select, Stepper, Toggle};
 use gpui::{AnyElement, IntoElement};
 use settings::{AnySetting, ControlState};
+use strum::VariantArray;
 
 /// The control for `setting`. Using it changes the setting, and so does the wheel once the
 /// pointer rests on a control with ordered values.
@@ -27,10 +28,18 @@ pub(crate) fn setting_control(
             options,
             selected,
             sections,
+            actions,
         } => Select::new(id, label.clone())
             .options(options.clone(), *selected)
             .sections(sections.clone())
+            .actions(
+                actions
+                    .iter()
+                    .filter_map(|(icon, label)| Some((icon_named(icon)?, label.clone())))
+                    .collect(),
+            )
             .on_choose(move |index, _, cx| setting.choose(index, cx))
+            .on_action(move |index, _, cx| setting.run_action(index, cx))
             .into_any_element(),
         ControlState::Stepper {
             label,
@@ -44,4 +53,12 @@ pub(crate) fn setting_control(
     ScrollToChange::new(id, control)
         .on_step(move |step, _, cx| setting.step_clamped(step, cx))
         .into_any_element()
+}
+
+/// The icon whose file is called `name`, such as `copy`.
+fn icon_named(name: &str) -> Option<IconName> {
+    IconName::VARIANTS
+        .iter()
+        .copied()
+        .find(|icon| <&str>::from(*icon) == name)
 }

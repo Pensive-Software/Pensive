@@ -5,7 +5,7 @@ use components::{
     Card, CategoryHeading, Icon, IconName, NavItem, NavList, PageHeading, SettingRow,
 };
 use gpui::{AnyElement, App, Context, SharedString, div, prelude::*};
-use settings::AnySetting;
+use settings::{AnySetting, Note};
 use theme::{ActiveTheme, HAIRLINE, IconSize, Typeset, dp};
 
 use super::{
@@ -109,6 +109,11 @@ impl SettingsView {
     }
 
     fn row(setting: &'static dyn AnySetting, hit: Option<&Hit>, cx: &App) -> SettingRow {
+        let (note, warning) = match setting.note(cx) {
+            Some(Note::Info(note)) => (Some(note), None),
+            Some(Note::Warning(warning)) => (None, Some(warning)),
+            None => (None, None),
+        };
         SettingRow::new(
             setting.key(),
             setting.name(),
@@ -116,7 +121,8 @@ impl SettingsView {
             setting_control(setting, &setting.state(cx)),
         )
         .matches(hit.map(|hit| hit.matches.clone()).unwrap_or_default())
-        .warning(setting.warning(cx))
+        .note(note)
+        .warning(warning)
         .changed_from(setting.changed_from(cx))
         .on_reset(move |_, cx| setting.reset(cx))
     }
