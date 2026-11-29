@@ -44,6 +44,11 @@ pub trait GitBackend: Send + Sync + Debug {
     /// came from too, but staging one doesn't: the index no longer has that path, so Git refuses
     /// it.
     fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()>;
+
+    /// Commits what's staged in the worktree, with `message`'s first line as the title and the
+    /// rest as the description. Fails with nothing staged, an empty message, or a conflict left
+    /// to resolve.
+    fn commit(&self, worktree: &Path, message: &str) -> Result<()>;
 }
 
 /// A repository as Git reports it.

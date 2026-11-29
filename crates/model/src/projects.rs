@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::Result;
+use futures::channel::oneshot;
 use gpui::{AppContext as _, Context, Entity, SharedString, Subscription, Task};
 
 use crate::{
@@ -93,8 +94,9 @@ pub struct Projects {
     binary: HashSet<(PathBuf, FileKey)>,
     languages: Arc<language::Registry>,
     git: Backend<dyn GitBackend>,
-    /// Writes to Git's index, one at a time, since two at once would both need the index's lock.
-    staging: Queue,
+    /// Writes to Git's index, such as staging and committing, one at a time, since two at once
+    /// would both need the index's lock.
+    writes: Queue,
     /// How many reads of each worktree's changes have started.
     reads: HashMap<PathBuf, u64>,
     /// How many of the base's commits each worktree's changes are read with. None until asked.
@@ -118,7 +120,7 @@ impl Projects {
             binary: HashSet::new(),
             languages: Arc::new(language::Registry::default()),
             git: Backend::new(git, Origin::Git),
-            staging: Queue::default(),
+            writes: Queue::default(),
             reads: HashMap::new(),
             earlier: HashMap::new(),
             files: HashMap::new(),
@@ -516,7 +518,7 @@ impl Projects {
             "Couldn't unstage"
         };
         let worktree = worktree.to_path_buf();
-        self.staging.push(
+        self.writes.push(
             async move |this, cx| {
                 let path = worktree.clone();
                 let Ok(write) = this.update(cx, |this, cx| {
@@ -536,6 +538,40 @@ impl Projects {
             },
             cx,
         );
+    }
+
+    /// Commits what's staged in `worktree` with `message`, after any write before it, then reads
+    /// the changes again. A failure, such as nothing staged, is reported and returned.
+    pub fn commit(
+        &mut self,
+        worktree: &Path,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let (done, committed) = oneshot::channel();
+        let worktree = worktree.to_path_buf();
+        self.writes.push(
+            async move |this, cx| {
+                let path = worktree.clone();
+                let Ok(write) = this.update(cx, |this, cx| {
+                    this.git.call(
+                        "Couldn't commit",
+                        move |git| git.commit(&path, &message),
+                        cx,
+                    )
+                }) else {
+                    return;
+                };
+                let result = write.await;
+                if let Ok(read) = this.update(cx, |this, cx| this.read_changes(worktree, cx)) {
+                    read.await.ok();
+                }
+                done.send(result).ok();
+            },
+            cx,
+        );
+        cx.background_executor()
+            .spawn(async move { committed.await? })
     }
 
     pub fn project(&self, id: ProjectId) -> Option<&Project> {
@@ -775,6 +811,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(staging(cx, &path), Staging::Staged);
+    }
+
+    #[gpui::test]
+    async fn a_commit_waits_for_the_staging_before_it(cx: &mut TestAppContext) {
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        projects
+            .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
+            .await
+            .unwrap();
+        let path = projects.read_with(cx, |projects, _| {
+            let changes = projects.changes(&root).unwrap();
+            let mut uncommitted = changes.uncommitted.iter();
+            let unstaged = uncommitted.find(|file| file.staging() == Staging::Unstaged);
+            unstaged.unwrap().path.clone()
+        });
+        projects.update(cx, |projects, cx| {
+            projects.set_all_staged(&root, false, cx);
+            projects.set_staged(&root, &path, true, cx);
+        });
+        let commit = projects.update(cx, |projects, cx| {
+            projects.commit(&root, "Stage, then commit".into(), cx)
+        });
+        commit.await.unwrap();
+        projects.read_with(cx, |projects, _| {
+            let changes = projects.changes(&root).unwrap();
+            assert_eq!(changes.commits[0].title, "Stage, then commit");
+            assert!(changes.file(&path).is_none());
+        });
     }
 
     #[test]

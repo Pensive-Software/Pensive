@@ -2,6 +2,7 @@
 
 mod changes;
 mod command;
+mod commit;
 mod files;
 mod find;
 mod parse;
@@ -75,6 +76,10 @@ impl GitBackend for GitCli {
 
     fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()> {
         staging::set_staged(self, worktree, paths, staged)
+    }
+
+    fn commit(&self, worktree: &Path, message: &str) -> Result<()> {
+        commit::commit(self, worktree, message)
     }
 }
 
@@ -154,6 +159,10 @@ mod tests {
             // The backend reads this machine's config, and Git for Windows turns on CRLF
             // checkouts system-wide. The repository's own setting wins.
             repo.run(&["config", "core.autocrlf", "false"]);
+            // The backend's own commits need a name, and must not wait on a signing prompt.
+            repo.run(&["config", "user.name", "Pensive"]);
+            repo.run(&["config", "user.email", "pensive@example.com"]);
+            repo.run(&["config", "commit.gpgsign", "false"]);
             repo
         }
 
