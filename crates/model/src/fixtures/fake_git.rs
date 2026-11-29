@@ -1,5 +1,5 @@
 //! A `GitBackend` that answers from the sample repositories instead of running Git, and keeps
-//! saved files and staging in memory.
+//! saved files, staging and commits in memory.
 
 use std::{
     collections::HashMap,
@@ -7,12 +7,13 @@ use std::{
     sync::Mutex,
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+use gpui::SharedString;
 
 use super::changes;
 use crate::{
-    Changes, FileKey, FileVersions, FixtureGap, GitBackend, PROJECT_FILE, Repository, Source,
-    Version, WorktreeFiles,
+    Changes, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, FixtureGap,
+    GitBackend, PROJECT_FILE, Repository, Source, Version, WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -41,6 +42,17 @@ pub struct FakeGit {
     saved: PerFile<String>,
     /// Files staged or unstaged in the main worktrees, over the samples.
     staged: PerFile<bool>,
+    /// Commits made in the main worktrees, newest first, over the samples'.
+    commits: Mutex<HashMap<PathBuf, Vec<MadeCommit>>>,
+    /// Each main worktree's uncommitted files since its last commit, in place of the samples'.
+    uncommitted: Mutex<HashMap<PathBuf, Vec<FileChange>>>,
+}
+
+/// A commit made in a main worktree, with each of its files' versions as committed.
+#[derive(Debug)]
+struct MadeCommit {
+    commit: Commit,
+    versions: Vec<FileVersions>,
 }
 
 impl Default for FakeGit {
@@ -53,6 +65,8 @@ impl Default for FakeGit {
             sample_changes: true,
             saved: Mutex::default(),
             staged: Mutex::default(),
+            commits: Mutex::default(),
+            uncommitted: Mutex::default(),
         }
     }
 }
@@ -73,6 +87,32 @@ impl FakeGit {
             Err(FixtureGap(format!("{} has no sample versions", path.display())).into())
         }
     }
+
+    /// The versions of the file at `path` in the commit with `sha`, if it was made here, with
+    /// its old version read at `old_path`.
+    fn made_versions(
+        &self,
+        worktree: &Path,
+        sha: &str,
+        path: &Path,
+        old_path: &Path,
+    ) -> Option<FileVersions> {
+        let commits = self.commits.lock().expect("not poisoned");
+        let made = commits
+            .get(worktree)?
+            .iter()
+            .find(|made| made.commit.sha == sha)?;
+        let mut versions = made
+            .versions
+            .iter()
+            .find(|versions| versions.new_source.path == path)?
+            .clone();
+        if versions.old_source.path != old_path {
+            versions.old = Version::Missing;
+            versions.old_source.path = old_path.to_path_buf();
+        }
+        Some(versions)
+    }
 }
 
 impl GitBackend for FakeGit {
@@ -91,7 +131,8 @@ impl GitBackend for FakeGit {
             })
     }
 
-    /// The sample changes in a main worktree, as staged since, and none in a linked worktree.
+    /// The sample changes in a main worktree, as committed and staged since, and none in a
+    /// linked worktree.
     fn changes(&self, worktree: &Path, earlier: usize) -> Result<Changes> {
         self.repository(worktree)?;
         let samples = changes::changes_in(worktree).filter(|_| self.sample_changes);
@@ -99,6 +140,13 @@ impl GitBackend for FakeGit {
             return Ok(Changes::default());
         };
         changes.earlier.truncate(earlier);
+        if let Some(made) = self.commits.lock().expect("not poisoned").get(worktree) {
+            let made = made.iter().map(|made| made.commit.clone());
+            changes.commits.splice(0..0, made);
+        }
+        if let Some(left) = self.uncommitted.lock().expect("not poisoned").get(worktree) {
+            changes.uncommitted = left.clone();
+        }
         // Git lists an unstaged rename as its old path deleted and its new path untracked. This
         // keeps it one renamed file.
         for ((root, path), staged) in self.staged.lock().expect("not poisoned").iter() {
@@ -116,6 +164,12 @@ impl GitBackend for FakeGit {
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions> {
         Self::sample_root(worktree, &key.path)?;
+        if let Source::Commit(sha) = &key.source {
+            let old_path = renamed_from.unwrap_or(&key.path);
+            if let Some(versions) = self.made_versions(worktree, sha, &key.path, old_path) {
+                return Ok(versions);
+            }
+        }
         let mut versions = changes::versions(worktree, key, renamed_from)
             .ok_or_else(|| FixtureGap(format!("{} has no sample versions", key.path.display())))?;
         if key.source == Source::Uncommitted {
@@ -174,6 +228,82 @@ impl GitBackend for FakeGit {
             Self::sample_root(worktree, path)?;
             staging.insert((worktree.to_path_buf(), path.clone()), staged);
         }
+        Ok(())
+    }
+
+    /// Moves what's staged into a new commit, newest of the branch's. A partly staged file stays
+    /// uncommitted with its unstaged part, though its old version is still the samples'.
+    fn commit(&self, worktree: &Path, message: &str) -> Result<()> {
+        let changes = self.changes(worktree, 0)?;
+        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
+        if changes.uncommitted.iter().any(conflicted) {
+            bail!("a conflict is left to resolve");
+        }
+        let message = message.trim();
+        let (title, description) = message.split_once('\n').unwrap_or((message, ""));
+        if title.trim().is_empty() {
+            bail!("the commit message is empty");
+        }
+        let staged: Vec<FileChange> = changes
+            .uncommitted
+            .iter()
+            .filter(|file| file.index.is_some())
+            .map(|file| FileChange {
+                worktree: None,
+                ..file.clone()
+            })
+            .collect();
+        if staged.is_empty() {
+            bail!("nothing is staged");
+        }
+        let made = self.commits.lock().expect("not poisoned");
+        let sha = format!("fa4e{:036x}", made.values().map(Vec::len).sum::<usize>());
+        drop(made);
+        let versions = staged
+            .iter()
+            .map(|file| {
+                let key = FileKey {
+                    source: Source::Uncommitted,
+                    path: file.path.clone(),
+                };
+                let mut versions = self.versions(worktree, &key, file.renamed_from.as_deref())?;
+                versions.new_source.origin = FileOrigin::Commit(Some(sha.clone()));
+                Ok(versions)
+            })
+            .collect::<Result<_>>()?;
+        let description = description.trim();
+        let commit = Commit {
+            sha: sha.into(),
+            title: title.trim().to_owned().into(),
+            description: (!description.is_empty())
+                .then(|| SharedString::from(description.to_owned())),
+            pushed: false,
+            files: staged.into(),
+        };
+        let left = changes
+            .uncommitted
+            .into_iter()
+            .filter(|file| file.worktree.is_some())
+            .map(|file| FileChange {
+                index: None,
+                ..file
+            })
+            .collect();
+        let worktree = worktree.to_path_buf();
+        self.commits
+            .lock()
+            .expect("not poisoned")
+            .entry(worktree.clone())
+            .or_default()
+            .insert(0, MadeCommit { commit, versions });
+        self.staged
+            .lock()
+            .expect("not poisoned")
+            .retain(|(root, _), _| *root != worktree);
+        self.uncommitted
+            .lock()
+            .expect("not poisoned")
+            .insert(worktree, left);
         Ok(())
     }
 }

@@ -11,7 +11,7 @@ use crate::{
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
-/// is one. The checks write a file and change what's staged.
+/// is one. The checks write a file, change what's staged and commit.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     a_written_file_reads_back(backend, worktree);
@@ -20,6 +20,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     earlier_commits_stop_at_the_count(backend, worktree);
     staging_shows_in_the_changes(backend, worktree);
     files_are_what_is_on_disk(backend, worktree);
+    committing_takes_what_is_staged(backend, worktree);
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
@@ -130,6 +131,61 @@ fn staging_shows_in_the_changes(backend: &dyn GitBackend, worktree: &Path) {
     let first = uncommitted.first().expect("a file is uncommitted").clone();
     let uncommitted = set_staged(std::slice::from_ref(&first), true);
     assert_staged(&uncommitted, |file| file.path == first.path);
+}
+
+/// A commit takes the staged file and leaves the others uncommitted. It's refused with nothing
+/// staged, with an empty message, and while a conflict is left to resolve.
+fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
+    let uncommitted = backend.changes(worktree, 0).unwrap().uncommitted;
+    backend
+        .set_staged(worktree, &paths(&uncommitted, false), false)
+        .unwrap();
+    assert!(
+        backend.commit(worktree, "Nothing staged").is_err(),
+        "committed with nothing staged"
+    );
+    let uncommitted = backend.changes(worktree, 0).unwrap().uncommitted;
+    let conflicted = uncommitted
+        .iter()
+        .any(|file| file.status() == FileStatus::Conflicted);
+    let first = uncommitted
+        .iter()
+        .find(|file| file.status() != FileStatus::Conflicted)
+        .expect("a file is uncommitted")
+        .clone();
+    backend
+        .set_staged(worktree, &paths(std::slice::from_ref(&first), true), true)
+        .unwrap();
+    assert!(
+        backend.commit(worktree, "\n").is_err(),
+        "committed with an empty message"
+    );
+
+    let before = backend.changes(worktree, 0).unwrap();
+    let committed = backend.commit(worktree, "Commit from the contract\n\nIts description.\n");
+    if conflicted {
+        assert!(committed.is_err(), "committed with a conflict left");
+        return;
+    }
+    committed.unwrap();
+    let after = backend.changes(worktree, 0).unwrap();
+    assert_eq!(after.commits.len(), before.commits.len() + 1);
+    let commit = &after.commits[0];
+    assert_eq!(commit.title, "Commit from the contract");
+    assert_eq!(commit.description.as_deref(), Some("Its description."));
+    assert!(!commit.pushed, "the upstream can't have a new commit");
+    let files: Vec<_> = commit.files.iter().map(|file| &file.path).collect();
+    assert_eq!(files, [&first.path]);
+    for file in commit.files.iter() {
+        checked_versions(backend, worktree, Source::Commit(commit.sha.clone()), file);
+    }
+    let path = first.path.display();
+    assert!(
+        after.file(&first.path).is_none(),
+        "{path} is still uncommitted"
+    );
+    assert_eq!(after.uncommitted.len(), before.uncommitted.len() - 1);
+    assert_staged(&after.uncommitted, |_| false);
 }
 
 /// Both versions of `file`, checked against its status: a new file has no old version, a deleted
