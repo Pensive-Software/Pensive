@@ -13,6 +13,7 @@ components = { path = "crates/components" }
 config = { path = "crates/config" }
 git = { path = "crates/git" }
 language = { path = "crates/language" }
+lsp = { path = "crates/lsp" }
 mock = { path = "crates/mock" }
 model = { path = "crates/model" }
 settings = { path = "crates/settings" }

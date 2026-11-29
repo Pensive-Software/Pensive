@@ -12,6 +12,7 @@ mod fade_text;
 mod file_icon;
 #[cfg(feature = "mocks")]
 mod gallery;
+mod hover_card;
 mod icon;
 mod icon_button;
 mod kbd;
@@ -61,6 +62,7 @@ pub use fade_text::FadeText;
 pub use file_icon::FileIcon;
 #[cfg(feature = "mocks")]
 pub use gallery::Gallery;
+pub use hover_card::{HoverBlock, HoverCard};
 pub use icon::{Icon, IconName};
 pub use icon_button::IconButton;
 pub use kbd::Kbd;
@@ -148,6 +150,7 @@ pub fn mocks() -> Vec<mock::Mock> {
         diff_stat::mocks(),
         list_row::mocks(),
         tooltip::mocks(),
+        hover_card::mocks(),
         timeline_row::mocks(),
         title_bar::mocks(),
         diff::mocks(),

@@ -1,0 +1,193 @@
+//! The trait that language server backends implement, and what a server reports about a file.
+//!
+//! A server analyzes the files in one worktree. Pensive opens its copy of each uncommitted file
+//! there, so the server reads unsaved edits, and asks it about that text. Offsets are UTF-8
+//! bytes in the snapshot a result is stamped with, never the server's own coordinates.
+
+use std::{
+    fmt::Debug,
+    future::Future,
+    ops::Range,
+    path::Path,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
+
+use anyhow::{Result, anyhow};
+use futures::{
+    FutureExt,
+    channel::{mpsc, oneshot},
+};
+use text::{SourceStamp, TextSnapshot};
+
+/// A server a backend can start, and the languages it analyzes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerProvider {
+    /// Its provider ID in the language registry, such as `rust-analyzer`.
+    pub id: String,
+    /// What it's called in messages, such as "rust-analyzer".
+    pub label: String,
+    /// The canonical IDs or aliases of the languages it analyzes.
+    pub languages: Vec<String>,
+}
+
+/// Starting a server blocks, so models run it off the UI thread. A running session answers
+/// without blocking: its replies and events arrive on channels.
+pub trait LanguageServerBackend: Send + Sync + Debug {
+    /// Every server it can start.
+    fn providers(&self) -> Vec<ServerProvider>;
+
+    /// Starts the server `provider` names for the worktree at `worktree`. Blocks while the server
+    /// is found, or installed when it isn't, and its process starts. It then initializes in the
+    /// background, and files opened meanwhile wait for it.
+    fn start(&self, worktree: &Path, provider: &str) -> Result<Started>;
+}
+
+/// A session that just started.
+pub struct Started {
+    pub session: Arc<dyn LanguageSession>,
+    /// Answers once, with why, when the server stops.
+    pub stopped: oneshot::Receiver<String>,
+}
+
+/// One running server for one worktree.
+pub trait LanguageSession: Send + Sync {
+    /// Opens the file at `path`, relative to the worktree, with `text` as the server's copy until
+    /// the returned file is dropped. What the server reports about it arrives on the receiver.
+    fn open(
+        &self,
+        path: &Path,
+        language: &str,
+        text: TextSnapshot,
+    ) -> Result<(Box<dyn SessionFile>, mpsc::UnboundedReceiver<FileEvent>)>;
+
+    /// Whether its process is still running. A stopped session never starts again.
+    fn is_running(&self) -> bool;
+}
+
+/// A file open in a session. Requests ask about the text of the last [`Self::change`].
+pub trait SessionFile: Send {
+    /// Replaces the server's copy with `text`, a later snapshot of the same source.
+    fn change(&mut self, text: TextSnapshot) -> Result<()>;
+
+    /// Tells the server the file on disk now matches its copy.
+    fn saved(&mut self) -> Result<()>;
+
+    /// What the server says about the symbol at `offset`, if anything.
+    fn hover(&self, offset: usize) -> Reply<Option<Hover>>;
+
+    /// The hints the server shows in the bytes in `range`, in order.
+    fn inlay_hints(&self, range: Range<usize>) -> Reply<Vec<InlayHint>>;
+}
+
+/// What a session reports about one open file.
+#[derive(Clone, Debug)]
+pub enum FileEvent {
+    /// Every problem the server knows of in the file, replacing the ones before.
+    Diagnostics(Stamped<Vec<Diagnostic>>),
+    /// The server's analysis changed without an edit, such as once a project finishes loading,
+    /// so hints asked for before are out of date.
+    Refresh,
+    /// The server stopped, with why.
+    Stopped(String),
+}
+
+/// A result, with the snapshot its offsets are in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamped<T> {
+    pub stamp: SourceStamp,
+    pub value: T,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+    Information,
+    Hint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub range: Range<usize>,
+    pub severity: DiagnosticSeverity,
+    pub message: String,
+    /// What reported it, such as `rustc` or `clippy`.
+    pub source: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlayHintKind {
+    /// An inferred type, such as `: Vec<u8>` after a binding.
+    Type,
+    /// A parameter's name, before the argument it names.
+    Parameter,
+    Other,
+}
+
+/// Text the editor shows at one offset without it being in the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlayHint {
+    pub offset: usize,
+    /// What shows, with any padding the server asked for included.
+    pub label: String,
+    pub kind: InlayHintKind,
+    /// The whole label, when `label` shortens it.
+    pub tooltip: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hover {
+    /// The symbol it's about, when the server says.
+    pub range: Option<Range<usize>>,
+    /// Markdown, with code in fenced blocks.
+    pub markdown: String,
+}
+
+/// The answer to one request, which cancels the request when it's dropped unanswered.
+pub struct Reply<T> {
+    receiver: oneshot::Receiver<Result<Stamped<T>>>,
+    cancel: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl<T> Reply<T> {
+    /// Waits for `receiver`, and runs `cancel` if the reply is dropped before it answers.
+    pub fn new(
+        receiver: oneshot::Receiver<Result<Stamped<T>>>,
+        cancel: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        Self {
+            receiver,
+            cancel: Some(Box::new(cancel)),
+        }
+    }
+
+    /// An answer that's already known.
+    pub fn ready(result: Result<Stamped<T>>) -> Self {
+        let (sender, receiver) = oneshot::channel();
+        sender.send(result).ok();
+        Self {
+            receiver,
+            cancel: None,
+        }
+    }
+}
+
+impl<T> Future for Reply<T> {
+    type Output = Result<Stamped<T>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let answer = futures::ready!(self.receiver.poll_unpin(cx));
+        self.cancel = None;
+        Poll::Ready(answer.unwrap_or_else(|_| Err(anyhow!("the language server stopped"))))
+    }
+}
+
+impl<T> Drop for Reply<T> {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel();
+        }
+    }
+}

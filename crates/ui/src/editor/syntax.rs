@@ -1,4 +1,5 @@
-//! Schedules syntax from the laid-out list and maps model spans to rendered lines.
+//! Schedules syntax and inlay hints from the laid-out list and maps model spans to rendered
+//! lines.
 
 use std::ops::Range;
 
@@ -16,7 +17,8 @@ impl Editor {
     /// and measured the viewport. Submit from a deferred app update.
     pub(super) fn schedule_syntax(editor: &WeakEntity<Self>, cx: &mut App) {
         let Some(view) = editor.upgrade() else { return };
-        if view.read(cx).syntax_requests(cx).next().is_none() {
+        let view = view.read(cx);
+        if view.syntax_requests(cx).next().is_none() && view.inlay_hint_request(cx).is_none() {
             return;
         }
         let editor = editor.clone();
@@ -29,7 +31,8 @@ impl Editor {
             // Read the latest rows and source again in case a document update
             // was queued during the frame.
             let requests: Vec<_> = view.syntax_requests(cx).collect();
-            if !requests.is_empty() {
+            let hints = view.inlay_hint_request(cx);
+            if !requests.is_empty() || hints.is_some() {
                 let viewport = view.syntax_viewport.clone();
                 document.update(cx, |document, cx| {
                     for (side, ranges) in requests {
@@ -37,12 +40,16 @@ impl Editor {
                             .request_viewport_syntax(&viewport, side, ranges, cx)
                             .expect("viewport ranges come from the current document");
                     }
+                    if let Some(range) = hints {
+                        document.request_viewport_inlay_hints(&viewport, range, cx);
+                    }
                 });
             }
         });
     }
 
-    fn syntax_requests(&self, cx: &App) -> impl Iterator<Item = (DocumentSide, Vec<Range<usize>>)> {
+    /// The rows in the viewport.
+    fn visible_rows(&self) -> Range<usize> {
         let start = self.list.logical_scroll_top().item_ix.min(self.rows.len());
         let bottom = self.list.viewport_bounds().bottom();
         let end = (start..self.rows.len())
@@ -53,6 +60,29 @@ impl Editor {
             })
             .last()
             .map_or(start, |index| index + 1);
+        start..end
+    }
+
+    /// The bytes to ask inlay hints for, when the visible text's are missing or out of date:
+    /// from the first visible line to the last, with a few more each side.
+    fn inlay_hint_request(&self, cx: &App) -> Option<Range<usize>> {
+        let document = self.document.as_ref()?.read(cx);
+        let Range { start, end } = self.visible_rows();
+        let covering = |rows: &[Row]| {
+            let ranges = source_ranges(document, DocumentSide::New, rows);
+            Some(ranges.first()?.start..ranges.last()?.end)
+        };
+        let visible = covering(&self.rows[start..end])?;
+        if !document.inlay_hints_needed(&self.syntax_viewport, &visible) {
+            return None;
+        }
+        let before = start.saturating_sub(PREFETCH_ROWS);
+        let after = (end + PREFETCH_ROWS).min(self.rows.len());
+        covering(&self.rows[before..after])
+    }
+
+    fn syntax_requests(&self, cx: &App) -> impl Iterator<Item = (DocumentSide, Vec<Range<usize>>)> {
+        let Range { start, end } = self.visible_rows();
 
         self.document.iter().flat_map(move |document| {
             let document = document.read(cx);

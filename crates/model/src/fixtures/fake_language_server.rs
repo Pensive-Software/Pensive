@@ -1,0 +1,341 @@
+//! A language server backend that answers by reading the text it's given, so mocks, tests and
+//! the demo show diagnostics, hints and hovers with no server installed.
+//!
+//! It knows a little Rust: `todo!` is a warning, names in [`UNRESOLVED`] are errors, a `let`
+//! bound to a literal or a few common calls gets a type, an argument to a function declared in
+//! the file gets its parameter's name, and a function or constant declared in the file has a
+//! hover with its signature and doc comment.
+
+use std::{
+    collections::HashSet,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use anyhow::{Result, bail};
+use futures::channel::{mpsc, oneshot};
+use text::TextSnapshot;
+
+use crate::{
+    Diagnostic, DiagnosticSeverity, FileEvent, FixtureGap, Hover, InlayHint, InlayHintKind,
+    LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile, Stamped, Started,
+};
+
+/// Its one server's provider ID.
+pub const FAKE_SERVER: &str = "sample-rust-analyzer";
+
+/// Names it reports as unresolved, as a misspelling would be.
+const UNRESOLVED: &[&str] = &["nme"];
+
+#[derive(Debug, Default)]
+pub struct FakeLanguageServers;
+
+impl LanguageServerBackend for FakeLanguageServers {
+    fn providers(&self) -> Vec<ServerProvider> {
+        vec![ServerProvider {
+            id: FAKE_SERVER.into(),
+            label: "rust-analyzer".into(),
+            languages: vec!["rust".into()],
+        }]
+    }
+
+    fn start(&self, _worktree: &Path, provider: &str) -> Result<Started> {
+        if provider != FAKE_SERVER {
+            return Err(FixtureGap(format!(
+                "FakeLanguageServers has no server called {provider}"
+            ))
+            .into());
+        }
+        // It never stops, so the sender goes with the session.
+        let (stop, stopped) = oneshot::channel();
+        Ok(Started {
+            session: Arc::new(FakeSession {
+                open: Arc::default(),
+                _stop: Mutex::new(Some(stop)),
+            }),
+            stopped,
+        })
+    }
+}
+
+struct FakeSession {
+    open: Arc<Mutex<HashSet<PathBuf>>>,
+    _stop: Mutex<Option<oneshot::Sender<String>>>,
+}
+
+impl LanguageSession for FakeSession {
+    fn open(
+        &self,
+        path: &Path,
+        _language: &str,
+        text: TextSnapshot,
+    ) -> Result<(Box<dyn SessionFile>, mpsc::UnboundedReceiver<FileEvent>)> {
+        if !self.open.lock().unwrap().insert(path.to_path_buf()) {
+            bail!("{} is already open", path.display());
+        }
+        let (events, receiver) = mpsc::unbounded();
+        let file = FakeFile {
+            path: path.to_path_buf(),
+            open: self.open.clone(),
+            text,
+            events,
+        };
+        file.publish();
+        Ok((Box::new(file), receiver))
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+struct FakeFile {
+    path: PathBuf,
+    open: Arc<Mutex<HashSet<PathBuf>>>,
+    text: TextSnapshot,
+    events: mpsc::UnboundedSender<FileEvent>,
+}
+
+impl Drop for FakeFile {
+    fn drop(&mut self) {
+        self.open.lock().unwrap().remove(&self.path);
+    }
+}
+
+impl FakeFile {
+    fn publish(&self) {
+        let diagnostics = diagnostics(&self.text.rope().to_string());
+        self.events
+            .unbounded_send(FileEvent::Diagnostics(self.stamped(diagnostics)))
+            .ok();
+    }
+
+    fn stamped<T>(&self, value: T) -> Stamped<T> {
+        Stamped {
+            stamp: self.text.stamp().clone(),
+            value,
+        }
+    }
+}
+
+impl SessionFile for FakeFile {
+    fn change(&mut self, text: TextSnapshot) -> Result<()> {
+        self.text = text;
+        self.publish();
+        Ok(())
+    }
+
+    fn saved(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn hover(&self, offset: usize) -> Reply<Option<Hover>> {
+        let text = self.text.rope().to_string();
+        Reply::ready(Ok(self.stamped(hover(&text, offset))))
+    }
+
+    fn inlay_hints(&self, range: Range<usize>) -> Reply<Vec<InlayHint>> {
+        let text = self.text.rope().to_string();
+        let hints = inlay_hints(&text)
+            .into_iter()
+            .filter(|hint| range.contains(&hint.offset) || range.end == hint.offset)
+            .collect();
+        Reply::ready(Ok(self.stamped(hints)))
+    }
+}
+
+fn is_ident(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Each whole-word occurrence of `word`.
+fn occurrences<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(move |&at| {
+            let before = text.as_bytes()[..at]
+                .last()
+                .is_none_or(|&byte| !is_ident(byte));
+            let after = text.as_bytes()[at + word.len()..]
+                .first()
+                .is_none_or(|&byte| !is_ident(byte));
+            before && after
+        })
+}
+
+fn diagnostics(text: &str) -> Vec<Diagnostic> {
+    let mut found: Vec<_> = text
+        .match_indices("todo!")
+        .map(|(at, matched)| Diagnostic {
+            range: at..at + matched.len(),
+            severity: DiagnosticSeverity::Warning,
+            message: "not yet implemented".into(),
+            source: Some("clippy".into()),
+        })
+        .collect();
+    for name in UNRESOLVED {
+        found.extend(occurrences(text, name).map(|at| Diagnostic {
+            range: at..at + name.len(),
+            severity: DiagnosticSeverity::Error,
+            message: format!("cannot find value `{name}` in this scope"),
+            source: Some("rustc".into()),
+        }));
+    }
+    found.sort_by_key(|diagnostic| diagnostic.range.start);
+    found
+}
+
+/// Each function's name and its first parameter's, from `fn name(param: ...`.
+fn functions(text: &str) -> Vec<(&str, &str)> {
+    text.match_indices("fn ")
+        .filter_map(|(at, _)| {
+            let rest = &text[at + 3..];
+            let (name, rest) = rest.split_once('(')?;
+            let (param, _) = rest.split_once(':')?;
+            let valid = |word: &str| !word.is_empty() && word.bytes().all(is_ident);
+            (valid(name) && valid(param.trim())).then(|| (name, param.trim()))
+        })
+        .collect()
+}
+
+fn inlay_hints(text: &str) -> Vec<InlayHint> {
+    let mut hints = Vec::new();
+    for (at, _) in text.match_indices("let ") {
+        let rest = &text[at + 4..];
+        let name_len = rest.bytes().take_while(|&byte| is_ident(byte)).count();
+        let Some(value) = rest[name_len..].strip_prefix(" = ") else {
+            continue;
+        };
+        let value = value.lines().next().unwrap_or_default();
+        let inferred = if value.starts_with('"') {
+            Some("&str".to_owned())
+        } else if value.starts_with(|first: char| first.is_ascii_digit()) {
+            Some("i32".into())
+        } else if value.starts_with("format!(") {
+            Some("String".into())
+        } else if value.starts_with("vec![\"") {
+            Some("Vec<&str>".into())
+        } else if value.ends_with(".count();") || value.ends_with(".len();") {
+            Some("usize".into())
+        } else {
+            value
+                .split_once(".collect::<")
+                .and_then(|(_, rest)| rest.split_once(">()"))
+                .map(|(collected, _)| collected.into())
+        };
+        if let Some(inferred) = inferred {
+            hints.push(InlayHint {
+                offset: at + 4 + name_len,
+                label: format!(": {inferred}"),
+                kind: InlayHintKind::Type,
+                tooltip: None,
+            });
+        }
+    }
+    for (function, param) in functions(text) {
+        let call = format!("{function}(");
+        for at in occurrences(text, function) {
+            let declared = text[..at].ends_with("fn ");
+            let argument = at + call.len();
+            if declared || !text[at..].starts_with(&call) || text[argument..].starts_with(param) {
+                continue;
+            }
+            hints.push(InlayHint {
+                offset: argument,
+                label: format!("{param}: "),
+                kind: InlayHintKind::Parameter,
+                tooltip: None,
+            });
+        }
+    }
+    hints.sort_by_key(|hint| hint.offset);
+    hints
+}
+
+fn hover(text: &str, offset: usize) -> Option<Hover> {
+    let bytes = text.as_bytes();
+    let start = bytes[..offset]
+        .iter()
+        .rposition(|&byte| !is_ident(byte))
+        .map_or(0, |at| at + 1);
+    let end = offset
+        + bytes[offset..]
+            .iter()
+            .take_while(|&&byte| is_ident(byte))
+            .count();
+    let word = &text[start..end];
+    if word.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let declaration = lines.iter().position(|line| {
+        let line = line.trim_start().trim_start_matches("pub ");
+        [format!("fn {word}("), format!("const {word}:")]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+    })?;
+    let signature = lines[declaration]
+        .trim()
+        .trim_end_matches('{')
+        .trim_end_matches(';')
+        .trim_end();
+    let docs: Vec<&str> = lines[..declaration]
+        .iter()
+        .rev()
+        .map_while(|line| line.trim().strip_prefix("///"))
+        .map(str::trim)
+        .collect();
+    let mut markdown = format!("```rust\n{signature}\n```");
+    if !docs.is_empty() {
+        let docs: Vec<&str> = docs.into_iter().rev().collect();
+        markdown.push_str("\n\n");
+        markdown.push_str(&docs.join("\n"));
+    }
+    Some(Hover {
+        range: Some(start..end),
+        markdown,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{PENSIVE_ROOT, contract};
+
+    #[test]
+    fn keeps_the_contract() {
+        contract::language_server(
+            &FakeLanguageServers,
+            Path::new(PENSIVE_ROOT),
+            FAKE_SERVER,
+            Path::new("src/main.rs"),
+            (SAMPLE, &SAMPLE.replace("Hi", "Hello")),
+        );
+    }
+
+    const SAMPLE: &str = "/// Greets someone.\nfn greet(name: &str) -> String {\n    let line = format!(\"Hi {name}\");\n    todo!()\n}\n\nfn main() {\n    greet(nme);\n}\n";
+
+    #[test]
+    fn it_reads_problems_hints_and_hovers_from_the_text() {
+        let found = diagnostics(SAMPLE);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].severity, DiagnosticSeverity::Warning);
+        assert_eq!(&SAMPLE[found[1].range.clone()], "nme");
+
+        let hints = inlay_hints(SAMPLE);
+        let labels: Vec<_> = hints.iter().map(|hint| hint.label.as_str()).collect();
+        assert_eq!(labels, [": String", "name: "]);
+        assert_eq!(&SAMPLE[hints[0].offset - 4..hints[0].offset], "line");
+        assert!(SAMPLE[hints[1].offset..].starts_with("nme"));
+
+        let call = SAMPLE.rfind("greet").unwrap() + 2;
+        let hover = hover(SAMPLE, call).unwrap();
+        assert_eq!(
+            hover.markdown,
+            "```rust\nfn greet(name: &str) -> String\n```\n\nGreets someone."
+        );
+        assert_eq!(&SAMPLE[hover.range.unwrap()], "greet");
+        assert_eq!(super::hover(SAMPLE, SAMPLE.find("line").unwrap()), None);
+    }
+}

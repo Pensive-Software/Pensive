@@ -56,6 +56,9 @@ pub(crate) fn versions(
     if key.path == Path::new(super::SYNTAX_SAMPLE) {
         files.push(syntax_sample());
     }
+    if key.path == Path::new(super::LANGUAGE_SAMPLE) {
+        files.push(language_sample());
+    }
     let old_path = renamed_from.unwrap_or(&key.path);
     let old = files
         .iter()
@@ -530,6 +533,48 @@ fn syntax_sample() -> Sample {
         Staging::Unstaged,
     )
     .lines(&lines)
+}
+
+/// Rust with something for a language server to say on most lines.
+fn language_sample() -> Sample {
+    file(
+        super::LANGUAGE_SAMPLE,
+        FileStatus::Modified,
+        (6, 2),
+        Staging::Unstaged,
+    )
+    .lines(&[
+        (' ', "/// How long a greeting may be."),
+        (' ', "const LIMIT: usize = 24;"),
+        (' ', ""),
+        (' ', "/// Greets `name`, shortened to fit the limit."),
+        (' ', "pub fn greet(name: &str) -> String {"),
+        ('-', "    let greeting = String::from(\"Hello\");"),
+        ('+', "    let greeting = format!(\"Hello, {name}!\");"),
+        ('+', "    let count = greeting.chars().count();"),
+        ('-', "    greeting"),
+        ('+', "    if count > LIMIT {"),
+        ('+', "        return shorten(&greeting);"),
+        ('+', "    }"),
+        ('+', "    greeting"),
+        (' ', "}"),
+        (' ', ""),
+        (' ', "/// Keeps the first characters of `text`."),
+        (' ', "fn shorten(text: &str) -> String {"),
+        (
+            ' ',
+            "    let kept = text.chars().take(LIMIT).collect::<String>();",
+        ),
+        (' ', "    todo!(\"add an ellipsis to {kept}\")"),
+        (' ', "}"),
+        (' ', ""),
+        (' ', "fn main() {"),
+        (' ', "    let names = vec![\"Ada\", \"Grace\"];"),
+        (' ', "    for name in names {"),
+        (' ', "        println!(\"{}\", greet(nme));"),
+        (' ', "    }"),
+        (' ', "}"),
+    ])
 }
 
 /// The change the canvas draws in the main view.

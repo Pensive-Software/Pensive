@@ -24,6 +24,7 @@ fn main() {
         projects,
         paths,
         config,
+        language_servers,
         check,
     } = backends::startup();
 
@@ -53,6 +54,9 @@ fn main() {
             .detach();
 
             let projects = cx.new(|_| projects);
+            projects.update(cx, |projects, cx| {
+                projects.set_language_servers(language_servers, cx)
+            });
             for path in paths {
                 // Projects reports a repository that won't open.
                 projects

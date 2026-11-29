@@ -17,7 +17,7 @@ const EDIT_HISTORY_LIMIT: usize = 128;
 pub struct SyntaxViewport(Rc<()>);
 
 #[derive(Clone, Default)]
-enum QueryOwner {
+pub(super) enum QueryOwner {
     #[default]
     Direct,
     Viewport(Weak<()>),
@@ -40,7 +40,7 @@ impl PartialEq for QueryOwner {
 }
 
 impl QueryOwner {
-    fn is_live(&self) -> bool {
+    pub(super) fn is_live(&self) -> bool {
         match self {
             Self::Direct => true,
             Self::Viewport(owner) => owner.strong_count() > 0,
@@ -293,9 +293,10 @@ impl Document {
         self.request_syntax_for(viewport.into(), side, ranges, cx)
     }
 
-    /// Discard a detached editor's queued work, running query, and spans.
+    /// Discard a detached editor's queued work, running query, spans and inlay hints.
     pub fn release_syntax_viewport(&mut self, viewport: &SyntaxViewport) {
         let owner = QueryOwner::from(viewport);
+        self.release_inlay_hints(&owner);
         for state in [&mut self.syntax.base, &mut self.syntax.new] {
             state.queries.retain(|query| query.owner != owner);
             if let Some(worker) = state.worker_for(&owner) {

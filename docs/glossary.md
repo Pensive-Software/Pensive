@@ -17,3 +17,6 @@ Words that mean something specific in Pensive. Where a term also exists in GPUI 
 | Fake | A test double that stands in for backend logic, such as a `GitBackend` that answers from fixtures. Never called a mock. |
 | Contract | The checks in `model::fixtures::contract` that every backend of a trait must pass, the real one and its fake alike. A backend's tests call them on a sample worktree or config folder. |
 | Document | A changed file open in the main view, in `model`: its text and the committed text it's compared with. An uncommitted file's document edits and saves. A commit's is read-only. |
+| Language server | A program that analyzes a language, such as rust-analyzer, which Pensive talks to over the Language Server Protocol. One runs for each worktree and language it covers. It reports diagnostics, inlay hints and hovers for the uncommitted files open there. |
+| Diagnostic | A problem a language server reports in a file, such as an error or a warning, with the bytes it's about. The editor underlines it and the hover card shows its message. |
+| Inlay hint | Text a language server asks the editor to show in a line without it being in the file, such as a binding's inferred type. It's anchored text in the line's `DisplayLine`. |
