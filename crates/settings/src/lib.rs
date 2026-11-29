@@ -4,8 +4,10 @@
 //! `Settings::declare`. The store does no I/O. The app hands it the file's text and writes back
 //! `Settings::source` when it changes.
 
+mod scope;
 mod setting;
 mod store;
 
+pub use scope::Scope;
 pub use setting::{AnySetting, Category, Choice, Control, ControlState, Note, Page, Setting};
 pub use store::{SelectAction, Settings, bad_value};

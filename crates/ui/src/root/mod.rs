@@ -14,6 +14,7 @@ use gpui::{
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
 use model::{Notice, Notices, Origin, ProjectId, Projects};
+use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 
 #[cfg(feature = "mocks")]
@@ -636,6 +637,11 @@ fn open_with(
 
 impl Render for Pensive {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Settings and the theme follow this window's project for as long as it draws.
+        self.project_id()
+            .map_or(Scope::Everywhere, |id| Scope::Project(id.0))
+            .read(cx);
+        theme::install(cx);
         window.set_rem_size(theme::rem_size(cx));
         #[cfg(feature = "mocks")]
         let mocks = self.mocks.as_ref().map(|mode| mode.render(window, cx));
@@ -748,6 +754,32 @@ mod tests {
 
     fn input_focused(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
         cx.update(|window, cx| view.read(cx).palette.focus_handle(cx).is_focused(window))
+    }
+
+    #[gpui::test]
+    fn each_window_draws_with_its_own_projects_theme(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            settings::Settings::load_project(HARBOR.0, "theme = \"pensive-paper\"\n", cx);
+            theme::apply(cx);
+        });
+        let projects = cx.new(|_| model::fixtures::projects());
+        let mut window_on = |project| {
+            let projects = projects.clone();
+            let window =
+                cx.add_window(move |window, cx| Pensive::new(projects, Some(project), window, cx));
+            VisualTestContext::from_window(window.into(), cx)
+        };
+        let (mut harbor, mut pensive) = (window_on(HARBOR), window_on(model::fixtures::PENSIVE));
+        cx.run_until_parked();
+        let drawn_name = |window: &mut VisualTestContext| {
+            window.update(|window, _| window.refresh());
+            window.run_until_parked();
+            window.update(|_, cx| cx.theme().name.clone())
+        };
+        assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
+        assert_eq!(drawn_name(&mut pensive), "Pensive Dark");
+        assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
     }
 
     #[gpui::test]

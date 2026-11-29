@@ -1,10 +1,12 @@
 //! The appearance settings, and installing the theme, density and zoom they choose.
 
-use gpui::{App, Pixels, SharedString};
-use settings::{AnySetting, Category, Choice, Control, Page, Setting, Settings};
+use std::collections::HashMap;
+
+use gpui::{App, Global, Pixels, SharedString};
+use settings::{AnySetting, Category, Choice, Control, Page, Scope, Setting, Settings};
 use strum::VariantArray;
 
-use crate::{ActiveTheme, BUILT_IN, DensityPreset, Theme, UserThemes, dp, theme::BuiltIn};
+use crate::{ActiveTheme, BUILT_IN, Density, DensityPreset, Theme, UserThemes, dp, theme::BuiltIn};
 
 pub static APPEARANCE: Category = Category::new("Appearance", "Theme, size and fonts");
 
@@ -194,13 +196,67 @@ pub(crate) fn declare(cx: &mut App) {
     Settings::declare(page("Fonts"), fonts, cx);
 }
 
-/// Installs the theme and density the settings ask for. Returns what went wrong building the
-/// theme.
+/// The theme and density each scope's settings ask for, built once until the settings or themes
+/// change.
+#[derive(Default)]
+struct Appearances {
+    built: HashMap<Scope, (Theme, Density)>,
+    /// The scope whose theme and density are the globals now.
+    installed: Option<Scope>,
+}
+
+impl Global for Appearances {}
+
+/// Builds the theme and density the settings ask for again, after they or the themes change, and
+/// installs them for the scope reads go through. Returns what went wrong building the theme.
 pub fn apply(cx: &mut App) -> Vec<String> {
-    cx.default_global::<UserThemes>();
-    let (mut theme, mut problems) = Theme::named(&THEME.get(cx), cx.global::<UserThemes>());
+    let (theme, density, problems) = build(cx);
+    let scope = Scope::reading(cx);
+    let built = HashMap::from_iter([(scope, (theme.clone(), density.clone()))]);
+    cx.set_global(Appearances {
+        built,
+        installed: Some(scope),
+    });
+    cx.set_global(theme);
+    cx.set_global(density);
+    problems
+}
+
+/// Installs the theme and density for the scope reads go through, which a window sets to its
+/// project as it draws, so each window looks the way its project's settings ask. It does nothing
+/// until `apply` has run, so a mock that installs a theme itself keeps it.
+pub fn install(cx: &mut App) {
+    let scope = Scope::reading(cx);
+    let Some(appearances) = cx.try_global::<Appearances>() else {
+        return;
+    };
+    if appearances.installed == Some(scope) {
+        return;
+    }
+    let (theme, density) = match appearances.built.get(&scope) {
+        Some(built) => built.clone(),
+        None => {
+            let (theme, density, _) = build(cx);
+            (theme, density)
+        }
+    };
+    let appearances = cx.global_mut::<Appearances>();
+    appearances
+        .built
+        .insert(scope, (theme.clone(), density.clone()));
+    appearances.installed = Some(scope);
+    cx.set_global(theme);
+    cx.set_global(density);
+}
+
+/// The theme and density the settings ask for in the scope reads go through, and what went wrong
+/// building the theme.
+fn build(cx: &App) -> (Theme, Density, Vec<String>) {
+    let no_user_themes = UserThemes::default();
+    let user_themes = cx.try_global::<UserThemes>().unwrap_or(&no_user_themes);
+    let (mut theme, mut problems) = Theme::named(&THEME.get(cx), user_themes);
     if let Some(code_colors) = CODE_COLORS.get(cx) {
-        let (code, code_problems) = Theme::named(&code_colors, cx.global::<UserThemes>());
+        let (code, code_problems) = Theme::named(&code_colors, user_themes);
         theme.colors.syntax = code.colors.syntax;
         problems.extend(code_problems);
     }
@@ -210,15 +266,13 @@ pub fn apply(cx: &mut App) -> Vec<String> {
     if let Some(font) = CODE_FONT.get(cx) {
         theme.fonts.code = font;
     }
-    cx.set_global(theme);
     let mut density = DENSITY.get(cx).density();
     if let Some(size) = CODE_SIZE.get(cx) {
         let size = size as f32;
         density.code.size = dp(size);
         density.code.line_height = dp((size * 1.5).round());
     }
-    cx.set_global(density);
-    problems
+    (theme, density, problems)
 }
 
 /// The window's rem size at the zoom the settings ask for. Everything sized in `Dp` follows it.
