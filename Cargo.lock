@@ -5200,6 +5200,7 @@ dependencies = [
  "lsp",
  "mock",
  "model",
+ "serde",
  "settings",
  "theme",
  "ui",

@@ -415,7 +415,10 @@ fn the_backend_offers_each_server_for_its_languages_and_no_other() {
         .start(worktree.path(), "rust-analyzer")
         .err()
         .unwrap();
-    assert!(error.to_string().contains("no cache folder"), "{error}");
+    assert!(
+        error.to_string().contains("no folder to install it in"),
+        "{error}"
+    );
 }
 
 /// Waits up to `seconds` for `check` to see what it wants, polling `events` meanwhile.

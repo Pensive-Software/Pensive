@@ -23,6 +23,7 @@ git.workspace = true
 image = { workspace = true, optional = true }
 lsp.workspace = true
 mock = { workspace = true, optional = true }
+serde.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 log.workspace = true

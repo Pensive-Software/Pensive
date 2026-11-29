@@ -1,4 +1,6 @@
 mod backends;
+#[cfg(not(feature = "demo"))]
+mod cache_folder;
 mod config_sync;
 #[cfg(feature = "demo")]
 mod demo;
@@ -25,6 +27,7 @@ fn main() {
         paths,
         config,
         language_servers,
+        settings,
         check,
     } = backends::startup();
 
@@ -33,6 +36,7 @@ fn main() {
         .run(move |cx: &mut App| {
             theme::init(cx);
             ui::init(cx);
+            settings(cx);
             #[cfg(all(feature = "demo", not(target_family = "wasm")))]
             mock_thumbnails::start(cx);
             if let Some(config) = config {
