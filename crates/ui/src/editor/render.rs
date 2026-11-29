@@ -41,7 +41,7 @@ impl Editor {
                     document.syntax_spans(&self.syntax_viewport, side),
                     start,
                     &text,
-                    colors,
+                    &colors.syntax,
                 );
                 let styles = runs(
                     &text,

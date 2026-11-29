@@ -1,0 +1,38 @@
+# The roles every Pensive theme shares, each naming a palette entry. It sets no colors, so a
+# theme that extends it fills in the palette and the roles left out here.
+#
+# Grays are numbered by job, not by lightness: step 1 is the window, 2 the panels and 3 what
+# floats above them, through 12 for the strongest text.
+
+[colors]
+surface_app = "gray_1"
+surface_panel = "gray_2"
+surface_raised = "gray_3"
+surface_selected = "gray_4"
+border_subtle = "gray_5"
+border = "gray_6"
+border_focus = "gray_12"
+text_strong = "gray_12"
+text = "gray_11"
+text_muted = "gray_10"
+text_faint = "gray_9"
+text_disabled = "gray_8"
+diff_line_number = "gray_8"
+button_primary = "gray_12"
+button_secondary = "gray_3"
+control_outline = "gray_7"
+
+[syntax]
+keyword = "purple"
+string = "green"
+number = "orange"
+type = "yellow"
+function = "blue"
+call = "blue"
+parameter = "gray_11"
+property = "gray_11"
+constant = "orange"
+annotation = "yellow"
+operator = "cyan"
+tag = "red"
+tag_attribute = "orange"

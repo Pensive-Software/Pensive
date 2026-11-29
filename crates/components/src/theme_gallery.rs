@@ -4,19 +4,19 @@ use gpui::{
     AnyElement, App, Hsla, IntoElement, ParentElement, RenderOnce, Rgba, Styled, Window, div,
 };
 use mock::Mock;
-use theme::{
-    ActiveTheme, DensityPreset, TextRole, Theme, ThemeOverride, Typeset, VariantArray, dp, gray,
-};
+use theme::{ActiveTheme, DensityPreset, TextRole, Theme, Typeset, UserThemes, VariantArray, dp};
 
 use crate::Gallery;
 
-/// The override example from the design canvas, using the other bundled font pair.
-const SAMPLE_OVERRIDE: &str = r##"
+/// The user theme example from the design canvas, using the other bundled font pair.
+const SAMPLE_THEME: &str = r##"
 [colors]
 text_muted = "#9a9a9a"
 diff_removed = "#f0954a"
 diff_added = "#3fb8c4"
-syntax_keyword = "#ffd2a8"
+
+[syntax]
+keyword = "#ffd2a8"
 
 [fonts]
 ui = "Geist"
@@ -38,10 +38,9 @@ pub(crate) fn mocks() -> Vec<Mock> {
             mock::element_view(cx, || ThemeGallery.into_any_element())
         })),
         size(Mock::new("theme", "override", |_, cx| {
-            let (theme_override, _) =
-                ThemeOverride::from_toml(SAMPLE_OVERRIDE).expect("the sample override is valid");
-            let theme = cx.theme().with_override(&theme_override);
-            cx.set_global(theme);
+            let mut themes = UserThemes::default();
+            themes.load([("sample".into(), SAMPLE_THEME.into())]);
+            cx.set_global(Theme::named("sample", &themes).0);
             mock::element_view(cx, || ThemeGallery.into_any_element())
         })),
     ]
@@ -58,10 +57,14 @@ impl RenderOnce for ThemeGallery {
         let text = theme.colors.text;
         let roles = theme.colors.roles();
 
+        let grays = Theme::pensive_dark().palette;
         let mut gallery = Gallery::new(format!("{} · {} + {}", theme.name, fonts.ui, fonts.code))
             .section(
                 "Pensive Dark grays",
-                (1..=12).map(|step| (format!("gray {step}"), swatch(gray(step), border, 64.))),
+                (1..=12).map(|step| {
+                    let gray = grays[format!("gray_{step}").as_str()];
+                    (format!("gray {step}"), swatch(gray, border, 64.))
+                }),
             );
         for group in roles.chunk_by(|a, b| a.group == b.group) {
             gallery = gallery.section(

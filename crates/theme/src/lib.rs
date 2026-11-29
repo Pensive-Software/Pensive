@@ -8,11 +8,12 @@ mod dp;
 mod fonts;
 mod shadow;
 mod theme;
+mod theme_file;
 
 use gpui::App;
 
 pub use appearance::{APPEARANCE, apply, rem_size, reset_zoom, set_size, step_zoom};
-pub use colors::{ColorRole, Role, ThemeColors, ThemeColorsRefinement, gray};
+pub use colors::{ColorRole, Role, SyntaxColors, ThemeColors};
 pub use density::{Density, DensityPreset, IconSize, TextRole, TextSize, Typeset};
 pub use dp::{CARET, Dp, HAIRLINE, dp};
 pub use fonts::{ThemeFonts, ThemeFontsRefinement};
@@ -20,7 +21,8 @@ pub use shadow::Shadow;
 /// Lists every value of `DensityPreset` and `TextRole`, for galleries.
 pub use strum::VariantArray;
 use theme::BUILT_IN;
-pub use theme::{Theme, ThemeOverride, UserThemes};
+pub use theme::{Theme, UserThemes};
+pub use theme_file::{ColorValue, ThemeFile};
 
 /// Loads the bundled fonts, declares the appearance settings, and installs the default theme and
 /// density.
