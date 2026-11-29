@@ -126,7 +126,11 @@ impl Pensive {
         let view = match &self.settings {
             Some((view, _)) => view.clone(),
             None => {
-                let view = cx.new(SettingsView::new);
+                let project = self.project_id().and_then(|id| {
+                    let project = self.projects.read(cx).project(id)?;
+                    Some((id.0, project.name.clone()))
+                });
+                let view = cx.new(|cx| SettingsView::new(project, cx));
                 let closed =
                     cx.subscribe_in(&view, window, |pensive, _, event, window, cx| match event {
                         SettingsEvent::Close => pensive.close_settings(window, cx),

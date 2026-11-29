@@ -120,6 +120,10 @@ enum Tool {
 
 pub(crate) struct SettingsView {
     focus_handle: FocusHandle,
+    /// The window's project, as its id and name, whose settings the view can show.
+    project: Option<(usize, SharedString)>,
+    /// Whose settings the rows show and change.
+    scope: Scope,
     search: Entity<TextInput>,
     scroll: SmoothScroll,
     /// The scroll's children as of the last render, which the scroll's bounds describe.
@@ -169,7 +173,8 @@ impl EventEmitter<SettingsEvent> for SettingsView {}
 impl EventEmitter<GearClicked> for SettingsView {}
 
 impl SettingsView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    /// Settings for the window's `project`, shown in its scope when there is one.
+    pub fn new(project: Option<(usize, SharedString)>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             let mut input = TextInput::new(cx);
             input.set_placeholder("Search all settings", cx);
@@ -194,6 +199,10 @@ impl SettingsView {
         let changed = cx.observe_global::<Settings>(|_, cx| cx.notify());
         Self {
             focus_handle: cx.focus_handle(),
+            scope: project
+                .as_ref()
+                .map_or(Scope::Everywhere, |(id, _)| Scope::Project(*id)),
+            project,
             search,
             scroll: SmoothScroll::new(),
             anchors: Vec::new(),
@@ -220,6 +229,18 @@ impl SettingsView {
             names_sliding: None,
             _subscriptions: [typed, changed],
         }
+    }
+
+    /// The project's name while its settings are shown.
+    fn project_name(&self) -> Option<SharedString> {
+        let (id, name) = self.project.as_ref()?;
+        (self.scope == Scope::Project(*id)).then(|| name.clone())
+    }
+
+    /// Shows and changes the settings of `scope`.
+    fn show_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.scope = scope;
+        cx.notify();
     }
 
     fn query(&self, cx: &App) -> SharedString {
@@ -760,10 +781,8 @@ fn column(
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The rows show the settings edits go to, which may not be the window's project.
-        cx.try_global::<Settings>()
-            .map_or(Scope::Everywhere, Settings::editing)
-            .read(cx);
+        // The rows show the scope picked above the list, which may not be the window's project.
+        self.scope.read(cx);
         let outline = outline(cx);
         self.track(window, cx);
         self.show_pending(window, cx);
@@ -787,6 +806,7 @@ impl Render for SettingsView {
         };
         let rail = self.rail(&outline, hits.as_ref(), cx);
         let search_field = self.search_field(window, cx);
+        let scope_switch = self.scope_switch(cx);
         let page = self.page_column(blocks, &outline, browsing, cx);
         let colors = &cx.theme().colors;
         div()
@@ -814,6 +834,7 @@ impl Render for SettingsView {
                             .w(PANEL)
                             .pt_2p5()
                             .child(search_field)
+                            .children(scope_switch)
                             .child(
                                 div()
                                     .id("settings-list")
@@ -845,6 +866,21 @@ mod tests {
         cx.run_until_parked();
         let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
         (view, cx)
+    }
+
+    #[gpui::test]
+    fn settings_open_on_the_windows_project_and_switch_to_everywhere(cx: &mut TestAppContext) {
+        let (view, cx) = settings_window(cx);
+        let project = Scope::Project(model::fixtures::PENSIVE.0);
+        let drawn = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.update(|_, cx| Scope::reading(cx))
+        };
+        assert_eq!(view.read_with(cx, |view, _| view.scope), project);
+        assert_eq!(drawn(cx), project);
+        view.update(cx, |view, cx| view.show_scope(Scope::Everywhere, cx));
+        assert_eq!(drawn(cx), Scope::Everywhere);
     }
 
     fn offset(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Pixels {

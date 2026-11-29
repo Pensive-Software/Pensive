@@ -254,9 +254,11 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
         }
     }
 
-    /// Moves `step` choices over, around the ends when `wrap` is set.
+    /// Moves `step` choices over from the value where edits go, around the ends when `wrap` is
+    /// set.
     fn move_by(&self, step: isize, wrap: bool, cx: &mut App) {
-        let value = self.get(cx);
+        let editing = cx.default_global::<Settings>().editing();
+        let value = self.get_in(editing, cx);
         let choices = self.choices(cx);
         if choices.is_empty() {
             return;
@@ -300,7 +302,8 @@ pub trait AnySetting: Sync {
     fn step_clamped(&self, step: isize, cx: &mut App);
     /// Picks the choice at `index`.
     fn choose(&self, index: usize, cx: &mut App);
-    /// The default's label, when the setting holds something else.
+    /// What the value falls back to in the scope reads go through, as a label, when that scope's
+    /// own file changes it.
     fn changed_from(&self, cx: &App) -> Option<SharedString>;
     /// The note of the choice the setting holds, if it has one.
     fn note(&self, cx: &App) -> Option<Note>;
@@ -373,7 +376,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
     }
 
     fn changed_from(&self, cx: &App) -> Option<SharedString> {
-        let scope = cx.try_global::<Settings>()?.editing();
+        let scope = Scope::reading(cx);
         let underneath = self.underneath(scope, cx);
         let changed = match scope {
             Scope::Everywhere => self.get_in(scope, cx) != underneath,
@@ -529,8 +532,7 @@ mod tests {
     fn a_project_reads_its_own_value_then_the_users(cx: &mut TestAppContext) {
         cx.update(|cx| {
             STEPS.set(1, cx);
-            Settings::edit_in(Scope::Project(7), cx);
-            STEPS.set(3, cx);
+            Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.set(3, cx));
             Scope::Project(7).read(cx);
             assert_eq!(STEPS.get(cx), 3);
             Scope::Project(8).read(cx);
@@ -544,16 +546,16 @@ mod tests {
     fn an_edit_in_a_project_keeps_only_what_differs_from_the_users(cx: &mut TestAppContext) {
         cx.update(|cx| {
             STEPS.set(1, cx);
-            Settings::edit_in(Scope::Project(7), cx);
             Scope::Project(7).read(cx);
-            STEPS.set(3, cx);
+            Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.set(3, cx));
             let settings = cx.global::<Settings>();
             assert_eq!(settings.project_source(7), Some("steps = 3\n"));
             assert_eq!(settings.source(), "steps = 1\n");
             assert_eq!(STEPS.changed_from(cx), Some("1".into()));
 
-            STEPS.reset(cx);
+            Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.reset(cx));
             assert_eq!(STEPS.get(cx), 1);
+            assert_eq!(cx.global::<Settings>().editing(), Scope::Everywhere);
             assert_eq!(STEPS.changed_from(cx), None);
             assert_eq!(cx.global::<Settings>().project_source(7), Some(""));
         });

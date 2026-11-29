@@ -134,9 +134,8 @@ mod tests {
         let config = Arc::new(FakeConfig::new("", &[]));
         synced(&config, cx);
         cx.update(|cx| {
-            Settings::edit_in(Scope::Project(PENSIVE.0), cx);
             let density = cx.global::<Settings>().find("density").unwrap();
-            density.step(1, cx);
+            Settings::edit_in(Scope::Project(PENSIVE.0), cx, |cx| density.step(1, cx));
         });
         cx.run_until_parked();
         let saved = config.read_projects().unwrap();

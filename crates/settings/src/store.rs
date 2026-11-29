@@ -141,16 +141,25 @@ impl Settings {
         self.projects.keys().copied()
     }
 
-    /// Where edits go. Everywhere unless the Settings window shows a project's settings.
+    /// Where edits go: everywhere, except while `edit_in` runs an edit in a project.
     pub fn editing(&self) -> Scope {
         self.editing
     }
 
-    /// Makes edits go to `scope`.
-    pub fn edit_in(scope: Scope, cx: &mut App) {
-        if cx.default_global::<Settings>().editing != scope {
-            Settings::update_global(cx, |settings, _| settings.editing = scope);
-        }
+    /// Runs `edit` with edits going to `scope`, then sends them back where they went before. A
+    /// control showing a project's settings edits through it, so a palette toggle or the zoom
+    /// keys never land in a project.
+    pub fn edit_in<R>(scope: Scope, cx: &mut App, edit: impl FnOnce(&mut App) -> R) -> R {
+        let before = cx.default_global::<Settings>().editing;
+        let set = |scope, cx: &mut App| {
+            if cx.global::<Settings>().editing != scope {
+                Settings::update_global(cx, |settings, _| settings.editing = scope);
+            }
+        };
+        set(scope, cx);
+        let edited = edit(cx);
+        set(before, cx);
+        edited
     }
 
     /// Keeps `source` in `file`, and its values when it's valid TOML. A project's file names its
@@ -176,6 +185,15 @@ impl Settings {
     pub(crate) fn value(&self, scope: Scope, key: &str) -> Option<&toml::Value> {
         self.own_value(scope, key)
             .or_else(|| self.user.values.get(key))
+    }
+
+    /// The scope whose file gives `key` its value as `scope` reads it: a project's, when its own
+    /// file sets it, else everywhere. An edit there changes the value `scope` shows.
+    pub fn owner(&self, scope: Scope, key: &str) -> Scope {
+        match self.own_value(scope, key) {
+            Some(_) => scope,
+            None => Scope::Everywhere,
+        }
     }
 
     /// `key`'s value in `scope`'s own file, without falling back to the user's.
