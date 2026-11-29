@@ -147,6 +147,7 @@ impl Control {
 
 pub struct ProjectView {
     projects: Entity<Projects>,
+    project: ProjectId,
     /// The worktree shown: for now, always the project's main one.
     worktree: PathBuf,
     layout: FileLayout,
@@ -183,7 +184,7 @@ pub struct ProjectView {
     /// Shows the selected file.
     editor: Entity<Editor>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl ProjectView {
@@ -239,8 +240,18 @@ impl ProjectView {
         let editor = cx.new(|cx| Editor::new(window, cx));
         // The header shows whether the file has unsaved edits.
         let editing = cx.observe(&editor, |_, _, cx| cx.notify());
+        // Git may have changed while another app had focus.
+        let refocused = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if window.is_window_active() {
+                let worktree = this.worktree.clone();
+                this.projects.update(cx, |projects, cx| {
+                    projects.refresh(this.project, worktree, cx)
+                });
+            }
+        });
         let mut view = Self {
             projects,
+            project,
             worktree,
             layout: FileLayout::List,
             uncommitted_open: true,
@@ -266,7 +277,7 @@ impl ProjectView {
             message,
             editor,
             focus_handle: cx.focus_handle(),
-            _subscriptions: [subscription, editing, filtered],
+            _subscriptions: [subscription, editing, filtered, refocused],
         };
         view.select_first(cx);
         view
@@ -653,5 +664,57 @@ impl Render for ProjectView {
                     .into_any_element(),
             })
             .child(self.render_main_view(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use model::{
+        GitBackend,
+        fixtures::{FakeGit, PENSIVE_ROOT},
+    };
+
+    use super::*;
+
+    #[gpui::test]
+    async fn staging_outside_pensive_shows_when_the_window_is_focused_again(
+        cx: &mut TestAppContext,
+    ) {
+        crate::test_support::init(cx);
+        let git = Arc::new(FakeGit::default());
+        let projects = cx.new(|_| Projects::new(git.clone()));
+        let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
+        let project = open.await.unwrap();
+        let (_, cx) = cx
+            .add_window_view(|window, cx| ProjectView::new(projects.clone(), project, window, cx));
+        cx.run_until_parked();
+        let root = Path::new(PENSIVE_ROOT);
+        let staging = |path: &Path, cx: &mut gpui::VisualTestContext| {
+            projects.read_with(cx, |projects, _| {
+                projects
+                    .changes(root)
+                    .unwrap()
+                    .file(path)
+                    .unwrap()
+                    .staging()
+            })
+        };
+        let path = projects.read_with(cx, |projects, _| {
+            let changes = projects.changes(root).unwrap();
+            let mut uncommitted = changes.uncommitted.iter();
+            let unstaged = uncommitted.find(|file| file.staging() == Staging::Unstaged);
+            unstaged.unwrap().path.clone()
+        });
+
+        cx.deactivate_window();
+        git.set_staged(root, std::slice::from_ref(&path), true)
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(staging(&path, cx), Staging::Unstaged);
+
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(staging(&path, cx), Staging::Staged);
     }
 }
