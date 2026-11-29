@@ -10,6 +10,7 @@ mod document;
 pub mod fixtures;
 mod git;
 mod git_problem;
+mod language_server;
 mod notice;
 mod notices;
 mod projects;
@@ -30,6 +31,10 @@ pub use document::{Document, DocumentEvent, DocumentSide, DocumentSnapshot, Synt
 pub use git::{GitBackend, Repository};
 pub use git_problem::{GitProblem, GitVersion, Platform};
 pub use language::{TokenRole, TokenSpan};
+pub use language_server::{
+    Diagnostic, DiagnosticSeverity, FileEvent, Hover, InlayHint, InlayHintKind,
+    LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile, Stamped, Started,
+};
 pub use notice::{FixtureGap, Notice, Origin, Severity};
 pub use notices::{Held, Notices};
 pub use projects::{Branch, Project, ProjectId, Projects, Work, WorkKind, Worktree};

@@ -19,6 +19,8 @@ pub enum Origin {
     Ui,
     Git,
     Config,
+    /// A language server, or starting one.
+    Language,
     /// A fake backend with no sample data for what was asked.
     Fixture,
 }
@@ -30,6 +32,7 @@ impl Origin {
             Origin::Ui => "UI",
             Origin::Git => "Git",
             Origin::Config => "Config",
+            Origin::Language => "Language",
             Origin::Fixture => "Fixture",
         }
     }

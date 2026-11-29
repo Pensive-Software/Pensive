@@ -110,6 +110,18 @@ impl DisplayLine {
         self.parts.iter().map(|part| part.style.clone()).collect()
     }
 
+    /// The document offset of the source text at `display`, or `None` inside anchored text.
+    pub fn source_at(&self, display: usize) -> Option<usize> {
+        let index = self
+            .parts
+            .partition_point(|part| part.display_start + part.style.len <= display);
+        let part = self.parts.get(index)?;
+        match part.origin {
+            Origin::SourceText(ref bytes) => Some(bytes.start + display - part.display_start),
+            Origin::AnchoredText(_) => None,
+        }
+    }
+
     pub fn source_offset(&self, display: usize) -> usize {
         let index = self
             .parts
@@ -140,14 +152,17 @@ pub(super) fn local_range(text: &str, start: usize, bytes: &Range<usize>) -> Opt
 }
 
 /// Merge ordered, disjoint ranges within each layer. Every run uses the same
-/// font, even where foreground, background and the IME underline overlap.
+/// font, even where foreground, background and underlines overlap. The IME's
+/// underline replaces a problem's where both are.
 pub(super) fn runs(
     text: &str,
     base: TextRun,
     foregrounds: &[(Range<usize>, Hsla)],
     highlights: &[(Range<usize>, Hsla)],
+    problems: &[(Range<usize>, UnderlineStyle)],
     marked: Option<&Range<usize>>,
 ) -> Vec<TextRun> {
+    let mut problems = problems.iter().cloned().peekable();
     let mut foregrounds = foregrounds.iter().cloned().peekable();
     let mut highlights = highlights.iter().cloned().peekable();
     let mut marked = marked
@@ -161,11 +176,14 @@ pub(super) fn runs(
         let mut end = text.len();
         let color = layer(&mut foregrounds, text, offset, &mut end).unwrap_or(base.color);
         let background = layer(&mut highlights, text, offset, &mut end);
-        let underline = layer(&mut marked, text, offset, &mut end).map(|()| UnderlineStyle {
-            color: Some(base.color),
-            thickness: HAIRLINE,
-            wavy: false,
-        });
+        let problem = layer(&mut problems, text, offset, &mut end);
+        let underline = layer(&mut marked, text, offset, &mut end)
+            .map(|()| UnderlineStyle {
+                color: Some(base.color),
+                thickness: HAIRLINE,
+                wavy: false,
+            })
+            .or(problem);
         result.push(TextRun {
             len: end - offset,
             color,
@@ -235,7 +253,7 @@ mod tests {
         let line = DisplayLine::compose(
             start,
             source.into(),
-            runs(source, base(), &[(1..3, Hsla::blue())], &[], None),
+            runs(source, base(), &[(1..3, Hsla::blue())], &[], &[], None),
             &inserts,
         );
         assert_eq!(line.text.as_ref(), ">aé: 型😀!");
@@ -287,7 +305,14 @@ mod tests {
     #[test]
     fn highlights_split_the_line_into_runs() {
         let red = Hsla::red();
-        let runs = runs("0123456789", base(), &[], &[(2..5, red)], Some(&(4..6)));
+        let runs = runs(
+            "0123456789",
+            base(),
+            &[],
+            &[(2..5, red)],
+            &[],
+            Some(&(4..6)),
+        );
         let lens: Vec<_> = runs.iter().map(|run| run.len).collect();
         assert_eq!(lens, [2, 2, 1, 1, 4]);
         assert_eq!(runs[1].background_color, Some(red));
@@ -296,8 +321,59 @@ mod tests {
     }
 
     #[test]
+    fn the_ime_underline_replaces_a_problems_where_they_overlap() {
+        let problem = UnderlineStyle {
+            color: Some(Hsla::red()),
+            thickness: HAIRLINE,
+            wavy: true,
+        };
+        let runs = runs(
+            "0123456789",
+            base(),
+            &[],
+            &[],
+            &[(1..6, problem)],
+            Some(&(4..8)),
+        );
+        // Each byte's underline: none, wavy for the problem, or the IME's straight one.
+        let underlines: String = runs
+            .iter()
+            .flat_map(|run| {
+                let mark = match run.underline.map(|underline| underline.wavy) {
+                    None => '.',
+                    Some(true) => '~',
+                    Some(false) => '_',
+                };
+                std::iter::repeat_n(mark, run.len)
+            })
+            .collect();
+        assert_eq!(underlines, ".~~~____..");
+    }
+
+    #[test]
+    fn source_text_is_found_under_the_pointer_and_anchored_text_is_not() {
+        let hint = InlineText {
+            anchor: 12,
+            text: ": int".into(),
+            style: base(),
+        };
+        let line = DisplayLine::compose(
+            10,
+            "a=b".into(),
+            vec![TextRun { len: 3, ..base() }],
+            &[hint],
+        );
+        assert_eq!(line.text.as_ref(), "a=: intb");
+        assert_eq!(line.source_at(0), Some(10));
+        assert_eq!(line.source_at(1), Some(11));
+        assert_eq!(line.source_at(3), None);
+        assert_eq!(line.source_at(7), Some(12));
+        assert_eq!(line.source_at(8), None);
+    }
+
+    #[test]
     fn an_empty_line_has_no_runs() {
-        assert!(runs("", base(), &[], &[], None).is_empty());
+        assert!(runs("", base(), &[], &[], &[], None).is_empty());
     }
 
     #[test]
@@ -314,6 +390,7 @@ mod tests {
             base(),
             &[(syntax, blue)],
             &[(2..6, background)],
+            &[],
             Some(&marked),
         );
         assert_eq!(

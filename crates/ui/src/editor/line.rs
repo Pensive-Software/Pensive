@@ -33,6 +33,22 @@ impl LineLayout {
         )
     }
 
+    /// The document offset of the source character under `x`, a window position. `None` past the
+    /// end of the text or over anchored text, such as an inlay hint.
+    pub fn source_under(&self, x: Pixels, scroll_x: Pixels) -> Option<usize> {
+        let x = x - self.bounds.left() + scroll_x;
+        if x < Pixels::ZERO {
+            return None;
+        }
+        self.display.source_at(self.shaped.index_for_x(x)?)
+    }
+
+    /// What the line shows, with its anchored text.
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        &self.display.text
+    }
+
     /// The window position of a document offset, clamped to this line.
     pub fn x_of(&self, offset: usize, scroll_x: Pixels) -> Pixels {
         self.bounds.left() + self.shaped.x_for_index(self.display.display_offset(offset)) - scroll_x

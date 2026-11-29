@@ -1,9 +1,9 @@
-//! The Git and config backends Pensive starts with: the real ones on the desktop, and the sample
-//! ones in the browser and in a demo build.
+//! The Git, config and language server backends Pensive starts with: the real ones on the
+//! desktop, and the sample ones in the browser and in a demo build.
 
 use std::{path::PathBuf, sync::Arc};
 
-use model::{ConfigBackend, Notice, Projects};
+use model::{ConfigBackend, LanguageServerBackend, Notice, Projects};
 #[cfg(not(any(target_family = "wasm", feature = "demo")))]
 use model::{GitProblem, Platform};
 
@@ -14,6 +14,8 @@ pub struct Startup {
     pub paths: Vec<PathBuf>,
     /// Where settings and themes are read and saved. Without one, every setting keeps its default.
     pub config: Option<Arc<dyn ConfigBackend>>,
+    /// Starts the servers that analyze open files.
+    pub language_servers: Arc<dyn LanguageServerBackend>,
     /// Looks for problems with this machine, such as a missing Git, and describes each. It
     /// blocks, so the app runs it off the UI thread.
     pub check: Box<dyn FnOnce() -> Vec<Notice> + Send>,
@@ -34,6 +36,7 @@ pub fn startup() -> Startup {
         projects: Projects::new(git.clone()),
         paths,
         config: config.map(|folder| Arc::new(folder) as Arc<dyn ConfigBackend>),
+        language_servers: Arc::new(lsp::LanguageServers::from_env()),
         check: Box::new(move || problems(git.installed())),
     }
 }
@@ -57,6 +60,7 @@ pub fn startup() -> Startup {
         projects: model::fixtures::projects(),
         paths: Vec::new(),
         config: Some(Arc::new(model::fixtures::FakeConfig::default())),
+        language_servers: Arc::new(model::fixtures::FakeLanguageServers),
         check: Box::new(Vec::new),
     }
 }

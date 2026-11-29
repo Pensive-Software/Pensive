@@ -175,6 +175,38 @@ impl TextEdit {
     }
 }
 
+/// Which way an offset moves when an edit replaces the text around it or inserts at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bias {
+    /// To the start of the new text, as the start of a range does.
+    Before,
+    /// To the end of the new text, as the end of a range does.
+    After,
+}
+
+impl TextEdit {
+    /// Where `offset`, in the text before this edit, is in the text after it. An offset
+    /// inside the replaced bytes, or at either end of them, moves to the end `bias` names.
+    pub fn map(&self, offset: usize, bias: Bias) -> usize {
+        if offset < self.old.start {
+            offset
+        } else if offset > self.old.end {
+            offset - self.old.end + self.new.end
+        } else {
+            match bias {
+                Bias::Before => self.new.start,
+                Bias::After => self.new.end,
+            }
+        }
+    }
+
+    /// A range in the text before this edit, in the text after it. It grows to cover
+    /// whatever replaced bytes it overlapped or touched.
+    pub fn map_range(&self, range: &Range<usize>) -> Range<usize> {
+        self.map(range.start, Bias::Before)..self.map(range.end, Bias::After)
+    }
+}
+
 /// One atomic publication: one revision for typing/replacement, an entire undo/redo group,
 /// or a disk reload. `edits` are nonempty and in application order (undo reverses history;
 /// redo follows it). No intermediate revision is published. A consumer that missed `before`
@@ -194,6 +226,21 @@ impl TextChange {
             .map(|edit| edit.old_points.start.line)
             .min()
             .expect("a change has edits")
+    }
+
+    /// `offset`, in the text at `before`, in the text at `after`. `None` when an edit
+    /// replaced the bytes on both sides of it, so it no longer has a place.
+    pub fn map_point(&self, offset: usize, bias: Bias) -> Option<usize> {
+        self.edits.iter().try_fold(offset, |offset, edit| {
+            (offset <= edit.old.start || offset >= edit.old.end).then(|| edit.map(offset, bias))
+        })
+    }
+
+    /// A range in the text at `before`, in the text at `after`, grown over any edit it touched.
+    pub fn map_range(&self, range: &Range<usize>) -> Range<usize> {
+        self.edits
+            .iter()
+            .fold(range.clone(), |range, edit| edit.map_range(&range))
     }
 }
 
@@ -304,6 +351,48 @@ mod tests {
         );
         assert_eq!(rope.to_string(), "é\r\n中\r\n🙂\nlast");
         assert_eq!(TextEdit::replacement(&rope, 5..5, ""), Err(InvalidOffset));
+    }
+
+    #[test]
+    fn offsets_follow_ordered_edits_and_lose_their_place_inside_a_replacement() {
+        let mut rope = Rope::from_str("let value = 1;");
+        let mut edit = |old: Range<usize>, inserted: &str| {
+            let edit = TextEdit::replacement(&rope, old.clone(), inserted).unwrap();
+            rope.remove(old.clone());
+            rope.insert(old.start, inserted);
+            edit
+        };
+        // Type after `value`, then replace the `1`, which the first edit moved along.
+        let typed = edit(9..9, "s");
+        let replaced = edit(13..14, "2.0");
+        let change = TextChange {
+            before: SourceStamp {
+                source: SourceId::default(),
+                revision: 0,
+            },
+            after: SourceStamp {
+                source: SourceId::default(),
+                revision: 1,
+            },
+            edits: vec![typed, replaced],
+        };
+        assert_eq!(rope.to_string(), "let values = 2.0;");
+        // A hint after `value` follows the typing; one before `let` stays.
+        assert_eq!(change.map_point(9, Bias::After), Some(10));
+        assert_eq!(change.map_point(9, Bias::Before), Some(9));
+        assert_eq!(change.map_point(0, Bias::After), Some(0));
+        assert_eq!(change.map_point(14, Bias::After), Some(17));
+        // A point inside replaced bytes has no place afterwards; one at either end keeps it.
+        let wide = TextChange {
+            edits: vec![TextEdit::replacement(&Rope::from_str("abcdef"), 1..5, "X").unwrap()],
+            ..change.clone()
+        };
+        assert_eq!(wide.map_point(3, Bias::After), None);
+        assert_eq!(wide.map_point(5, Bias::After), Some(2));
+        assert_eq!(wide.map_point(1, Bias::Before), Some(1));
+        // A range grows over the replacement it overlapped.
+        assert_eq!(change.map_range(&(4..14)), 4..17);
+        assert_eq!(wide.map_range(&(2..6)), 1..3);
     }
 
     #[test]

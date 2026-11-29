@@ -7,9 +7,9 @@ use gpui::{
 use mock::Mock;
 use model::{
     FileKey, Projects, Source,
-    fixtures::{FakeGit, PENSIVE_ROOT, SYNTAX_SAMPLE},
+    fixtures::{FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE},
 };
-use theme::{ActiveTheme, Theme};
+use theme::{ActiveTheme, Theme, dp};
 
 use super::{Editor, Mode};
 
@@ -37,30 +37,78 @@ pub(crate) fn mocks() -> Vec<Mock> {
             editor(Mode::Plain, Source::Uncommitted, window, cx)
         })
         .size(760., 290.),
+        // Inferred types and parameter names, an error and a warning, from a language server.
+        Mock::new("editor", "language_server", |window, cx| {
+            language(Mode::File, None, window, cx)
+        })
+        .size(760., 620.),
+        Mock::new("editor", "language_hover", |window, cx| {
+            language(Mode::File, Some("shorten(&greeting)"), window, cx)
+        })
+        .size(760., 620.),
+        Mock::new("editor", "language_problem_hover", |window, cx| {
+            language(Mode::File, Some("nme)"), window, cx)
+        })
+        .size(760., 620.),
     ]
 }
 
 fn editor(mode: Mode, source: Source, window: &mut Window, cx: &mut App) -> AnyView {
+    open(SYNTAX_SAMPLE, mode, source, None, window, cx)
+}
+
+/// The Rust sample, analyzed by the fake language server, with the pointer resting on the
+/// first occurrence of `hover` when there is one.
+fn language(mode: Mode, hover: Option<&'static str>, window: &mut Window, cx: &mut App) -> AnyView {
+    open(
+        LANGUAGE_SAMPLE,
+        mode,
+        Source::Uncommitted,
+        hover,
+        window,
+        cx,
+    )
+}
+
+fn open(
+    path: &str,
+    mode: Mode,
+    source: Source,
+    hover: Option<&'static str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
     crate::declare_settings(cx);
-    let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+    let projects = cx.new(|cx| {
+        let mut projects = Projects::new(Arc::new(FakeGit::default()));
+        projects.set_language_servers(Arc::new(FakeLanguageServers), cx);
+        projects
+    });
     let key = FileKey {
         source,
-        path: SYNTAX_SAMPLE.into(),
+        path: path.into(),
     };
     let open = projects.update(cx, |projects, cx| {
         projects.open_document(PENSIVE_ROOT.into(), key.clone(), cx)
     });
     let editor = cx.new(|cx| {
-        cx.spawn(async move |editor, cx| {
+        cx.spawn_in(window, async move |editor, cx| {
             open.await.expect("the sample opens");
             editor
-                .update(cx, |editor: &mut Editor, cx| {
+                .update_in(cx, |editor: &mut Editor, window, cx| {
                     let document = projects
                         .read(cx)
                         .document(Path::new(PENSIVE_ROOT), &key)
                         .cloned();
                     editor.set_mode(mode, cx);
-                    editor.set_document(document, cx);
+                    editor.set_document(document.clone(), cx);
+                    if let (Some(hover), Some(document)) = (hover, document) {
+                        let text = document.read(cx).text().to_string();
+                        let offset = text.find(hover).expect("the sample has the text");
+                        // About where the text is, past the line numbers.
+                        let x = dp(300.).to_pixels(window.rem_size());
+                        editor.hover(offset, x, cx);
+                    }
                 })
                 .ok();
         })

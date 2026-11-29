@@ -1,6 +1,7 @@
 //! A changed file open in the main view: its text, the committed text it's compared with, and,
 //! for an uncommitted file, editing with undo and saving it back to the worktree.
 
+mod semantic;
 mod syntax;
 pub use syntax::SyntaxViewport;
 
@@ -62,6 +63,7 @@ pub struct Document {
     diffing: Option<Task<()>>,
     diff_generation: usize,
     syntax: syntax::DocumentSyntax,
+    semantic: semantic::DocumentSemantic,
     undo: Vec<Vec<Edit>>,
     redo: Vec<Vec<Edit>>,
     /// Whether the next edit may join the last undo step.
@@ -218,6 +220,7 @@ impl Document {
             diffing: None,
             diff_generation: 0,
             syntax: syntax::DocumentSyntax::default(),
+            semantic: semantic::DocumentSemantic::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             grouping: false,
@@ -269,6 +272,7 @@ impl Document {
         self.languages = languages;
         self.invalidate_syntax(DocumentSide::Base);
         self.invalidate_syntax(DocumentSide::New);
+        self.check_language_server(cx);
         cx.notify();
     }
 
@@ -420,6 +424,7 @@ impl Document {
         };
         self.record_syntax_change(&change);
         self.invalidate_syntax(DocumentSide::New);
+        self.semantic_changed(&change, cx);
         cx.emit(DocumentEvent::Changed(change));
         self.rediff(cx);
     }
@@ -525,6 +530,7 @@ impl Document {
             Ok(Ok(text)) => {
                 self.set_on_disk(Version::Text(text));
                 self.saved_revision = revision;
+                self.semantic_saved();
                 cx.emit(DocumentEvent::Saved);
             }
             Ok(Err(current)) => {
@@ -651,6 +657,7 @@ impl Document {
         }
         self.invalidate_syntax(DocumentSide::Base);
         self.invalidate_syntax(DocumentSide::New);
+        self.check_language_server(cx);
         // Retire the request even when it only updated base or source metadata.
         self.advance_refresh_generation();
         cx.notify();
@@ -704,6 +711,7 @@ impl Document {
         }
         self.set_on_disk(on_disk);
         self.saved_revision = self.revision;
+        self.check_language_server(cx);
         cx.notify();
     }
 }
