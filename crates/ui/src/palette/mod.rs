@@ -5,6 +5,8 @@ mod items;
 mod options;
 mod results;
 
+use std::path::PathBuf;
+
 use components::{CommandPalette, PaletteChip, PaletteSection};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, Subscription, Window,
@@ -115,8 +117,10 @@ impl Typed {
 /// What choosing a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    /// Shows the project, at its linked worktree at `worktree` when there's one.
     Open {
         project: ProjectId,
+        worktree: Option<PathBuf>,
         new_window: bool,
     },
     Narrow(Keyword),
@@ -142,8 +146,10 @@ pub(crate) enum Action {
 }
 
 pub enum PaletteEvent {
+    /// Shows the project, at its linked worktree at `worktree` when there's one.
     Open {
         project: ProjectId,
+        worktree: Option<PathBuf>,
         new_window: bool,
     },
     /// Opens Settings, on `category` when it names one.
@@ -373,9 +379,11 @@ impl PaletteView {
         match action {
             Action::Open {
                 project,
+                worktree,
                 new_window,
             } => cx.emit(PaletteEvent::Open {
                 project,
+                worktree,
                 new_window,
             }),
             Action::Narrow(keyword) => {

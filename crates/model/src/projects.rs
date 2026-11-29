@@ -646,11 +646,17 @@ impl Projects {
 
     /// The branch checked out in the project's root.
     pub fn current_branch(&self, id: ProjectId) -> Option<&SharedString> {
-        let repository = &self.project(id)?.repository;
-        repository
+        self.branch(id, &self.project(id)?.repository.root)
+    }
+
+    /// The branch checked out in the project's worktree at `worktree`, or none when its head is
+    /// detached.
+    pub fn branch(&self, id: ProjectId, worktree: &Path) -> Option<&SharedString> {
+        self.project(id)?
+            .repository
             .worktrees
             .iter()
-            .find(|worktree| worktree.path == repository.root)?
+            .find(|it| it.path == worktree)?
             .branch
             .as_ref()
     }

@@ -5,11 +5,13 @@
 #[cfg(feature = "mocks")]
 mod mocks;
 
+use std::path::PathBuf;
+
 use components::{RunAction, RunButton, RunChoice, TitleBar, TitleBarProject};
 use gpui::{
     App, Bounds, Context, DisplayId, Entity, FocusHandle, Focusable, MouseButton,
-    PathPromptOptions, Pixels, Size, Subscription, Task, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowOptions, actions, div, prelude::*, px, size, svg,
+    PathPromptOptions, Pixels, SharedString, Size, Subscription, Task, TitlebarOptions, Window,
+    WindowBounds, WindowDecorations, WindowOptions, actions, div, prelude::*, px, size, svg,
 };
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
@@ -149,7 +151,12 @@ impl Pensive {
         cx: &mut Context<Self>,
     ) {
         if gear.new_window {
-            open_beside(window, self.projects.clone(), self.project_id(), true, cx);
+            let worktree = self
+                .project
+                .as_ref()
+                .map(|(_, view)| view.read(cx).worktree().to_path_buf());
+            let projects = self.projects.clone();
+            open_beside(window, projects, self.project_id(), worktree, true, cx);
         } else if self.settings.is_some() {
             self.close_settings(window, cx);
         } else {
@@ -205,20 +212,45 @@ impl Pensive {
             .update(cx, |palette, cx| palette.set_keyword(Some(keyword), cx));
     }
 
-    /// Shows `project`, with a fresh view unless it's the one already shown.
+    /// Shows `project`'s main worktree.
     fn show_project(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let projects = self.projects.read(cx);
+        let Some(root) = projects
+            .project(project)
+            .map(|it| it.repository.root.clone())
+        else {
+            return;
+        };
+        self.show_worktree(project, root, window, cx);
+    }
+
+    /// Shows `project`'s worktree at `worktree`, with a fresh view unless it's the one already
+    /// shown.
+    fn show_worktree(
+        &mut self,
+        project: ProjectId,
+        worktree: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(feature = "mocks")]
         self.leave_mocks(cx);
         self.settings = None;
-        if self.project_id() != Some(project) {
+        let shown = self
+            .project
+            .as_ref()
+            .is_some_and(|(id, view)| *id == project && view.read(cx).worktree() == worktree);
+        if !shown {
             let projects = self.projects.clone();
-            let view = cx.new(|cx| ProjectView::new(projects, project, window, cx));
+            let view = cx.new(|cx| ProjectView::new(projects, project, worktree, window, cx));
             self.project_gear = Some(cx.subscribe_in(&view, window, Self::use_gear));
+            if self.project_id() != Some(project) {
+                self.run_choice = 0;
+                self.projects
+                    .update(cx, |projects, cx| projects.read_run_configs(project, cx))
+                    .detach();
+            }
             self.project = Some((project, view));
-            self.run_choice = 0;
-            self.projects
-                .update(cx, |projects, cx| projects.read_run_configs(project, cx))
-                .detach();
         }
         if let Some((_, view)) = &self.project {
             window.focus(&view.focus_handle(cx), cx);
@@ -294,13 +326,29 @@ impl Pensive {
         match *event {
             PaletteEvent::Open {
                 project,
+                ref worktree,
                 new_window: true,
             } => {
-                open_beside(window, self.projects.clone(), Some(project), false, cx);
+                let worktree = worktree.clone();
+                open_beside(
+                    window,
+                    self.projects.clone(),
+                    Some(project),
+                    worktree,
+                    false,
+                    cx,
+                );
                 self.close_palette(window, cx);
             }
-            PaletteEvent::Open { project, .. } => {
-                self.show_project(project, window, cx);
+            PaletteEvent::Open {
+                project,
+                ref worktree,
+                ..
+            } => {
+                match worktree {
+                    Some(worktree) => self.show_worktree(project, worktree.clone(), window, cx),
+                    None => self.show_project(project, window, cx),
+                }
                 self.close_palette(window, cx);
             }
             PaletteEvent::OpenSettings { category } => {
@@ -427,6 +475,13 @@ impl Pensive {
         }
     }
 
+    /// The branch checked out in the worktree shown, which the title bar names.
+    fn shown_branch(&self, cx: &App) -> Option<SharedString> {
+        let (id, view) = self.project.as_ref()?;
+        let projects = self.projects.read(cx);
+        projects.branch(*id, view.read(cx).worktree()).cloned()
+    }
+
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> TitleBar {
         let projects = self.projects.read(cx);
         let project = self.project_id().and_then(|id| {
@@ -434,7 +489,7 @@ impl Pensive {
             Some(TitleBarProject {
                 initial: project.initial(),
                 name: project.name.clone(),
-                branch: projects.current_branch(id).cloned(),
+                branch: self.shown_branch(cx),
             })
         });
         let has_project = project.is_some();
@@ -575,7 +630,7 @@ const MIN_SIZE: Size<Pixels> = size(px(720.), px(480.));
 
 /// Opens the app's first window on the landing screen.
 pub fn open_window(projects: Entity<Projects>, cx: &mut App) {
-    open_with(projects, None, false, first_window_bounds(cx), cx);
+    open_with(projects, None, None, false, first_window_bounds(cx), cx);
 }
 
 /// Opens a window on `project`, with Settings open in it if `settings`. It opens windowed on
@@ -584,11 +639,12 @@ fn open_beside(
     window: &Window,
     projects: Entity<Projects>,
     project: Option<ProjectId>,
+    worktree: Option<PathBuf>,
     settings: bool,
     cx: &mut App,
 ) {
     let bounds = WindowBounds::Windowed(windowed_bounds(window.display(cx).map(|d| d.id()), cx));
-    open_with(projects, project, settings, bounds, cx);
+    open_with(projects, project, worktree, settings, bounds, cx);
 }
 
 /// The first window fills the screen, and un-maximizing it gives the windowed size.
@@ -637,6 +693,7 @@ pub(crate) fn window_options(bounds: WindowBounds) -> WindowOptions {
 fn open_with(
     projects: Entity<Projects>,
     project: Option<ProjectId>,
+    worktree: Option<PathBuf>,
     settings: bool,
     bounds: WindowBounds,
     cx: &mut App,
@@ -644,6 +701,9 @@ fn open_with(
     cx.open_window(window_options(bounds), |window, cx| {
         cx.new(|cx| {
             let mut pensive = Pensive::new(projects, project, window, cx);
+            if let (Some(project), Some(worktree)) = (project, worktree) {
+                pensive.show_worktree(project, worktree, window, cx);
+            }
             if settings {
                 pensive.open_settings(window, cx);
             }
@@ -878,6 +938,24 @@ mod tests {
         cx.run_until_parked();
         assert!(!palette_open(&view, cx));
         assert_eq!(current_branch(&view, cx).as_deref(), Some("master"));
+    }
+
+    #[gpui::test]
+    fn picking_a_linked_worktree_shows_it_with_its_branch(cx: &mut TestAppContext) {
+        let (view, cx) = pensive_window(cx);
+        search_pensive(&view, "palette-scopes", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let worktree = view.read_with(cx, |pensive, cx| {
+            let (_, project) = pensive.project.as_ref().unwrap();
+            project.read(cx).worktree().to_path_buf()
+        });
+        assert_eq!(
+            worktree,
+            PathBuf::from("~/Projects/pensive-wt/palette-scopes")
+        );
+        let branch = view.read_with(cx, |pensive, cx| pensive.shown_branch(cx));
+        assert_eq!(branch.as_deref(), Some("feat/palette-scopes"));
     }
 
     #[gpui::test]
