@@ -9,6 +9,7 @@ mod command_palette;
 mod diff;
 mod diff_stat;
 mod fade_text;
+mod file_icon;
 #[cfg(feature = "mocks")]
 mod gallery;
 mod icon;
@@ -56,6 +57,7 @@ pub use command_palette::{
 pub use diff::{DiffRow, LINE_FILL, LineKind};
 pub use diff_stat::DiffStat;
 pub use fade_text::FadeText;
+pub use file_icon::FileIcon;
 #[cfg(feature = "mocks")]
 pub use gallery::Gallery;
 pub use icon::{Icon, IconName};
@@ -122,6 +124,7 @@ pub fn mocks() -> Vec<mock::Mock> {
         theme_gallery::mocks(),
         command_palette::mocks(),
         icon::mocks(),
+        file_icon::mocks(),
         kbd::mocks(),
         tag::mocks(),
         toast::mocks(),

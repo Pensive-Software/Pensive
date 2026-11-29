@@ -1,6 +1,6 @@
 //! One row of a list or tree: indent guides, a disclosure arrow, a leading mark, a label and
 //! trailing content, with hover and selected states. Every level of a tree steps in by one arrow
-//! and its gap, so a child starts where its parent's label starts.
+//! and its gap, so a child starts one slot in from its parent.
 
 use std::rc::Rc;
 
@@ -14,7 +14,7 @@ pub struct ListRow {
     id: ElementId,
     depth: usize,
     guides: bool,
-    disclosure: Option<bool>,
+    disclosure: Option<Disclosure>,
     leading: Option<AnyElement>,
     label: SharedString,
     label_color: Option<ColorRole>,
@@ -29,6 +29,13 @@ pub struct ListRow {
     on_click: Option<Callback<usize>>,
     on_disclosure: Option<Callback<()>>,
     on_hover: Option<Callback<bool>>,
+}
+
+/// What fills the arrow's slot.
+#[derive(Clone, Copy)]
+enum Disclosure {
+    Arrow { open: bool },
+    Space,
 }
 
 impl ListRow {
@@ -57,7 +64,7 @@ impl ListRow {
 
     /// A disclosure arrow, and the size a leading mark is centered in: half a row, so it shrinks
     /// with the density.
-    fn mark(density: &Density) -> Dp {
+    pub(crate) fn mark(density: &Density) -> Dp {
         density.row_height / 2.
     }
 
@@ -81,7 +88,13 @@ impl ListRow {
 
     /// An arrow before the leading mark, pointing down when `open`.
     pub fn disclosure(mut self, open: bool) -> Self {
-        self.disclosure = Some(open);
+        self.disclosure = Some(Disclosure::Arrow { open });
+        self
+    }
+
+    /// The arrow's slot left empty, so a file's leading mark lines up with its sibling folders'.
+    pub fn disclosure_space(mut self) -> Self {
+        self.disclosure = Some(Disclosure::Space);
         self
     }
 
@@ -220,7 +233,10 @@ impl RenderOnce for ListRow {
                         }))
                     }),
             )
-            .children(self.disclosure.map(|open| {
+            .children(self.disclosure.map(|disclosure| {
+                let Disclosure::Arrow { open } = disclosure else {
+                    return slot().into_any_element();
+                };
                 let arrow = slot().id("disclosure").child(
                     Icon::new(if open {
                         IconName::ChevronDown

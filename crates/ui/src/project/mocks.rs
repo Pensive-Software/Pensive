@@ -6,7 +6,10 @@ use mock::Mock;
 use model::fixtures::{self, HARBOR, PENSIVE};
 use theme::DensityPreset;
 
-use super::{Control, FileLayout, Panel, ProjectView};
+use super::{
+    Control, FileLayout, Panel, ProjectView,
+    files_options::{FileIcons, ICONS},
+};
 use crate::{
     editor::{Mode, SAVE, SaveMode},
     mock_window,
@@ -142,6 +145,10 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 window,
                 cx,
             )
+        }),
+        mock_window::mock("files_panel", "mono", |window, cx| {
+            ICONS.set(FileIcons::Mono, cx);
+            framed(|view, _, cx| view.show_panel(Panel::Files, cx), window, cx)
         }),
         mock_window::fixed("files_panel", "dense", |window, cx| {
             cx.set_global(DensityPreset::Dense.density());

@@ -1,4 +1,5 @@
-//! The Files panel's settings: what the tree lists, how it marks Git status, and how a file opens.
+//! The Files panel's settings: what the tree lists, how it marks Git status and file kinds, and how
+//! a file opens.
 
 use gpui::App;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,16 @@ pub enum GitStatus {
     Color,
     /// A letter after the name, such as M.
     Letter,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileIcons {
+    /// Each file's icon in its kind's color.
+    Color,
+    /// Every icon in the arrows' color.
+    Mono,
     Off,
 }
 
@@ -56,6 +67,20 @@ pub(crate) static GIT_STATUS: Setting<GitStatus> = Setting {
             Choice::new(GitStatus::Color, "Color"),
             Choice::new(GitStatus::Letter, "Letter"),
             Choice::new(GitStatus::Off, "Off"),
+        ]
+    }),
+};
+
+pub(crate) static ICONS: Setting<FileIcons> = Setting {
+    key: "files.icons",
+    name: "Icons",
+    description: "An icon for each folder and each file's kind",
+    default: FileIcons::Color,
+    control: Control::Segmented(|_| {
+        vec![
+            Choice::new(FileIcons::Color, "Color"),
+            Choice::new(FileIcons::Mono, "Mono"),
+            Choice::new(FileIcons::Off, "Off"),
         ]
     }),
 };
@@ -139,8 +164,15 @@ pub(crate) static OPEN_WITH: Setting<OpenWith> = Setting {
 };
 
 pub(crate) fn declare_settings(cx: &mut App) {
-    let tree: [&'static dyn AnySetting; 6] =
-        [&GIT_STATUS, &IGNORED, &DOTFILES, &FOLD, &SORT, &GUIDES];
+    let tree: [&'static dyn AnySetting; 7] = [
+        &GIT_STATUS,
+        &ICONS,
+        &IGNORED,
+        &DOTFILES,
+        &FOLD,
+        &SORT,
+        &GUIDES,
+    ];
     Settings::declare(Page::new(&CATEGORY, "Tree"), tree, cx);
     let opening: [&'static dyn AnySetting; 2] = [&FOLLOW, &OPEN_WITH];
     Settings::declare(Page::new(&CATEGORY, "Opening"), opening, cx);

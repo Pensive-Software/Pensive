@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use components::{Icon, IconButton, IconName, Kbd, ListRow, StatusMark};
+use components::{FileIcon, Icon, IconButton, IconName, Kbd, ListRow, StatusMark};
 use gpui::{
     AnyElement, App, Context, Focusable, ScrollStrategy, UniformListScrollHandle, Window, div,
     prelude::*, uniform_list,
@@ -20,8 +20,8 @@ use super::{
     Control, ProjectView,
     file_tree::{TreeOptions, ancestors, rows},
     files_options::{
-        DOTFILES, FOLD, FOLLOW, GIT_STATUS, GUIDES, GitStatus, Guides, IGNORED, OPEN_WITH,
-        OpenWith, SORT,
+        DOTFILES, FOLD, FOLLOW, FileIcons, GIT_STATUS, GUIDES, GitStatus, Guides, ICONS, IGNORED,
+        OPEN_WITH, OpenWith, SORT,
     },
     tree::{Row, RowKind},
 };
@@ -218,6 +218,7 @@ impl ProjectView {
     fn tree_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (statuses, folder_statuses) = (&self.tree.statuses, &self.tree.folder_statuses);
         let style = GIT_STATUS.get(cx);
+        let icons = ICONS.get(cx);
         let guides = match GUIDES.get(cx) {
             Guides::Always => true,
             Guides::OnHover => self.files_hovered,
@@ -241,6 +242,7 @@ impl ProjectView {
                     statuses.get(&row.path).copied()
                 };
                 let path = row.path.clone();
+                let icon = |icon: FileIcon| icon.mono(icons == FileIcons::Mono).dimmed(row.ignored);
                 let base = ListRow::new(index, row.name.clone())
                     .depth(row.depth)
                     .dimmed(row.ignored)
@@ -254,17 +256,25 @@ impl ProjectView {
                     None => base,
                 };
                 let row = match row.kind {
-                    RowKind::Folder { open, openable } => {
-                        base.disclosure(open).muted().when(openable, |folder| {
+                    RowKind::Folder { open, openable } => base
+                        .disclosure(open)
+                        .muted()
+                        .when(icons != FileIcons::Off, |folder| {
+                            folder.leading(icon(FileIcon::folder(open)))
+                        })
+                        .when(openable, |folder| {
                             folder.on_click(view_callback_with(
                                 cx,
                                 move |this: &mut Self, _: usize, _, cx| {
                                     this.toggle_folder(path.clone(), cx)
                                 },
                             ))
-                        })
-                    }
+                        }),
                     RowKind::File { .. } => base
+                        .when(icons != FileIcons::Off, |file| {
+                            file.disclosure_space()
+                                .leading(icon(FileIcon::file(&row.name)))
+                        })
                         .selected(selected.as_ref() == Some(&row.path))
                         .on_click(view_callback_with(
                             cx,
