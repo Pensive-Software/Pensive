@@ -62,35 +62,35 @@ fn for_file(name: &str) -> (IconName, ColorRole) {
         return (IconName::ScrollText, |colors| colors.text_faint);
     }
     if name.starts_with(".git") {
-        return (IconName::Git, |colors| colors.syntax_tag);
+        return (IconName::Git, |colors| colors.syntax.tag);
     }
     let extension = Path::new(&name)
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or_default();
     match extension {
-        "rs" => (IconName::Rust, |colors| colors.syntax_number),
-        "toml" => (IconName::Toml, |colors| colors.syntax_keyword),
-        "md" | "markdown" | "mdx" => (IconName::Markdown, |colors| colors.syntax_function),
-        "json" | "jsonc" | "json5" => (IconName::Json, |colors| colors.syntax_type),
-        "ts" | "tsx" | "mts" | "cts" => (IconName::TypeScript, |colors| colors.syntax_function),
-        "js" | "jsx" | "mjs" | "cjs" => (IconName::JavaScript, |colors| colors.syntax_type),
-        "py" | "pyi" => (IconName::Python, |colors| colors.syntax_keyword),
-        "go" => (IconName::Go, |colors| colors.syntax_operator),
+        "rs" => (IconName::Rust, |colors| colors.syntax.number),
+        "toml" => (IconName::Toml, |colors| colors.syntax.keyword),
+        "md" | "markdown" | "mdx" => (IconName::Markdown, |colors| colors.syntax.function),
+        "json" | "jsonc" | "json5" => (IconName::Json, |colors| colors.syntax.r#type),
+        "ts" | "tsx" | "mts" | "cts" => (IconName::TypeScript, |colors| colors.syntax.function),
+        "js" | "jsx" | "mjs" | "cjs" => (IconName::JavaScript, |colors| colors.syntax.r#type),
+        "py" | "pyi" => (IconName::Python, |colors| colors.syntax.keyword),
+        "go" => (IconName::Go, |colors| colors.syntax.operator),
         "c" | "h" | "cc" | "cpp" | "hpp" | "cs" | "java" | "kt" | "swift" | "rb" | "php"
         | "lua" | "zig" | "wgsl" | "glsl" | "css" | "scss" | "html" | "vue" | "svelte" | "sql" => {
-            (IconName::FileCode, |colors| colors.syntax_number)
+            (IconName::FileCode, |colors| colors.syntax.number)
         }
         "sh" | "bash" | "zsh" | "fish" | "ps1" => {
-            (IconName::FileTerminal, |colors| colors.syntax_string)
+            (IconName::FileTerminal, |colors| colors.syntax.string)
         }
         "yaml" | "yml" | "ini" | "cfg" | "conf" => {
-            (IconName::FileCog, |colors| colors.syntax_keyword)
+            (IconName::FileCog, |colors| colors.syntax.keyword)
         }
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" => {
-            (IconName::FileImage, |colors| colors.syntax_operator)
+            (IconName::FileImage, |colors| colors.syntax.operator)
         }
-        "txt" => (IconName::FileText, |colors| colors.syntax_function),
+        "txt" => (IconName::FileText, |colors| colors.syntax.function),
         "lock" => (IconName::FileLock, |colors| colors.text_faint),
         _ => (IconName::File, |colors| colors.text_faint),
     }

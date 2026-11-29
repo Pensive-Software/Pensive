@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use gpui::{App, Hsla, WeakEntity};
 use model::{Document, DocumentSide, TokenRole, TokenSpan};
-use theme::ThemeColors;
+use theme::SyntaxColors;
 
 use super::{Editor, Row, display_line::local_range};
 
@@ -120,7 +120,7 @@ pub(super) fn foregrounds(
     spans: &[TokenSpan],
     start: usize,
     text: &str,
-    colors: &ThemeColors,
+    syntax: &SyntaxColors,
 ) -> Vec<(Range<usize>, Hsla)> {
     let first = spans.partition_point(|span| span.bytes().end <= start);
     spans[first..]
@@ -130,20 +130,20 @@ pub(super) fn foregrounds(
             Some((
                 local_range(text, start, &span.bytes())?,
                 match span.role() {
-                    TokenRole::Keyword => colors.syntax_keyword,
-                    TokenRole::String | TokenRole::TagValue => colors.syntax_string,
-                    TokenRole::Number => colors.syntax_number,
-                    TokenRole::Comment => colors.syntax_comment,
-                    TokenRole::Type | TokenRole::TypeParameter => colors.syntax_type,
-                    TokenRole::Function | TokenRole::Method => colors.syntax_function,
-                    TokenRole::FunctionCall | TokenRole::MethodCall => colors.syntax_call,
-                    TokenRole::Parameter | TokenRole::CapturedVariable => colors.syntax_parameter,
-                    TokenRole::Property => colors.syntax_property,
-                    TokenRole::Constant => colors.syntax_constant,
-                    TokenRole::Annotation => colors.syntax_annotation,
-                    TokenRole::Operator => colors.syntax_operator,
-                    TokenRole::Tag => colors.syntax_tag,
-                    TokenRole::TagAttribute => colors.syntax_tag_attribute,
+                    TokenRole::Keyword => syntax.keyword,
+                    TokenRole::String | TokenRole::TagValue => syntax.string,
+                    TokenRole::Number => syntax.number,
+                    TokenRole::Comment => syntax.comment,
+                    TokenRole::Type | TokenRole::TypeParameter => syntax.r#type,
+                    TokenRole::Function | TokenRole::Method => syntax.function,
+                    TokenRole::FunctionCall | TokenRole::MethodCall => syntax.call,
+                    TokenRole::Parameter | TokenRole::CapturedVariable => syntax.parameter,
+                    TokenRole::Property => syntax.property,
+                    TokenRole::Constant => syntax.constant,
+                    TokenRole::Annotation => syntax.annotation,
+                    TokenRole::Operator => syntax.operator,
+                    TokenRole::Tag => syntax.tag,
+                    TokenRole::TagAttribute => syntax.tag_attribute,
                     TokenRole::Plain | TokenRole::Variable => return None,
                 },
             ))

@@ -1,0 +1,49 @@
+# Pensive Paper: Pensive Light in sepia, with brown ink, earthier diff colors and a muted blue,
+# for less glare in a bright room.
+
+extends = "pensive-light"
+
+[palette]
+gray_1 = "#f3e9d2"
+gray_2 = "#eadcbd"
+gray_3 = "#f9f2e2"
+gray_4 = "#dfcea8"
+gray_5 = "#ddcba5"
+gray_6 = "#cdb88e"
+gray_7 = "#bea77a"
+gray_8 = "#a8946e"
+gray_9 = "#6e5838"
+gray_10 = "#5f4a2e"
+gray_11 = "#3b2a16"
+gray_12 = "#2b1d0c"
+red = "#942c4b"
+orange = "#934208"
+green = "#4a6414"
+cyan = "#1c6560"
+blue = "#2b4f86"
+purple = "#77357f"
+
+[colors]
+shadow = "#3b2a1448"
+border_focus = "#3b2a14"
+diff_line_number = "#ab976f"
+button_primary = "gray_11"
+diff_added = "#3f6a1c"
+diff_removed = "#a3361f"
+diff_modified = "#7f5200"
+accent_subtle = "#dde3e6"
+accent_border = "#9eb0c2"
+accent_solid = "#3a5f8a"
+accent_solid_hover = "#2f4f75"
+accent_fg = "#2f5580"
+
+[syntax]
+type = "cyan"
+comment = "#6c5a3e"
+call = "#3a5a82"
+parameter = "#764a20"
+property = "#3d5c66"
+constant = "#9c3520"
+annotation = "#86366e"
+operator = "#5a4d6a"
+tag_attribute = "#345486"

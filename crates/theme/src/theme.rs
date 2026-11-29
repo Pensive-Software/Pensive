@@ -1,90 +1,82 @@
 //! A named set of colors and fonts, the themes Pensive ships, and the user themes layered over
 //! them.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
-use gpui::{Global, SharedString};
+use gpui::{Global, Hsla, SharedString};
 use refineable::Refineable;
-use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::{ThemeColors, ThemeColorsRefinement, ThemeFonts, ThemeFontsRefinement};
+use crate::{ThemeColors, ThemeFile, ThemeFonts};
 
-/// A theme that ships with Pensive.
+/// A theme that ships with Pensive, written as a theme file.
 pub(crate) struct BuiltIn {
     /// The name `settings.toml` and `extends` use.
     pub(crate) key: &'static str,
     /// The name the app shows.
     pub(crate) name: &'static str,
-    colors: fn() -> ThemeColors,
+    source: &'static str,
 }
 
-/// The themes that ship with Pensive. The first is the default, and the one a user theme extends
-/// when it names none.
+/// The themes the Theme setting lists. The first is the default, and the one a user theme
+/// extends when it names none.
 pub(crate) const BUILT_IN: [BuiltIn; 3] = [
     BuiltIn {
         key: "pensive-dark",
         name: "Pensive Dark",
-        colors: ThemeColors::dark,
+        source: include_str!("../themes/pensive-dark.toml"),
     },
     BuiltIn {
         key: "pensive-light",
         name: "Pensive Light",
-        colors: ThemeColors::light,
+        source: include_str!("../themes/pensive-light.toml"),
     },
     BuiltIn {
         key: "pensive-paper",
         name: "Pensive Paper",
-        colors: ThemeColors::paper,
+        source: include_str!("../themes/pensive-paper.toml"),
     },
 ];
 
+/// The roles every theme shares, each naming a palette entry, with no colors of its own. Every
+/// `extends` chain ends here, and the Theme setting doesn't list it.
+static BLANK: BuiltIn = BuiltIn {
+    key: "blank",
+    name: "Blank",
+    source: include_str!("../themes/blank.toml"),
+};
+
 impl BuiltIn {
     fn find(key: &str) -> Option<&'static Self> {
-        BUILT_IN.iter().find(|built_in| built_in.key == key)
+        BUILT_IN
+            .iter()
+            .chain([&BLANK])
+            .find(|built_in| built_in.key == key)
+    }
+
+    fn file(&self) -> ThemeFile {
+        let (file, _) = ThemeFile::from_toml(self.source).expect("a built-in theme is valid TOML");
+        file
     }
 
     pub(crate) fn theme(&self) -> Theme {
-        Theme {
-            name: self.name.into(),
-            colors: (self.colors)(),
-            fonts: ThemeFonts::default_pair(),
-        }
+        Theme::named(self.key, &UserThemes::default()).0
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub name: SharedString,
+    /// The named colors the roles were picked from.
+    pub palette: BTreeMap<SharedString, Hsla>,
     pub colors: ThemeColors,
     pub fonts: ThemeFonts,
 }
 
 impl Global for Theme {}
 
-/// A user theme: the roles and fonts it changes, written in TOML with the field names as keys,
-/// over the theme it names in `extends`:
-///
-/// ```toml
-/// extends = "pensive-dark"
-///
-/// [colors]
-/// text_muted = "#9a9a9a"
-///
-/// [fonts]
-/// code = "Geist Mono"
-/// ```
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct ThemeOverride {
-    /// The theme this one changes. `pensive-dark` when it's left out.
-    pub extends: Option<SharedString>,
-    pub colors: ThemeColorsRefinement,
-    pub fonts: ThemeFontsRefinement,
-}
-
 /// The user's themes, by name.
 #[derive(Debug, Default)]
-pub struct UserThemes(BTreeMap<SharedString, ThemeOverride>);
+pub struct UserThemes(BTreeMap<SharedString, ThemeFile>);
 
 impl Global for UserThemes {}
 
@@ -101,93 +93,103 @@ impl Theme {
         BUILT_IN[2].theme()
     }
 
-    pub fn with_override(&self, theme_override: &ThemeOverride) -> Self {
-        let mut theme = self.clone();
-        theme.colors.refine(&theme_override.colors);
-        theme.fonts.refine(&theme_override.fonts);
-        theme
-    }
-
-    /// The theme called `name`: the built-in theme at the end of its `extends` chain, then each
-    /// theme it extends, furthest first, then itself. Returns what went wrong, such as a missing
-    /// theme or a loop of themes extending each other. The chain stops there, over the default.
+    /// The theme called `name`: every theme on its `extends` chain, from the end of the chain to
+    /// `name`, each setting its palette, roles and fonts over the last. Roles then look up the
+    /// palette the whole chain built, so changing a palette entry recolors every role that names
+    /// it, whichever theme set the role. Returns what went wrong, such as a missing theme, a loop
+    /// of themes extending each other, or roles nothing on the chain sets, which come from
+    /// Pensive Dark.
     pub fn named(name: &str, themes: &UserThemes) -> (Self, Vec<String>) {
-        let mut chain = Vec::new();
         let mut problems = Vec::new();
-        let mut next = Some(name);
-        let base = loop {
-            let Some(name) = next else {
-                break &BUILT_IN[0];
-            };
-            if let Some(built_in) = BuiltIn::find(name) {
-                break built_in;
-            }
-            if chain.iter().any(|(seen, _)| *seen == name) {
+        let (shown_name, file) = layered(name, themes, &mut problems);
+        let mut roles = file.resolve(&mut problems);
+        let colors = match toml::Value::Table(roles.clone()).try_into() {
+            Ok(colors) => colors,
+            Err(_) => {
+                let (_, default) =
+                    layered(BUILT_IN[0].key, &UserThemes::default(), &mut Vec::new());
+                let missing =
+                    fill_missing(&mut roles, &default.resolve(&mut Vec::new()), "colors.");
                 problems.push(format!(
-                    "Theme `{name}` extends itself through other themes"
+                    "Theme `{name}` doesn't set {}, so they come from Pensive Dark",
+                    missing.join(", ")
                 ));
-                break &BUILT_IN[0];
+                toml::Value::Table(roles)
+                    .try_into()
+                    .expect("Pensive Dark sets every role")
             }
-            let Some(theme) = themes.0.get(name) else {
-                problems.push(format!("There's no theme named `{name}`"));
-                break &BUILT_IN[0];
-            };
-            chain.push((name, theme));
-            next = theme.extends.as_deref();
         };
-        let mut theme = chain
-            .iter()
-            .rev()
-            .fold(base.theme(), |theme, (_, theme_override)| {
-                theme.with_override(theme_override)
-            });
-        if !chain.is_empty() {
-            theme.name = SharedString::from(name.to_string());
-        }
+        let mut fonts = ThemeFonts::default_pair();
+        fonts.refine(&file.fonts);
+        let theme = Self {
+            name: shown_name,
+            palette: file.palette,
+            colors,
+            fonts,
+        };
         (theme, problems)
     }
 }
 
-impl ThemeOverride {
-    /// Reads a theme file. Returns what's wrong with it too: keys that aren't roles or fonts, and
-    /// values that don't parse, which are left out.
-    pub fn from_toml(source: &str) -> Result<(Self, Vec<String>), toml::de::Error> {
-        let mut table: toml::Table = source.parse()?;
-        let mut problems = Vec::new();
-        if let Some(toml::Value::Table(colors)) = table.get_mut("colors") {
-            drop_invalid::<ThemeColorsRefinement>(colors, "colors.", &mut problems);
+/// Every file on `name`'s `extends` chain layered into one, and the name the app shows for it. A
+/// missing theme or a loop stops the chain there, over Pensive Dark.
+fn layered(
+    name: &str,
+    themes: &UserThemes,
+    problems: &mut Vec<String>,
+) -> (SharedString, ThemeFile) {
+    let mut chain: Vec<(SharedString, Cow<ThemeFile>)> = Vec::new();
+    let mut next = Some(SharedString::from(name.to_string()));
+    while let Some(key) = next.take() {
+        let default = (key != BUILT_IN[0].key).then(|| BUILT_IN[0].key.into());
+        if chain.iter().any(|(seen, _)| *seen == key) {
+            problems.push(format!("Theme `{key}` extends itself through other themes"));
+            next = default;
+            continue;
         }
-        if let Some(toml::Value::Table(fonts)) = table.get_mut("fonts") {
-            drop_invalid::<ThemeFontsRefinement>(fonts, "fonts.", &mut problems);
-        }
-        drop_invalid::<Self>(&mut table, "", &mut problems);
-        let theme_override = serde_ignored::deserialize(toml::Value::Table(table), |path| {
-            problems.push(format!("`{path}` isn't a theme key"))
-        })?;
-        Ok((theme_override, problems))
+        let file = match (BuiltIn::find(&key), themes.0.get(&key)) {
+            (Some(built_in), _) => Cow::Owned(built_in.file()),
+            (None, Some(file)) => Cow::Borrowed(file),
+            (None, None) => {
+                problems.push(format!("There's no theme named `{key}`"));
+                next = default;
+                continue;
+            }
+        };
+        next = match &file.extends {
+            Some(parent) => Some(parent.clone()),
+            None if key == BLANK.key => None,
+            None => default,
+        };
+        chain.push((key, file));
     }
+    let shown_name = chain.first().map_or(BUILT_IN[0].name.into(), |(key, _)| {
+        BuiltIn::find(key).map_or(key.clone(), |built_in| built_in.name.into())
+    });
+    let mut file = ThemeFile::default();
+    for (_, layer) in chain.iter().rev() {
+        file.layer(layer);
+    }
+    (shown_name, file)
 }
 
-/// Removes each entry of `entries` that doesn't parse as part of `T`. `prefix` is the path to
-/// `entries` in the file, for reporting.
-fn drop_invalid<T: DeserializeOwned>(
-    entries: &mut toml::Table,
-    prefix: &str,
-    problems: &mut Vec<String>,
-) {
-    entries.retain(|key, value| {
-        let entry = toml::Table::from_iter([(key.to_string(), value.clone())]);
-        match toml::Value::Table(entry).try_into::<T>() {
-            Ok(_) => true,
-            Err(error) => {
-                problems.push(settings::bad_value(
-                    &format!("{prefix}{key}"),
-                    error.message(),
-                ));
-                false
+/// Copies each role `from` has and `roles` doesn't into `roles`, and returns their names.
+/// `prefix` is the table `roles` came from, for reporting.
+fn fill_missing(roles: &mut toml::Table, from: &toml::Table, prefix: &str) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (key, value) in from {
+        match (roles.get_mut(key), value) {
+            (Some(toml::Value::Table(inner)), toml::Value::Table(from)) => {
+                missing.extend(fill_missing(inner, from, &format!("{key}.")));
+            }
+            (Some(_), _) => {}
+            (None, _) => {
+                missing.push(format!("`{prefix}{key}`"));
+                roles.insert(key.clone(), value.clone());
             }
         }
-    });
+    }
+    missing
 }
 
 impl UserThemes {
@@ -204,7 +206,7 @@ impl UserThemes {
                 ));
                 continue;
             }
-            match ThemeOverride::from_toml(&source) {
+            match ThemeFile::from_toml(&source) {
                 Ok((theme, theme_problems)) => {
                     problems.extend(
                         theme_problems
@@ -235,28 +237,6 @@ mod tests {
     use super::*;
     use gpui::rgb;
 
-    #[test]
-    fn override_changes_only_the_roles_it_names() {
-        let (theme_override, problems) = ThemeOverride::from_toml(
-            r##"
-            [colors]
-            text_muted = "#9a9a9a"
-
-            [fonts]
-            code = "Geist Mono"
-            "##,
-        )
-        .unwrap();
-        assert!(problems.is_empty());
-        let base = Theme::pensive_dark();
-        let theme = base.with_override(&theme_override);
-
-        assert_eq!(theme.colors.text_muted, rgb(0x9a9a9a).into());
-        assert_eq!(theme.colors.text, base.colors.text);
-        assert_eq!(theme.fonts.code, SharedString::from("Geist Mono"));
-        assert_eq!(theme.fonts.ui, base.fonts.ui);
-    }
-
     fn load(themes: &mut UserThemes, files: &[(&str, &str)]) -> Vec<String> {
         themes.load(
             files
@@ -269,6 +249,76 @@ mod tests {
         let mut themes = UserThemes::default();
         let problems = load(&mut themes, files);
         (themes, problems)
+    }
+
+    /// The theme a single file named `theme` makes, with no problems loading or building it.
+    fn theme(source: &str) -> Theme {
+        let (themes, problems) = themes(&[("theme", source)]);
+        assert_eq!(problems, Vec::<String>::new());
+        let (theme, problems) = Theme::named("theme", &themes);
+        assert_eq!(problems, Vec::<String>::new());
+        theme
+    }
+
+    #[test]
+    fn built_in_themes_set_every_role_without_problems() {
+        for built_in in BUILT_IN.iter().chain([&BLANK]) {
+            let (_, problems) = ThemeFile::from_toml(built_in.source).unwrap();
+            assert_eq!(problems, Vec::<String>::new(), "{}", built_in.key);
+        }
+        for built_in in &BUILT_IN {
+            let (_, problems) = Theme::named(built_in.key, &UserThemes::default());
+            assert_eq!(problems, Vec::<String>::new(), "{}", built_in.key);
+        }
+    }
+
+    #[test]
+    fn a_theme_changes_only_the_roles_and_fonts_it_names() {
+        let theme = theme(
+            r##"
+            [colors]
+            text_muted = "#9a9a9a"
+
+            [syntax]
+            keyword = "#ffd2a8"
+
+            [fonts]
+            code = "Geist Mono"
+            "##,
+        );
+        let base = Theme::pensive_dark();
+        assert_eq!(theme.colors.text_muted, rgb(0x9a9a9a).into());
+        assert_eq!(theme.colors.syntax.keyword, rgb(0xffd2a8).into());
+        assert_eq!(theme.colors.text, base.colors.text);
+        assert_eq!(theme.colors.syntax.string, base.colors.syntax.string);
+        assert_eq!(theme.fonts.code, SharedString::from("Geist Mono"));
+        assert_eq!(theme.fonts.ui, base.fonts.ui);
+    }
+
+    #[test]
+    fn a_palette_entry_recolors_every_role_that_names_it() {
+        let theme = theme("[palette]\ngray_11 = \"#cccccc\"\npurple = \"#aa00aa\"");
+        assert_eq!(theme.colors.text, rgb(0xcccccc).into());
+        assert_eq!(theme.colors.syntax.parameter, rgb(0xcccccc).into());
+        assert_eq!(theme.colors.syntax.keyword, rgb(0xaa00aa).into());
+        assert_eq!(
+            theme.colors.text_strong,
+            Theme::pensive_dark().colors.text_strong
+        );
+    }
+
+    #[test]
+    fn a_role_follows_the_palette_of_the_theme_extending_it() {
+        let (themes, _) = themes(&[
+            ("ink", "[colors]\ntext_muted = \"gray_12\""),
+            (
+                "ink-warm",
+                "extends = \"ink\"\n[palette]\ngray_12 = \"#fff0dd\"",
+            ),
+        ]);
+        let (theme, problems) = Theme::named("ink-warm", &themes);
+        assert!(problems.is_empty());
+        assert_eq!(theme.colors.text_muted, rgb(0xfff0dd).into());
     }
 
     #[test]
@@ -297,23 +347,50 @@ mod tests {
 
     #[test]
     fn a_theme_can_extend_any_built_in_theme() {
-        let (themes, problems) = themes(&[(
-            "dusk",
-            "extends = \"pensive-light\"\n[colors]\ntext = \"#111111\"",
-        )]);
-        assert!(problems.is_empty());
-        let (theme, problems) = Theme::named("dusk", &themes);
-        assert!(problems.is_empty());
+        let theme = theme("extends = \"pensive-light\"\n[colors]\ntext = \"#111111\"");
         assert_eq!(theme.colors.text, rgb(0x111111).into());
-        assert_eq!(theme.colors.surface_app, ThemeColors::light().surface_app);
+        assert_eq!(
+            theme.colors.surface_app,
+            Theme::pensive_light().colors.surface_app
+        );
+    }
+
+    #[test]
+    fn a_theme_extending_blank_takes_the_roles_it_leaves_out_from_pensive_dark() {
+        let (themes, _) = themes(&[("bare", "extends = \"blank\"")]);
+        let (theme, problems) = Theme::named("bare", &themes);
+        assert_eq!(theme.colors.shadow, Theme::pensive_dark().colors.shadow);
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("`colors.shadow`")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|problem| problem.contains("`gray_1`")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_role_naming_a_missing_palette_entry_is_reported() {
+        let (themes, _) = themes(&[("typo", "[colors]\ntext = \"grey_11\"")]);
+        let (theme, problems) = Theme::named("typo", &themes);
+        assert_eq!(theme.colors.text, Theme::pensive_dark().colors.text);
+        assert_eq!(
+            problems[0],
+            "`colors.text` names `grey_11`, which isn't in the palette"
+        );
     }
 
     #[test]
     fn a_file_named_like_a_built_in_theme_is_skipped() {
-        let (themes, problems) = themes(&[("pensive-light", "[colors]\ntext = \"#111111\"")]);
-        assert_eq!(problems.len(), 1);
-        let (theme, _) = Theme::named("pensive-light", &themes);
-        assert_eq!(theme.colors.text, ThemeColors::light().text);
+        for name in ["pensive-light", "blank"] {
+            let (themes, problems) = themes(&[(name, "[colors]\ntext = \"#111111\"")]);
+            assert_eq!(problems.len(), 1);
+            let (theme, _) = Theme::named("pensive-light", &themes);
+            assert_eq!(theme.colors.text, Theme::pensive_light().colors.text);
+        }
     }
 
     #[test]
@@ -324,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_theme_falls_back_to_the_base() {
+    fn a_missing_theme_falls_back_to_the_default() {
         let (theme, problems) = Theme::named("nord", &UserThemes::default());
         assert_eq!(theme.name, Theme::pensive_dark().name);
         assert_eq!(problems, ["There's no theme named `nord`"]);
@@ -332,25 +409,34 @@ mod tests {
 
     #[test]
     fn typos_and_bad_colors_are_reported_and_left_out() {
-        let (theme_override, problems) = ThemeOverride::from_toml(
+        let (file, problems) = ThemeFile::from_toml(
             r##"
+            [palette]
+            gray_1 = "dark"
+
             [colors]
             text_mute = "#9a9a9a"
-            text = "blue"
+            text = "#zzz"
             border = "#353535"
+
+            [syntax]
+            keywrd = "purple"
             "##,
         )
         .unwrap();
-        assert_eq!(problems.len(), 2);
-        assert!(problems[0].starts_with("`colors.text` is ignored because"));
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert!(problems[0].starts_with("`palette.gray_1` is ignored because"));
         assert_eq!(problems[1], "`colors.text_mute` isn't a theme key");
-        assert!(theme_override.colors.text.is_none());
-        assert!(theme_override.colors.border.is_some());
+        assert!(problems[2].starts_with("`colors.text` is ignored because"));
+        assert_eq!(problems[3], "`syntax.keywrd` isn't a theme key");
+        assert!(file.palette.is_empty());
+        assert!(!file.colors.contains_key("text"));
+        assert!(file.colors.contains_key("border"));
     }
 
     #[test]
     fn a_bad_top_level_value_is_left_out_and_the_rest_applies() {
-        let (theme_override, problems) = ThemeOverride::from_toml(
+        let (file, problems) = ThemeFile::from_toml(
             "extends = 5
 [colors]
 text = \"#111111\"",
@@ -358,8 +444,8 @@ text = \"#111111\"",
         .unwrap();
         assert_eq!(problems.len(), 1);
         assert!(problems[0].starts_with("`extends` is ignored because"));
-        assert!(theme_override.extends.is_none());
-        assert!(theme_override.colors.text.is_some());
+        assert!(file.extends.is_none());
+        assert!(file.colors.contains_key("text"));
     }
 
     #[test]
