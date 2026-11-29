@@ -4,6 +4,7 @@ use components::IconName;
 use gpui::SharedString;
 
 use super::{Action, Keyword};
+use crate::project::Control;
 
 pub(crate) struct Command {
     pub icon: IconName,
@@ -76,7 +77,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
                     "Fetch",
                     None,
                     "Git",
-                    Action::NotWired("Fetch"),
+                    Action::Sync(Control::Fetch),
                 ),
             ),
             (
@@ -86,7 +87,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
                     "Pull",
                     None,
                     "Git",
-                    Action::NotWired("Pull"),
+                    Action::Sync(Control::Pull),
                 ),
             ),
             (
@@ -96,7 +97,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
                     "Push",
                     None,
                     "Git",
-                    Action::NotWired("Push"),
+                    Action::Sync(Control::Push),
                 ),
             ),
             (

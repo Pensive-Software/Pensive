@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use settings::{AnySetting, ControlState, Settings};
 
 use crate::{
-    key_binding, text_editing,
+    key_binding,
+    project::Control,
+    text_editing,
     text_input::{Changed, TextInput},
     view_callback, view_callback_with,
 };
@@ -124,6 +126,8 @@ pub(crate) enum Action {
     OpenFolder,
     /// Goes to the commit message.
     Commit,
+    /// Fetches, pulls or pushes, as that button in the Changes panel does.
+    Sync(Control),
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
     NotWired(&'static str),
     /// Nothing, for a row with no second action.
@@ -142,6 +146,8 @@ pub enum PaletteEvent {
     OpenFolder,
     /// Closes the palette on the project's commit message.
     Commit,
+    /// Closes the palette and fetches, pulls or pushes the project.
+    Sync(Control),
     Dismiss,
 }
 
@@ -356,6 +362,7 @@ impl PaletteView {
             Action::OpenSettings => cx.emit(PaletteEvent::OpenSettings { category: None }),
             Action::OpenFolder => cx.emit(PaletteEvent::OpenFolder),
             Action::Commit => cx.emit(PaletteEvent::Commit),
+            Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {
                 Notices::post(Notice::not_wired(what), cx);

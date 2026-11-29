@@ -54,9 +54,23 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("project", "path_copied", |window, cx| {
             framed(|view, _, cx| view.show_copied(1, cx), window, cx)
         }),
-        mock_window::mock("project", "push_not_wired", |window, cx| {
+        mock_window::mock("project", "syncing", |window, cx| {
             framed(
-                |view, _, cx| view.show_not_wired(Control::Push, cx),
+                |view, _, cx| {
+                    view.show_running(Control::Fetch, cx);
+                    view.show_running(Control::Push, cx);
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "push_failed", |window, cx| {
+            framed(
+                |view, _, cx| {
+                    let error = "`git push --quiet` failed in ~/Projects/pensive: \
+                        ! [rejected] feat/command-palette -> feat/command-palette (fetch first)";
+                    view.show_failure(Control::Push, error, cx)
+                },
                 window,
                 cx,
             )
@@ -69,7 +83,11 @@ pub(crate) fn mocks() -> Vec<Mock> {
             )
         }),
         mock_window::mock("project", "committing", |window, cx| {
-            framed(|view, _, cx| view.show_committing(cx), window, cx)
+            framed(
+                |view, _, cx| view.show_running(Control::Commit, cx),
+                window,
+                cx,
+            )
         }),
         mock_window::mock("project", "commit_failed", |window, cx| {
             framed(

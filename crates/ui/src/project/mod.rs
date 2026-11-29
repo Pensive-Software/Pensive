@@ -12,7 +12,7 @@ mod mocks;
 mod tree;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -87,7 +87,7 @@ impl FileLayout {
 }
 
 /// What the panel beside the rail shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray)]
 pub enum Panel {
     Changes,
     Files,
@@ -120,7 +120,7 @@ impl Panel {
 }
 
 /// A control that can show a notice beside it, such as why it failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Control {
     Fetch,
     Pull,
@@ -141,6 +141,11 @@ impl Control {
             Control::NewFile => "New file",
             Control::Panel(_) => "This panel",
         }
+    }
+
+    /// What its notice says when Git refused it, such as "Couldn't push".
+    fn failed(self) -> String {
+        format!("Couldn't {}", self.name().to_lowercase())
     }
 }
 
@@ -169,8 +174,8 @@ pub struct ProjectView {
     copied: Option<Task<()>>,
     /// What the control used last had to say, until the task clears it.
     notice: Option<(Control, Notice, Task<()>)>,
-    /// Set while a commit runs.
-    committing: Option<Task<()>>,
+    /// The Git commands running, by the control that started each.
+    running: HashMap<Control, Task<()>>,
     /// What the panel beside the rail shows.
     panel: Panel,
     rail_hovered: Option<usize>,
@@ -268,7 +273,7 @@ impl ProjectView {
             tooltip_delay: None,
             copied: None,
             notice: None,
-            committing: None,
+            running: HashMap::new(),
             panel: Panel::Changes,
             rail_hovered: None,
             gear_hovered: false,
@@ -397,20 +402,16 @@ impl ProjectView {
     /// Shows that `control` failed with Git's `error`, as if it had just been used.
     #[cfg(feature = "mocks")]
     pub fn show_failure(&mut self, control: Control, error: &str, cx: &mut Context<Self>) {
-        let notice = Notice {
-            severity: model::Severity::Error,
-            origin: Origin::Git,
-            title: format!("Couldn't {}", control.name().to_lowercase()).into(),
-            detail: Some(error.to_owned().into()),
-        };
+        let error = anyhow::anyhow!(error.to_owned());
+        let notice = Notice::failed(control.failed(), Origin::Git, &error);
         self.notice = Some((control, notice, Task::ready(())));
         cx.notify();
     }
 
-    /// Shows a commit running, as if Ctrl Enter had just been pressed.
+    /// Shows the Git command `control` starts running, as if it had just been used.
     #[cfg(feature = "mocks")]
-    pub fn show_committing(&mut self, cx: &mut Context<Self>) {
-        self.committing = Some(Task::ready(()));
+    pub fn show_running(&mut self, control: Control, cx: &mut Context<Self>) {
+        self.running.insert(control, Task::ready(()));
         cx.notify();
     }
 
@@ -606,7 +607,7 @@ impl ProjectView {
     /// Commits what's staged with the message typed, then clears the message. With nothing
     /// staged or no message, the button says so instead.
     fn commit_staged(&mut self, _: &CommitStaged, window: &mut Window, cx: &mut Context<Self>) {
-        if self.committing.is_some() {
+        if self.is_running(Control::Commit) {
             return;
         }
         if self.changes(cx).staged_count() == 0 {
@@ -618,26 +619,69 @@ impl ProjectView {
             let notice = Notice::hint("Write a commit message first");
             return self.show_notice(Control::Commit, notice, cx);
         }
+        self.run_git(
+            Control::Commit,
+            |projects, worktree, cx| projects.commit(worktree, message, cx),
+            Self::committed,
+            cx,
+        );
+    }
+
+    /// Fetches, pulls or pushes, as the Changes header's buttons and the palette do.
+    pub(crate) fn sync(&mut self, control: Control, cx: &mut Context<Self>) {
+        let sync = match control {
+            Control::Fetch => Projects::fetch,
+            Control::Pull => Projects::pull,
+            Control::Push => Projects::push,
+            _ => return,
+        };
+        self.run_git(control, sync, |_, _| {}, cx);
+    }
+
+    fn is_running(&self, control: Control) -> bool {
+        self.running.contains_key(&control)
+    }
+
+    /// Runs the Git command `start` begins for `control`, unless it's already running. The
+    /// control shows busy until it's done, then `done` runs, or the control shows why Git
+    /// refused.
+    fn run_git(
+        &mut self,
+        control: Control,
+        start: impl FnOnce(&mut Projects, &Path, &mut Context<Projects>) -> Task<anyhow::Result<()>>,
+        done: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_running(control) {
+            return;
+        }
         let worktree = self.worktree.clone();
-        let commit = self
+        let run = self
             .projects
-            .update(cx, |projects, cx| projects.commit(&worktree, message, cx));
-        self.notice = None;
-        self.committing = Some(cx.spawn(async move |this, cx| {
-            let committed = commit.await;
+            .update(cx, |projects, cx| start(projects, &worktree, cx));
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(shown, ..)| *shown == control)
+        {
+            self.notice = None;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let result = run.await;
             this.update(cx, |this, cx| {
-                this.committing = None;
-                match committed {
-                    Ok(()) => this.committed(cx),
+                this.running.remove(&control);
+                match result {
+                    Ok(()) => done(this, cx),
                     Err(error) => {
-                        let notice = Notice::failed("Couldn't commit", Origin::Git, &error);
-                        this.show_notice(Control::Commit, notice, cx);
+                        let notice = Notice::failed(control.failed(), Origin::Git, &error);
+                        this.show_notice(control, notice, cx);
                     }
                 }
                 cx.notify();
             })
             .ok();
-        }));
+        });
+        self.running.insert(control, task);
         cx.notify();
     }
 
@@ -770,8 +814,21 @@ mod tests {
         Arc<FakeGit>,
         &mut VisualTestContext,
     ) {
+        project_window_on(FakeGit::default(), cx).await
+    }
+
+    /// [`project_window`] reading `git`.
+    async fn project_window_on(
+        git: FakeGit,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ProjectView>,
+        Entity<Projects>,
+        Arc<FakeGit>,
+        &mut VisualTestContext,
+    ) {
         crate::test_support::init(cx);
-        let git = Arc::new(FakeGit::default());
+        let git = Arc::new(git);
         let projects = cx.new(|_| Projects::new(git.clone()));
         let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
         let project = open.await.unwrap();
@@ -841,7 +898,7 @@ mod tests {
         assert_eq!(after.commits[0].files.len(), staged);
         view.read_with(cx, |view, cx| {
             assert!(view.message.read(cx).text().is_empty());
-            assert!(view.committing.is_none());
+            assert!(!view.is_running(Control::Commit));
             assert!(view.notice.is_none());
         });
     }
@@ -858,6 +915,35 @@ mod tests {
             let (control, notice, _) = view.notice.as_ref().unwrap();
             assert_eq!(*control, Control::Commit);
             assert_eq!(notice.title, "Write a commit message first");
+        });
+    }
+
+    #[gpui::test]
+    async fn push_sends_every_commit_and_shows_busy_until_git_answers(cx: &mut TestAppContext) {
+        let (view, projects, _, cx) = project_window(cx).await;
+        assert!(changes(&projects, cx).ahead_of_upstream() > 0);
+
+        view.update(cx, |view, cx| {
+            view.sync(Control::Push, cx);
+            assert!(view.is_running(Control::Push));
+        });
+        cx.run_until_parked();
+        assert_eq!(changes(&projects, cx).ahead_of_upstream(), 0);
+        view.read_with(cx, |view, _| assert!(!view.is_running(Control::Push)));
+    }
+
+    #[gpui::test]
+    async fn a_refused_pull_says_why_on_its_button(cx: &mut TestAppContext) {
+        // With nothing changed, the branch has no upstream to pull from.
+        let (view, _, _, cx) = project_window_on(FakeGit::clean(), cx).await;
+
+        view.update(cx, |view, cx| view.sync(Control::Pull, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let (control, notice, _) = view.notice.as_ref().unwrap();
+            assert_eq!(*control, Control::Pull);
+            assert_eq!(notice.title, "Couldn't pull");
+            assert!(!view.is_running(Control::Pull));
         });
     }
 }

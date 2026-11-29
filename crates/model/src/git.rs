@@ -49,6 +49,17 @@ pub trait GitBackend: Send + Sync + Debug {
     /// rest as the description. Fails with nothing staged, an empty message, or a conflict left
     /// to resolve.
     fn commit(&self, worktree: &Path, message: &str) -> Result<()>;
+
+    /// Downloads what the remotes have, so the changes can say how far behind the upstream is.
+    fn fetch(&self, worktree: &Path) -> Result<()>;
+
+    /// Moves the branch up to its upstream. Fails rather than merge or rebase when both have
+    /// commits the other doesn't, and while a merge is left to finish.
+    fn pull(&self, worktree: &Path) -> Result<()>;
+
+    /// Sends the branch's commits to its upstream, setting one up on the repository's remote when
+    /// the branch has none.
+    fn push(&self, worktree: &Path) -> Result<()>;
 }
 
 /// A repository as Git reports it.

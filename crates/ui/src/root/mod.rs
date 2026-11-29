@@ -319,6 +319,12 @@ impl Pensive {
                     view.update(cx, |view, cx| view.focus_commit_message(window, cx));
                 }
             }
+            PaletteEvent::Sync(control) => {
+                self.close_palette(window, cx);
+                if let Some((_, view)) = &self.project {
+                    view.update(cx, |view, cx| view.sync(control, cx));
+                }
+            }
             PaletteEvent::Dismiss => self.close_palette(window, cx),
         }
     }
@@ -1006,7 +1012,7 @@ mod tests {
         browser.update(cx, |browser, cx| browser.select_subject("project", cx));
         // The last project mock is the Dense one, which changes the density for the whole app.
         // Right stops at the last mock, however many there are.
-        cx.simulate_keystrokes(&["right"; 20].join(" "));
+        cx.simulate_keystrokes(&["right"; 40].join(" "));
         cx.simulate_keystrokes("enter");
         assert_eq!(mocks(cx), Some(true));
         assert_ne!(row_height(cx), calm);
