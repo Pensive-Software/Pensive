@@ -31,10 +31,12 @@ impl Tone {
             .map(|(name, hue)| Icon::new(name).size(size).color(hue))
     }
 
-    /// The border, 45% of the way to the tone's hue.
     pub(crate) fn outline(self, colors: &ThemeColors) -> Hsla {
-        self.mark(colors).map_or(colors.border, |(_, hue)| {
-            colors.border.blend(hue.opacity(0.45))
-        })
+        match self {
+            Tone::Neutral => colors.border,
+            Tone::Success => colors.success_outline,
+            Tone::Warning => colors.warning_outline,
+            Tone::Error => colors.error_outline,
+        }
     }
 }

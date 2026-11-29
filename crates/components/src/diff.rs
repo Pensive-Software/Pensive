@@ -6,10 +6,6 @@ use std::ops::Range;
 use gpui::{AnyElement, App, Hsla, Window, div, prelude::*};
 use theme::{ActiveTheme, ThemeColors, dp};
 
-/// How strongly a changed line's hue tints its row. A fold between changes uses it too, so it sits
-/// at the same strength.
-pub const LINE_FILL: f32 = 0.08;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     Context,
@@ -23,6 +19,24 @@ impl LineKind {
         match self {
             LineKind::Added => Some(colors.diff_added),
             LineKind::Removed => Some(colors.diff_removed),
+            LineKind::Context => None,
+        }
+    }
+
+    /// The fill behind an added or removed line.
+    pub fn line_fill(self, colors: &ThemeColors) -> Option<Hsla> {
+        match self {
+            LineKind::Added => Some(colors.diff_added_line),
+            LineKind::Removed => Some(colors.diff_removed_line),
+            LineKind::Context => None,
+        }
+    }
+
+    /// The fill behind the changed words of an added or removed line.
+    pub fn word_fill(self, colors: &ThemeColors) -> Option<Hsla> {
+        match self {
+            LineKind::Added => Some(colors.diff_added_word),
+            LineKind::Removed => Some(colors.diff_removed_word),
             LineKind::Context => None,
         }
     }
@@ -50,7 +64,7 @@ impl DiffRow {
 impl RenderOnce for DiffRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        let hue = self.kind.hue(colors);
+        let (hue, fill) = (self.kind.hue(colors), self.kind.line_fill(colors));
         div()
             .flex()
             .w_full()
@@ -80,7 +94,7 @@ impl RenderOnce for DiffRow {
                     .min_w_0()
                     .pl_3()
                     .overflow_hidden()
-                    .when_some(hue, |code, hue| code.bg(hue.opacity(LINE_FILL)))
+                    .when_some(fill, |code, fill| code.bg(fill))
                     .child(self.content),
             )
     }
@@ -99,7 +113,7 @@ impl RenderOnce for Sample {
         let Sample(kind, number, text, changed) = self;
         let theme = cx.theme();
         let word = gpui::HighlightStyle {
-            background_color: kind.hue(&theme.colors).map(|hue| hue.opacity(0.28)),
+            background_color: kind.word_fill(&theme.colors),
             ..Default::default()
         };
         let text = gpui::StyledText::new(text).with_highlights(changed.map(|range| (range, word)));

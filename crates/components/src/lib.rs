@@ -54,7 +54,7 @@ pub use card::Card;
 pub use command_palette::{
     CommandPalette, KeyHint, Leading, PaletteChip, PaletteEntry, PaletteSection, TrailingText,
 };
-pub use diff::{DiffRow, LINE_FILL, LineKind};
+pub use diff::{DiffRow, LineKind};
 pub use diff_stat::DiffStat;
 pub use fade_text::FadeText;
 pub use file_icon::FileIcon;

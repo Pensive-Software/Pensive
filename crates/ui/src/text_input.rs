@@ -450,7 +450,7 @@ impl Element for TextElement {
                         bounds.bottom(),
                     ),
                 ),
-                colors.accent_solid.opacity(0.4),
+                colors.selection,
             );
             (Some(selection), None)
         };

@@ -1,7 +1,8 @@
 //! The palette's own settings.
 
-use gpui::{App, Hsla, hsla};
+use gpui::{App, Hsla};
 use settings::{AnySetting, Category, Choice, Control, Page, Setting, Settings};
+use theme::ActiveTheme;
 
 use super::Tab;
 
@@ -89,7 +90,7 @@ pub(crate) fn fraction(setting: &Setting<u32>, cx: &App) -> f32 {
     setting.get(cx) as f32 / 100.
 }
 
-/// The color that dims the window behind the palette.
+/// The color that dims the window behind the palette, as strong as the Scrim setting asks.
 pub(crate) fn scrim(cx: &App) -> Hsla {
-    hsla(0., 0., 0., fraction(&SCRIM, cx))
+    theme::faded(cx.theme().colors.scrim, fraction(&SCRIM, cx))
 }

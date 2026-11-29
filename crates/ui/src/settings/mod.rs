@@ -713,7 +713,7 @@ impl SettingsView {
             .bottom_0()
             .child(div().h(gutter).bg(linear_gradient(
                 180.,
-                linear_color_stop(surface.opacity(0.), 0.),
+                linear_color_stop(theme::faded(surface, 0.), 0.),
                 linear_color_stop(surface, 1.),
             )))
             .child(

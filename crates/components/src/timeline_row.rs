@@ -120,7 +120,7 @@ impl RenderOnce for TimelineRow {
                 TimelineLine::Fade => Some(base.bg(linear_gradient(
                     180.,
                     linear_color_stop(line_color, 0.),
-                    linear_color_stop(line_color.opacity(0.), 1.),
+                    linear_color_stop(theme::faded(line_color, 0.), 1.),
                 ))),
                 TimelineLine::Dashed => Some(base.child(dashes(line_color))),
             }

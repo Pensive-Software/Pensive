@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// A theme file. Roles are named by their field names, and each one is a hex color, the name of a
-/// palette entry, or the name of another role, which it then follows:
+/// palette entry, or the name of another role, which it then follows. A name can take an opacity:
 ///
 /// ```toml
 /// extends = "pensive-dark"
@@ -22,6 +22,7 @@ use crate::{
 ///
 /// [colors]
 /// border_focus = "gray_10"
+/// selection = "accent_solid 40%"
 ///
 /// [syntax]
 /// keyword = "#ffd2a8"
@@ -45,8 +46,11 @@ pub struct ThemeFile {
 pub enum ColorValue {
     Hex(Hsla),
     /// A palette entry, or failing that another role, looked up once every theme on the chain has
-    /// set its palette and roles.
-    Name(SharedString),
+    /// set its palette and roles, then faded to `opacity`.
+    Name {
+        name: SharedString,
+        opacity: Option<f32>,
+    },
 }
 
 impl<'de> Deserialize<'de> for ColorValue {
@@ -54,10 +58,27 @@ impl<'de> Deserialize<'de> for ColorValue {
         let value = String::deserialize(deserializer)?;
         if value.starts_with('#') {
             let color = Rgba::try_from(value.as_str()).map_err(serde::de::Error::custom)?;
-            Ok(Self::Hex(color.into()))
-        } else {
-            Ok(Self::Name(value.into()))
+            return Ok(Self::Hex(color.into()));
         }
+        let percent = |word: &str| {
+            let percent: f32 = word.strip_suffix('%')?.parse().ok()?;
+            (0. ..=100.).contains(&percent).then_some(percent / 100.)
+        };
+        let words: Vec<&str> = value.split_whitespace().collect();
+        let (name, opacity) = match words[..] {
+            [name] => (name, None),
+            [name, opacity] => (name, percent(opacity)),
+            _ => (value.as_str(), None),
+        };
+        if words.len() > 1 && opacity.is_none() {
+            return Err(serde::de::Error::custom(format!(
+                "`{value}` isn't a hex color, a name or `<name> <percent>%`"
+            )));
+        }
+        Ok(Self::Name {
+            name: name.to_string().into(),
+            opacity,
+        })
     }
 }
 
@@ -130,15 +151,25 @@ impl ThemeFile {
 
     /// The color `value` stands for. `following` is the roles it was reached through, to catch a
     /// loop.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a theme file's opacities are worked out here"
+    )]
     fn color<'a>(
         &'a self,
         value: &'a ColorValue,
         following: &mut Vec<&'a str>,
     ) -> Result<Hsla, String> {
-        let name = match value {
+        let (name, opacity) = match value {
             ColorValue::Hex(color) => return Ok(*color),
-            ColorValue::Name(name) => name.as_ref(),
+            ColorValue::Name { name, opacity } => (name, opacity),
         };
+        let color = self.named(name, following)?;
+        Ok(opacity.map_or(color, |opacity| color.opacity(opacity)))
+    }
+
+    /// The palette entry or role called `name`.
+    fn named<'a>(&'a self, name: &'a str, following: &mut Vec<&'a str>) -> Result<Hsla, String> {
         if let Some(color) = self.palette.get(name) {
             return Ok(*color);
         }

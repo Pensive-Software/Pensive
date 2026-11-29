@@ -342,7 +342,7 @@ impl RenderOnce for CommandPalette {
             .rounded(density.radius_lg)
             .border_1()
             .border_color(colors.border)
-            .bg(colors.surface_panel.opacity(self.opacity))
+            .bg(theme::faded(colors.surface_panel, self.opacity))
             .when(self.overlay, |palette| {
                 palette.shadow(Shadow::Large.layers(cx))
             })

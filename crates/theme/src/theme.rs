@@ -243,6 +243,10 @@ impl UserThemes {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests compare roles against the hex colors theme files hold"
+)]
 mod tests {
     use super::*;
     use gpui::rgb;
@@ -400,6 +404,28 @@ mod tests {
         assert_eq!(followed.colors.text_muted, followed.colors.accent_fg);
         let set = theme("[syntax]\ncall = \"#123456\"\nmethod_call = \"#654321\"");
         assert_eq!(set.colors.syntax.method_call, rgb(0x654321).into());
+    }
+
+    #[test]
+    fn a_role_can_fade_a_name() {
+        let theme = theme("[colors]\nselection = \"accent_solid 50%\"");
+        let colors = &theme.colors;
+        // Roles resolve to 8-bit hex, so a worked-out color rounds to the nearest step.
+        let close = |a: Hsla, b: Hsla| {
+            let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
+            [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a]
+                .iter()
+                .all(|channel| channel.abs() <= 1. / 255.)
+        };
+        assert!(close(colors.selection, colors.accent_solid.opacity(0.5)));
+    }
+
+    #[test]
+    fn a_value_that_isnt_a_color_or_name_is_reported() {
+        let (_, problems) =
+            ThemeFile::from_toml("[colors]\nselection = \"accent_solid lots\"").unwrap();
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("`colors.selection` is ignored because"));
     }
 
     #[test]

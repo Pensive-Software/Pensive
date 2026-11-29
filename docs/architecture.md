@@ -58,6 +58,7 @@ caret at that offset sits before the text.
 - A model holds its backend inside a `model::Backend`. Its `call` runs on GPUI's background executor, since backend calls block, and reports a failure to the notices, so no caller can drop the error. The failure is still returned, for a view that also shows it on the control that started the call.
 - A new component ships with its gallery. A new view ships with mocks for the states that change the screen, usually empty, loading, error and a typical case.
 - Every visual state of a component can be set through its props, so a mock can show it without input.
+- Every color is a role a theme file sets, and views and components only read roles. A color worked out from another role, such as a fill at 8% of a diff hue, is a role of its own, worked out in `crates/theme/themes/blank.toml`. Clippy disallows GPUI's color constructors and color math outside `theme`. `theme::faded` is the one way around it, for a strength a setting decides or the clear end of a fade.
 - Sizes are written with `theme::dp`, a pixel at 100% zoom that renders as rems, so the whole interface scales with the window's rem size. GPUI's spacing methods (`gap_1`, `p_3`, ...) are rems already. Clippy disallows `gpui::px` outside `pensive`. The few fixed sizes are `theme::HAIRLINE`, `theme::CARET` and `theme::Shadow`, and window sizes and pixel tests carry an `#[expect]` that says why.
 
 ## Mocks
