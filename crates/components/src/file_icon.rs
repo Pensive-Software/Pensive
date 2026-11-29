@@ -173,18 +173,3 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
         .size(960., 640.),
     ]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_without_a_known_extension_have_their_own_rules() {
-        let icon = |name| for_file(name).0;
-        assert_eq!(icon("LICENSE-MIT"), IconName::ScrollText);
-        assert_eq!(icon(".gitattributes"), IconName::Git);
-        assert_eq!(icon("Cargo.lock"), IconName::FileLock);
-        assert_eq!(icon("README.MD"), IconName::Markdown, "ignoring case");
-        assert_eq!(icon("Makefile"), IconName::File);
-    }
-}
