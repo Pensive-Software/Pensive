@@ -17,6 +17,9 @@ pub trait ConfigBackend: Send + Sync + Debug {
     fn write_settings(&self, text: &str) -> Result<()>;
     /// Each theme file, as its name without `.toml` and its text.
     fn read_themes(&self) -> Result<Vec<(String, String)>>;
+    /// Adds a theme file called `name`, without `.toml`. Fails when one by that name exists, so
+    /// it never replaces a theme.
+    fn write_theme(&self, name: &str, text: &str) -> Result<()>;
     /// Calls `changed` whenever a file might have changed, for as long as the returned value is
     /// kept.
     fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<Box<dyn Send>>;
@@ -133,6 +136,28 @@ impl ConfigFiles {
             self.themes = themes;
             cx.emit(ConfigEvent::ThemesRead);
         }
+    }
+
+    /// Adds a theme file called `name`, off the UI thread, then reads the themes again. Fails,
+    /// leaving the theme alone, when one by that name exists.
+    pub fn add_theme(
+        &mut self,
+        name: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let written = self.backend.call(
+            "Couldn't save the theme",
+            move |backend| {
+                backend.write_theme(&name, &text)?;
+                backend.read_themes()
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let themes = written.await?;
+            this.update(cx, |this, cx| this.read(None, Some(themes), cx))
+        })
     }
 
     /// Writes `text` as `settings.toml`, off the UI thread. If the file changed on disk since it
@@ -281,6 +306,21 @@ mod tests {
             assert_eq!(files.settings, "theme = \"nord\"")
         });
         assert_eq!(events.borrow().last().unwrap(), "settings read");
+    }
+
+    #[gpui::test]
+    fn an_added_theme_is_read_back(cx: &mut TestAppContext) {
+        let fake = Arc::new(FakeConfig::new("", &[]));
+        let (files, events) = load(&fake, cx);
+        let added = files.update(cx, |files, cx| {
+            files.add_theme("nord".into(), "extends = \"pensive-dark\"\n".into(), cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.foreground_executor().block_test(added).is_ok());
+        files.read_with(cx, |files, _| {
+            assert_eq!(files.themes[0].0, "nord");
+        });
+        assert_eq!(*events.borrow(), ["themes read"]);
     }
 
     #[gpui::test]

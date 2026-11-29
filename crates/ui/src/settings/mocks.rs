@@ -151,6 +151,14 @@ pub(crate) fn mocks() -> Vec<Mock> {
             theme::apply(cx);
             window(untouched, w, cx)
         }),
+        mock_window::mock("settings", "theme_duplicated", |w, cx| {
+            let copy = "extends = \"pensive-dark\"\n".to_string();
+            cx.default_global::<theme::UserThemes>()
+                .load([("pensive-dark-copy".to_string(), copy)]);
+            Settings::load("theme = \"pensive-dark-copy\"\n", cx);
+            theme::apply(cx);
+            window(untouched, w, cx)
+        }),
         mock_window::fixed("settings", "dense", |w, cx| {
             cx.set_global(DensityPreset::Dense.density());
             window(untouched, w, cx)

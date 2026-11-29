@@ -1,8 +1,11 @@
 //! The user's settings file, as its text and as checked values, and every declared setting.
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
-use gpui::{App, Global, UpdateGlobal};
+use gpui::{App, Global, SharedString, UpdateGlobal};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 use crate::{AnySetting, Page};
@@ -16,6 +19,17 @@ pub struct Settings {
     source: String,
     /// The values in `source` that are valid for a declared setting, by its dotted key.
     values: HashMap<&'static str, toml::Value>,
+    /// The actions at the foot of each select's menu, by the setting's key.
+    actions: HashMap<&'static str, Vec<SelectAction>>,
+}
+
+/// Something a select's menu offers besides its choices, such as duplicating the theme it holds.
+/// It's added by whoever can do it, which may be a crate that doesn't own the setting.
+pub struct SelectAction {
+    /// An icon's file name, such as `copy`.
+    pub icon: &'static str,
+    pub label: fn(&App) -> SharedString,
+    pub run: Rc<dyn Fn(&mut App)>,
 }
 
 impl Global for Settings {}
@@ -45,6 +59,16 @@ impl Settings {
                 Some(_) => {}
             }
         }
+    }
+
+    /// Lists `action` at the foot of the menu of the select whose key is `key`.
+    pub fn add_action(key: &'static str, action: SelectAction, cx: &mut App) {
+        let store = cx.default_global::<Settings>();
+        store.actions.entry(key).or_default().push(action);
+    }
+
+    pub fn actions(&self, key: &str) -> &[SelectAction] {
+        self.actions.get(key).map_or(&[], Vec::as_slice)
     }
 
     /// Every declared setting with its page, in the order they were declared.

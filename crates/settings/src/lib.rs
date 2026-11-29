@@ -7,5 +7,5 @@
 mod setting;
 mod store;
 
-pub use setting::{AnySetting, Category, Choice, Control, ControlState, Page, Setting};
-pub use store::{Settings, bad_value};
+pub use setting::{AnySetting, Category, Choice, Control, ControlState, Note, Page, Setting};
+pub use store::{SelectAction, Settings, bad_value};

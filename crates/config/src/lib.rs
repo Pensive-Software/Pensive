@@ -1,7 +1,8 @@
 //! A `ConfigBackend` for the config folder on disk.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -78,6 +79,18 @@ impl ConfigBackend for ConfigFolder {
             .collect();
         themes.sort();
         Ok(themes)
+    }
+
+    /// Creates the file only if it doesn't exist, so nothing is ever replaced.
+    fn write_theme(&self, name: &str, text: &str) -> Result<()> {
+        let folder = self.themes_dir();
+        fs::create_dir_all(&folder)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(folder.join(format!("{name}.toml")))?;
+        file.write_all(text.as_bytes())?;
+        Ok(())
     }
 
     /// Watches the folder, the themes in it, and the real folder of a symlinked `settings.toml`.

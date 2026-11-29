@@ -100,7 +100,15 @@ pub struct Choice<T> {
     pub label: SharedString,
     also: Option<T>,
     section: Option<SharedString>,
-    warning: Option<SharedString>,
+    note: Option<Note>,
+}
+
+/// A line a setting's row shows under its description while the setting holds a choice.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Note {
+    Info(SharedString),
+    /// What the choice costs.
+    Warning(SharedString),
 }
 
 impl<T> Choice<T> {
@@ -110,7 +118,7 @@ impl<T> Choice<T> {
             label: label.into(),
             also: None,
             section: None,
-            warning: None,
+            note: None,
         }
     }
 
@@ -120,9 +128,15 @@ impl<T> Choice<T> {
         self
     }
 
-    /// What picking this choice costs, which the setting's row shows while it's picked.
+    /// Something worth knowing about this choice, which the setting's row shows while it's held.
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(Note::Info(note.into()));
+        self
+    }
+
+    /// What holding this choice costs, which the setting's row shows while it's held.
     pub fn warning(mut self, warning: impl Into<SharedString>) -> Self {
-        self.warning = Some(warning.into());
+        self.note = Some(Note::Warning(warning.into()));
         self
     }
 
@@ -157,6 +171,8 @@ pub enum ControlState {
         selected: Option<usize>,
         /// Section names, each with the index of the first option under it.
         sections: Vec<(usize, SharedString)>,
+        /// The actions at the foot of the menu, as their icon and label.
+        actions: Vec<(&'static str, SharedString)>,
     },
     Stepper {
         label: SharedString,
@@ -257,8 +273,10 @@ pub trait AnySetting: Sync {
     fn choose(&self, index: usize, cx: &mut App);
     /// The default's label, when the setting holds something else.
     fn changed_from(&self, cx: &App) -> Option<SharedString>;
-    /// The warning of the choice the setting holds, if it has one.
-    fn warning(&self, cx: &App) -> Option<SharedString>;
+    /// The note of the choice the setting holds, if it has one.
+    fn note(&self, cx: &App) -> Option<Note>;
+    /// Runs the action at `index` at the foot of a select's menu.
+    fn run_action(&self, index: usize, cx: &mut App);
     /// Goes back to the default, which removes the key from the file.
     fn reset(&self, cx: &mut App);
     /// Whether the file can give this setting `value`, and why not.
@@ -293,6 +311,13 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
                 sections: sections(&choices),
                 options: choices.into_iter().map(|choice| choice.label).collect(),
                 selected,
+                actions: cx
+                    .try_global::<Settings>()
+                    .map(|settings| settings.actions(self.key))
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|action| (action.icon, (action.label)(cx)))
+                    .collect(),
             },
             Control::Stepper(_) => ControlState::Stepper {
                 label: self.label(&value, cx),
@@ -321,12 +346,22 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
         (self.get(cx) != self.default).then(|| self.label(&self.default, cx))
     }
 
-    fn warning(&self, cx: &App) -> Option<SharedString> {
+    fn note(&self, cx: &App) -> Option<Note> {
         let value = self.get(cx);
         self.choices(cx)
             .into_iter()
             .find(|choice| choice.holds(&value))
-            .and_then(|choice| choice.warning)
+            .and_then(|choice| choice.note)
+    }
+
+    fn run_action(&self, index: usize, cx: &mut App) {
+        let run = cx
+            .try_global::<Settings>()
+            .and_then(|settings| settings.actions(self.key).get(index))
+            .map(|action| action.run.clone());
+        if let Some(run) = run {
+            run(cx);
+        }
     }
 
     fn reset(&self, cx: &mut App) {
@@ -357,9 +392,12 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc};
+
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::SelectAction;
 
     static STEPS: Setting<u32> = Setting {
         key: "steps",
@@ -392,6 +430,7 @@ mod tests {
                     options: vec!["From the theme".into()],
                     selected: None,
                     sections: Vec::new(),
+                    actions: Vec::new(),
                 }
             );
         });
@@ -421,9 +460,31 @@ mod tests {
                 panic!("a select's state");
             };
             assert_eq!(sections, [(1, "Faint".into()), (3, "Bright".into())]);
-            assert_eq!(SWATCH.warning(cx), None);
+            assert_eq!(SWATCH.note(cx), None);
             SWATCH.set(3, cx);
-            assert_eq!(SWATCH.warning(cx), Some("Hard to read".into()));
+            assert_eq!(SWATCH.note(cx), Some(Note::Warning("Hard to read".into())));
+        });
+    }
+
+    #[gpui::test]
+    fn a_select_lists_and_runs_the_actions_added_for_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let ran = Rc::new(Cell::new(false));
+            let action = SelectAction {
+                icon: "copy",
+                label: |_| "Copy".into(),
+                run: Rc::new({
+                    let ran = ran.clone();
+                    move |_| ran.set(true)
+                }),
+            };
+            Settings::add_action(FONT.key, action, cx);
+            let ControlState::Select { actions, .. } = FONT.state(cx) else {
+                panic!("a select's state");
+            };
+            assert_eq!(actions, [("copy", "Copy".into())]);
+            FONT.run_action(0, cx);
+            assert!(ran.get());
         });
     }
 

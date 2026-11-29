@@ -4,18 +4,21 @@ use gpui::{App, Pixels, SharedString};
 use settings::{AnySetting, Category, Choice, Control, Page, Setting, Settings};
 use strum::VariantArray;
 
-use crate::{ActiveTheme, BUILT_IN, DensityPreset, Theme, UserThemes, dp};
+use crate::{ActiveTheme, BUILT_IN, DensityPreset, Theme, UserThemes, dp, theme::BuiltIn};
 
 pub static APPEARANCE: Category = Category::new("Appearance", "Theme, size and fonts");
 
-pub(crate) static THEME: Setting<SharedString> = Setting {
+pub static THEME: Setting<SharedString> = Setting {
     key: "theme",
     name: "Theme",
     description: "The colors, and the fonts unless they're set below",
     default: SharedString::new_static(BUILT_IN[0].key),
     control: Control::Select(|cx| {
         themes(cx)
-            .map(|(key, name)| Choice::new(key, name))
+            .map(|(key, name)| match BuiltIn::find(&key) {
+                Some(_) => Choice::new(key, name),
+                None => Choice::new(key.clone(), name).note(format!("Saved in themes/{key}.toml")),
+            })
             .collect()
     }),
 };
@@ -27,6 +30,31 @@ pub(crate) static CODE_COLORS: Setting<Option<SharedString>> = Setting {
     default: None,
     control: Control::Select(code_colors),
 };
+
+/// The file name, without `.toml`, and text of a new theme that extends the one in use, under a
+/// name no theme has yet.
+pub fn copy_of_theme(cx: &App) -> (String, String) {
+    let key = THEME.get(cx);
+    let taken =
+        |name: &str| themes(cx).any(|(taken, _)| taken == name) || BuiltIn::find(name).is_some();
+    let name = (1..)
+        .map(|count| match count {
+            1 => format!("{key}-copy"),
+            count => format!("{key}-copy-{count}"),
+        })
+        .find(|name| !taken(name))
+        .expect("some count is free");
+    let text = format!(
+        "# A copy of {}. Set palette entries, roles and fonts here to change it.\nextends = \"{key}\"\n",
+        cx.theme().name
+    );
+    (name, text)
+}
+
+/// Uses the theme called `key`.
+pub fn use_theme(key: &str, cx: &mut App) {
+    THEME.set(key.to_string().into(), cx);
+}
 
 /// Every theme, as its key and the name the app shows: the built-in ones, then the user's.
 fn themes(cx: &App) -> impl Iterator<Item = (SharedString, SharedString)> {
@@ -214,7 +242,7 @@ pub fn reset_zoom(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use settings::{AnySetting, ControlState};
+    use settings::{AnySetting, ControlState, Note};
 
     use super::*;
     use crate::{ActiveTheme, Dp};
@@ -313,11 +341,42 @@ mod tests {
                 ]
             );
             assert_eq!(sections, [(2, "Made for light themes".into())]);
-            assert_eq!(CODE_COLORS.warning(cx), None);
+            assert_eq!(CODE_COLORS.note(cx), None);
             CODE_COLORS.set(Some("pensive-paper".into()), cx);
             assert_eq!(
-                CODE_COLORS.warning(cx),
-                Some("Made for light themes, so contrast might be harmed".into())
+                CODE_COLORS.note(cx),
+                Some(Note::Warning(
+                    "Made for light themes, so contrast might be harmed".into()
+                ))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_copy_of_the_theme_extends_it_under_a_free_name(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.default_global::<UserThemes>()
+                .load([("pensive-dark-copy".to_string(), String::new())]);
+            let (name, text) = copy_of_theme(cx);
+            assert_eq!(name, "pensive-dark-copy-2");
+            let (file, problems) = crate::ThemeFile::from_toml(&text).unwrap();
+            assert!(problems.is_empty());
+            assert_eq!(file.extends, Some("pensive-dark".into()));
+        });
+    }
+
+    #[gpui::test]
+    fn a_user_theme_says_where_its_file_is(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.default_global::<UserThemes>()
+                .load([("nord".to_string(), String::new())]);
+            assert_eq!(THEME.note(cx), None);
+            use_theme("nord", cx);
+            assert_eq!(
+                THEME.note(cx),
+                Some(Note::Info("Saved in themes/nord.toml".into()))
             );
         });
     }

@@ -1,12 +1,12 @@
 //! Keeps the settings and theme globals in step with the config files, and saves the settings
 //! changed in the app.
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
-use gpui::{App, AppContext};
+use gpui::{App, AppContext, Entity};
 use model::{ConfigBackend, ConfigEvent, ConfigFiles, Notice, Notices, Origin, Severity};
-use settings::Settings;
-use theme::UserThemes;
+use settings::{SelectAction, Settings};
+use theme::{ActiveTheme, UserThemes};
 
 /// Loads the config files through `backend` and keeps them loaded. Call it after every crate has
 /// declared its settings.
@@ -36,7 +36,28 @@ pub fn init(backend: Arc<dyn ConfigBackend>, cx: &mut App) {
         }
     })
     .detach();
+    let duplicate = SelectAction {
+        icon: "copy",
+        label: |cx| format!("Duplicate {}", cx.theme().name).into(),
+        run: Rc::new({
+            let files = files.clone();
+            move |cx| duplicate_theme(&files, cx)
+        }),
+    };
+    Settings::add_action(theme::THEME.key, duplicate, cx);
     files.update(cx, |files, cx| files.load(cx));
+}
+
+/// Saves a theme file that extends the theme in use, then uses it.
+fn duplicate_theme(files: &Entity<ConfigFiles>, cx: &mut App) {
+    let (name, text) = theme::copy_of_theme(cx);
+    let added = files.update(cx, |files, cx| files.add_theme(name.clone(), text, cx));
+    cx.spawn(async move |cx| {
+        if added.await.is_ok() {
+            cx.update(|cx| theme::use_theme(&name, cx));
+        }
+    })
+    .detach();
 }
 
 /// Installs the theme and density the settings ask for, and reports what went wrong.
@@ -89,6 +110,22 @@ mod tests {
         let saved = config.settings();
         assert!(saved.contains("# my settings\n"), "{saved}");
         assert!(saved.contains("density = "), "{saved}");
+    }
+
+    #[gpui::test]
+    fn duplicating_the_theme_saves_a_copy_and_uses_it(cx: &mut TestAppContext) {
+        let config = Arc::new(FakeConfig::new("", &[]));
+        synced(&config, cx);
+        cx.update(|cx| {
+            let theme = cx.global::<Settings>().find("theme").unwrap();
+            theme.run_action(0, cx);
+        });
+        cx.run_until_parked();
+        let themes = config.read_themes().unwrap();
+        assert_eq!(themes.len(), 1);
+        assert_eq!(themes[0].0, "pensive-dark-copy");
+        assert!(config.settings().contains("theme = \"pensive-dark-copy\""));
+        cx.update(|cx| assert_eq!(cx.theme().name, "pensive-dark-copy"));
     }
 
     #[gpui::test]
