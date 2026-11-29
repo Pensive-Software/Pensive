@@ -26,8 +26,10 @@ pub(crate) fn setting_control(
             label,
             options,
             selected,
+            sections,
         } => Select::new(id, label.clone())
             .options(options.clone(), *selected)
+            .sections(sections.clone())
             .on_choose(move |index, _, cx| setting.choose(index, cx))
             .into_any_element(),
         ControlState::Stepper {

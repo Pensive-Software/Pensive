@@ -4,7 +4,7 @@ use gpui::{App, Pixels, SharedString};
 use settings::{AnySetting, Category, Choice, Control, Page, Setting, Settings};
 use strum::VariantArray;
 
-use crate::{BUILT_IN, DensityPreset, Theme, UserThemes, dp};
+use crate::{ActiveTheme, BUILT_IN, DensityPreset, Theme, UserThemes, dp};
 
 pub static APPEARANCE: Category = Category::new("Appearance", "Theme, size and fonts");
 
@@ -14,17 +14,67 @@ pub(crate) static THEME: Setting<SharedString> = Setting {
     description: "The colors, and the fonts unless they're set below",
     default: SharedString::new_static(BUILT_IN[0].key),
     control: Control::Select(|cx| {
-        let user_themes = cx
-            .try_global::<UserThemes>()
-            .into_iter()
-            .flat_map(UserThemes::names);
-        BUILT_IN
-            .iter()
-            .map(|built_in| Choice::new(built_in.key.into(), built_in.name))
-            .chain(user_themes.map(|name| Choice::new(name.clone(), name.clone())))
+        themes(cx)
+            .map(|(key, name)| Choice::new(key, name))
             .collect()
     }),
 };
+
+pub(crate) static CODE_COLORS: Setting<Option<SharedString>> = Setting {
+    key: "code_colors",
+    name: "Code colors",
+    description: "Syntax colors from another theme. Follows Theme until it's set",
+    default: None,
+    control: Control::Select(code_colors),
+};
+
+/// Every theme, as its key and the name the app shows: the built-in ones, then the user's.
+fn themes(cx: &App) -> impl Iterator<Item = (SharedString, SharedString)> {
+    let user_themes = cx
+        .try_global::<UserThemes>()
+        .into_iter()
+        .flat_map(UserThemes::names);
+    BUILT_IN
+        .iter()
+        .map(|built_in| (built_in.key.into(), built_in.name.into()))
+        .chain(user_themes.map(|name| (name.clone(), name.clone())))
+}
+
+/// The themes whose code colors read well on the current theme, then the others, each under
+/// what it was made for and with a warning.
+fn code_colors(cx: &App) -> Vec<Choice<Option<SharedString>>> {
+    let colors = &cx.theme().colors;
+    let no_user_themes = UserThemes::default();
+    let user_themes = cx.try_global::<UserThemes>().unwrap_or(&no_user_themes);
+    let mut choices: Vec<_> = themes(cx)
+        .map(|(key, name)| {
+            let code = Theme::named(&key, user_themes).0.colors;
+            let choice = Choice::new(Some(key), name);
+            if code.syntax.reads_on(colors) {
+                return (None, choice);
+            }
+            let (section, warning) = if code.is_light() == colors.is_light() {
+                (
+                    "Low contrast on this theme".to_string(),
+                    "Contrast might be harmed on this theme".to_string(),
+                )
+            } else {
+                let made_for = if code.is_light() { "light" } else { "dark" };
+                (
+                    format!("Made for {made_for} themes"),
+                    format!("Made for {made_for} themes, so contrast might be harmed"),
+                )
+            };
+            let choice = choice.section(section.clone()).warning(warning);
+            (Some(section), choice)
+        })
+        .collect();
+    choices.sort_by(|(a, _), (b, _)| a.cmp(b));
+    [Choice::new(None, "From the theme")]
+        .into_iter()
+        .chain(choices.into_iter().map(|(_, choice)| choice))
+        .collect()
+}
 
 pub(crate) static DENSITY: Setting<DensityPreset> = Setting {
     key: "density",
@@ -103,7 +153,8 @@ fn fonts(bundled: [&'static str; 2]) -> Vec<Choice<Option<SharedString>>> {
 
 pub(crate) fn declare(cx: &mut App) {
     let page = |name| Page::new(&APPEARANCE, name);
-    Settings::declare(page("Theme"), [&THEME as &dyn AnySetting], cx);
+    let theme: [&'static dyn AnySetting; 2] = [&THEME, &CODE_COLORS];
+    Settings::declare(page("Theme"), theme, cx);
     let size: [&'static dyn AnySetting; 3] = [&DENSITY, &ZOOM, &CODE_SIZE];
     Settings::declare(page("Size"), size, cx);
     let fonts: [&'static dyn AnySetting; 2] = [&UI_FONT, &CODE_FONT];
@@ -114,7 +165,12 @@ pub(crate) fn declare(cx: &mut App) {
 /// theme.
 pub fn apply(cx: &mut App) -> Vec<String> {
     cx.default_global::<UserThemes>();
-    let (mut theme, problems) = Theme::named(&THEME.get(cx), cx.global::<UserThemes>());
+    let (mut theme, mut problems) = Theme::named(&THEME.get(cx), cx.global::<UserThemes>());
+    if let Some(code_colors) = CODE_COLORS.get(cx) {
+        let (code, code_problems) = Theme::named(&code_colors, cx.global::<UserThemes>());
+        theme.colors.syntax = code.colors.syntax;
+        problems.extend(code_problems);
+    }
     if let Some(font) = UI_FONT.get(cx) {
         theme.fonts.ui = font;
     }
@@ -158,7 +214,7 @@ pub fn reset_zoom(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use settings::ControlState;
+    use settings::{AnySetting, ControlState};
 
     use super::*;
     use crate::{ActiveTheme, Dp};
@@ -221,6 +277,48 @@ mod tests {
                 );
                 assert_eq!(CODE_SIZE.get(cx), None);
             }
+        });
+    }
+
+    #[gpui::test]
+    fn code_colors_replace_only_the_syntax_roles(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            CODE_COLORS.set(Some("pensive-light".into()), cx);
+            assert!(apply(cx).is_empty());
+            let light = Theme::pensive_light().colors;
+            let dark = Theme::pensive_dark().colors;
+            assert_eq!(cx.theme().colors.syntax.keyword, light.syntax.keyword);
+            assert_eq!(cx.theme().colors.surface_app, dark.surface_app);
+        });
+    }
+
+    #[gpui::test]
+    fn code_colors_for_the_other_kind_of_theme_come_last_with_a_warning(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            let ControlState::Select {
+                options, sections, ..
+            } = CODE_COLORS.state(cx)
+            else {
+                panic!("code colors is a select");
+            };
+            assert_eq!(
+                options,
+                [
+                    "From the theme",
+                    "Pensive Dark",
+                    "Pensive Light",
+                    "Pensive Paper"
+                ]
+            );
+            assert_eq!(sections, [(2, "Made for light themes".into())]);
+            assert_eq!(CODE_COLORS.warning(cx), None);
+            CODE_COLORS.set(Some("pensive-paper".into()), cx);
+            assert_eq!(
+                CODE_COLORS.warning(cx),
+                Some("Made for light themes, so contrast might be harmed".into())
+            );
         });
     }
 

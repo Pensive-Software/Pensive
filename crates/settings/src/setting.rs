@@ -99,6 +99,8 @@ pub struct Choice<T> {
     pub value: T,
     pub label: SharedString,
     also: Option<T>,
+    section: Option<SharedString>,
+    warning: Option<SharedString>,
 }
 
 impl<T> Choice<T> {
@@ -107,7 +109,21 @@ impl<T> Choice<T> {
             value,
             label: label.into(),
             also: None,
+            section: None,
+            warning: None,
         }
+    }
+
+    /// Lists the choice under `name` in a select's menu, with the choices after it that share it.
+    pub fn section(mut self, name: impl Into<SharedString>) -> Self {
+        self.section = Some(name.into());
+        self
+    }
+
+    /// What picking this choice costs, which the setting's row shows while it's picked.
+    pub fn warning(mut self, warning: impl Into<SharedString>) -> Self {
+        self.warning = Some(warning.into());
+        self
     }
 
     /// Makes `value` count as this choice too. Picking the choice still sets [`Choice::value`].
@@ -139,6 +155,8 @@ pub enum ControlState {
         label: SharedString,
         options: Vec<SharedString>,
         selected: Option<usize>,
+        /// Section names, each with the index of the first option under it.
+        sections: Vec<(usize, SharedString)>,
     },
     Stepper {
         label: SharedString,
@@ -208,6 +226,22 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
     }
 }
 
+/// Where each run of choices sharing a section starts, and its name.
+fn sections<T>(choices: &[Choice<T>]) -> Vec<(usize, SharedString)> {
+    let mut sections: Vec<(usize, SharedString)> = Vec::new();
+    for (index, choice) in choices.iter().enumerate() {
+        let previous = index
+            .checked_sub(1)
+            .and_then(|index| choices[index].section.as_ref());
+        if let Some(section) = &choice.section
+            && previous != Some(section)
+        {
+            sections.push((index, section.clone()));
+        }
+    }
+    sections
+}
+
 /// A setting of any type, for listing settings and changing them from a control.
 pub trait AnySetting: Sync {
     fn key(&self) -> &'static str;
@@ -223,6 +257,8 @@ pub trait AnySetting: Sync {
     fn choose(&self, index: usize, cx: &mut App);
     /// The default's label, when the setting holds something else.
     fn changed_from(&self, cx: &App) -> Option<SharedString>;
+    /// The warning of the choice the setting holds, if it has one.
+    fn warning(&self, cx: &App) -> Option<SharedString>;
     /// Goes back to the default, which removes the key from the file.
     fn reset(&self, cx: &mut App);
     /// Whether the file can give this setting `value`, and why not.
@@ -254,6 +290,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
             },
             Control::Select(_) => ControlState::Select {
                 label: self.label(&value, cx),
+                sections: sections(&choices),
                 options: choices.into_iter().map(|choice| choice.label).collect(),
                 selected,
             },
@@ -282,6 +319,14 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
 
     fn changed_from(&self, cx: &App) -> Option<SharedString> {
         (self.get(cx) != self.default).then(|| self.label(&self.default, cx))
+    }
+
+    fn warning(&self, cx: &App) -> Option<SharedString> {
+        let value = self.get(cx);
+        self.choices(cx)
+            .into_iter()
+            .find(|choice| choice.holds(&value))
+            .and_then(|choice| choice.warning)
     }
 
     fn reset(&self, cx: &mut App) {
@@ -346,8 +391,39 @@ mod tests {
                     label: "Fira Code".into(),
                     options: vec!["From the theme".into()],
                     selected: None,
+                    sections: Vec::new(),
                 }
             );
+        });
+    }
+
+    static SWATCH: Setting<u32> = Setting {
+        key: "swatch",
+        name: "Swatch",
+        description: "",
+        default: 1,
+        control: Control::Select(|_| {
+            vec![
+                Choice::new(1, "Ink"),
+                Choice::new(2, "Moss").section("Faint"),
+                Choice::new(3, "Fog")
+                    .section("Faint")
+                    .warning("Hard to read"),
+                Choice::new(4, "Snow").section("Bright"),
+            ]
+        }),
+    };
+
+    #[gpui::test]
+    fn a_select_groups_its_sections_and_warns_about_the_held_choice(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let ControlState::Select { sections, .. } = SWATCH.state(cx) else {
+                panic!("a select's state");
+            };
+            assert_eq!(sections, [(1, "Faint".into()), (3, "Bright".into())]);
+            assert_eq!(SWATCH.warning(cx), None);
+            SWATCH.set(3, cx);
+            assert_eq!(SWATCH.warning(cx), Some("Hard to read".into()));
         });
     }
 
