@@ -94,8 +94,8 @@ pub struct Projects {
     binary: HashSet<(PathBuf, FileKey)>,
     languages: Arc<language::Registry>,
     git: Backend<dyn GitBackend>,
-    /// Writes to Git's index, such as staging and committing, one at a time, since two at once
-    /// would both need the index's lock.
+    /// Git commands that change the repository, such as staging, committing and pushing, one at
+    /// a time, so each sees the one before it and two never both need the index's lock.
     writes: Queue,
     /// How many reads of each worktree's changes have started.
     reads: HashMap<PathBuf, u64>,
@@ -540,25 +540,57 @@ impl Projects {
         );
     }
 
-    /// Commits what's staged in `worktree` with `message`, after any write before it, then reads
-    /// the changes again. A failure, such as nothing staged, is reported and returned.
+    /// Commits what's staged in `worktree` with `message`. A failure, such as nothing staged, is
+    /// reported and returned.
     pub fn commit(
         &mut self,
         worktree: &Path,
         message: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let (done, committed) = oneshot::channel();
+        self.write(worktree, "Couldn't commit", cx, move |git, worktree| {
+            git.commit(worktree, &message)
+        })
+    }
+
+    /// Downloads what `worktree`'s remotes have, so its changes say how far behind it is.
+    pub fn fetch(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(worktree, "Couldn't fetch", cx, |git, worktree| {
+            git.fetch(worktree)
+        })
+    }
+
+    /// Moves `worktree`'s branch up to its upstream, refusing to merge or rebase.
+    pub fn pull(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(worktree, "Couldn't pull", cx, |git, worktree| {
+            git.pull(worktree)
+        })
+    }
+
+    /// Sends `worktree`'s commits to its upstream, setting one up when there's none.
+    pub fn push(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(worktree, "Couldn't push", cx, |git, worktree| {
+            git.push(worktree)
+        })
+    }
+
+    /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
+    /// made, then reads the changes again whether or not Git accepted it. A failure is reported
+    /// under `title` and returned.
+    fn write(
+        &mut self,
+        worktree: &Path,
+        title: &'static str,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&dyn GitBackend, &Path) -> Result<()> + Send + 'static,
+    ) -> Task<Result<()>> {
+        let (done, written) = oneshot::channel();
         let worktree = worktree.to_path_buf();
         self.writes.push(
             async move |this, cx| {
                 let path = worktree.clone();
                 let Ok(write) = this.update(cx, |this, cx| {
-                    this.git.call(
-                        "Couldn't commit",
-                        move |git| git.commit(&path, &message),
-                        cx,
-                    )
+                    this.git.call(title, move |git| work(git, &path), cx)
                 }) else {
                     return;
                 };
@@ -571,7 +603,7 @@ impl Projects {
             cx,
         );
         cx.background_executor()
-            .spawn(async move { committed.await? })
+            .spawn(async move { written.await? })
     }
 
     pub fn project(&self, id: ProjectId) -> Option<&Project> {

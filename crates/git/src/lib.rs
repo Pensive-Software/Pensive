@@ -6,6 +6,7 @@ mod commit;
 mod files;
 mod find;
 mod parse;
+mod remote;
 mod staging;
 
 use std::{
@@ -80,6 +81,18 @@ impl GitBackend for GitCli {
 
     fn commit(&self, worktree: &Path, message: &str) -> Result<()> {
         commit::commit(self, worktree, message)
+    }
+
+    fn fetch(&self, worktree: &Path) -> Result<()> {
+        remote::fetch(self, worktree)
+    }
+
+    fn pull(&self, worktree: &Path) -> Result<()> {
+        remote::pull(self, worktree)
+    }
+
+    fn push(&self, worktree: &Path) -> Result<()> {
+        remote::push(self, worktree)
     }
 }
 
@@ -715,12 +728,60 @@ mod tests {
         repo.run(&["rm", "-q", "deleted_in_commit.rs"]);
         repo.commit_all("delete");
         repo.run(&["worktree", "add", "-q", "-b", "feat", "../linked"]);
+        repo.run(&["init", "-q", "--bare", "../remote.git"]);
+        repo.run(&["remote", "add", "origin", "../remote.git"]);
         repo.write("modified.rs", "a\nB\n");
         fs::remove_file(repo.path().join("deleted.rs")).unwrap();
         repo.write("new.rs", "new\n");
         repo.run(&["mv", "renamed.rs", "moved.rs"]);
         repo.write("moved.rs", "four\nfive\nsix\nseven\n");
         model::fixtures::contract::git(&GitCli::from_env(), &repo.path());
+    }
+
+    #[test]
+    fn a_pull_refuses_a_branch_that_has_diverged_from_its_upstream() {
+        let repo = Repo::new();
+        repo.write("file", "one\n");
+        repo.commit_all("first");
+        repo.run(&[
+            "init",
+            "-q",
+            "--bare",
+            "--initial-branch=main",
+            "../remote.git",
+        ]);
+        repo.run(&["remote", "add", "origin", "../remote.git"]);
+        let cli = GitCli::from_env();
+        cli.push(&repo.path()).unwrap();
+        repo.run(&["clone", "-q", "../remote.git", "../other"]);
+        repo.run(&[
+            "-C",
+            "../other",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "theirs",
+        ]);
+        repo.run(&["-C", "../other", "push", "-q"]);
+        repo.commit_all_empty("ours");
+        // A setting that would otherwise rebase the branch onto theirs.
+        repo.run(&["config", "pull.rebase", "true"]);
+        cli.fetch(&repo.path()).unwrap();
+        assert_eq!(repo.changes().upstream.unwrap().behind, 1);
+
+        assert!(cli.pull(&repo.path()).is_err());
+        // Neither merged nor rebased: the upstream's commit is still only theirs.
+        assert_eq!(repo.changes().upstream.unwrap().behind, 1);
+    }
+
+    #[test]
+    fn pushing_without_a_remote_says_so() {
+        let repo = Repo::new();
+        repo.write("file", "one\n");
+        repo.commit_all("first");
+        let error = GitCli::from_env().push(&repo.path()).unwrap_err();
+        assert!(error.to_string().contains("no remote"), "{error}");
     }
 
     #[test]

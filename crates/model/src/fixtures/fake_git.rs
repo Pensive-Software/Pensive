@@ -1,8 +1,8 @@
 //! A `GitBackend` that answers from the sample repositories instead of running Git, and keeps
-//! saved files, staging and commits in memory.
+//! saved files, staging, commits and what's been pushed and pulled in memory.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -13,7 +13,7 @@ use gpui::SharedString;
 use super::changes;
 use crate::{
     Changes, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, FixtureGap,
-    GitBackend, PROJECT_FILE, Repository, Source, Version, WorktreeFiles,
+    GitBackend, PROJECT_FILE, Repository, Source, Upstream, Version, WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -46,6 +46,10 @@ pub struct FakeGit {
     commits: Mutex<HashMap<PathBuf, Vec<MadeCommit>>>,
     /// Each main worktree's uncommitted files since its last commit, in place of the samples'.
     uncommitted: Mutex<HashMap<PathBuf, Vec<FileChange>>>,
+    /// The commits each main worktree has pushed, which its upstream then has.
+    pushed: Mutex<HashMap<PathBuf, HashSet<SharedString>>>,
+    /// Main worktrees pulled since their samples, which leaves them behind by nothing.
+    pulled: Mutex<HashSet<PathBuf>>,
 }
 
 /// A commit made in a main worktree, with each of its files' versions as committed.
@@ -67,6 +71,8 @@ impl Default for FakeGit {
             staged: Mutex::default(),
             commits: Mutex::default(),
             uncommitted: Mutex::default(),
+            pushed: Mutex::default(),
+            pulled: Mutex::default(),
         }
     }
 }
@@ -131,8 +137,8 @@ impl GitBackend for FakeGit {
             })
     }
 
-    /// The sample changes in a main worktree, as committed and staged since, and none in a
-    /// linked worktree.
+    /// The sample changes in a main worktree, as committed, staged, pushed and pulled since, and
+    /// none in a linked worktree.
     fn changes(&self, worktree: &Path, earlier: usize) -> Result<Changes> {
         self.repository(worktree)?;
         let samples = changes::changes_in(worktree).filter(|_| self.sample_changes);
@@ -146,6 +152,20 @@ impl GitBackend for FakeGit {
         }
         if let Some(left) = self.uncommitted.lock().expect("not poisoned").get(worktree) {
             changes.uncommitted = left.clone();
+        }
+        if let Some(pushed) = self.pushed.lock().expect("not poisoned").get(worktree) {
+            for commit in &mut changes.commits {
+                commit.pushed |= pushed.contains(&commit.sha);
+            }
+            changes.upstream.get_or_insert(Upstream {
+                remote: "origin".into(),
+                behind: 0,
+            });
+        }
+        if self.pulled.lock().expect("not poisoned").contains(worktree)
+            && let Some(upstream) = &mut changes.upstream
+        {
+            upstream.behind = 0;
         }
         // Git lists an unstaged rename as its old path deleted and its new path untracked. This
         // keeps it one renamed file.
@@ -304,6 +324,38 @@ impl GitBackend for FakeGit {
             .lock()
             .expect("not poisoned")
             .insert(worktree, left);
+        Ok(())
+    }
+
+    /// The samples' remotes have nothing new.
+    fn fetch(&self, worktree: &Path) -> Result<()> {
+        self.repository(worktree).map(drop)
+    }
+
+    fn pull(&self, worktree: &Path) -> Result<()> {
+        let changes = self.changes(worktree, 0)?;
+        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
+        if changes.uncommitted.iter().any(conflicted) {
+            bail!("a merge is left to finish");
+        }
+        if changes.upstream.is_none() {
+            bail!("the branch has no upstream to pull from");
+        }
+        self.pulled
+            .lock()
+            .expect("not poisoned")
+            .insert(worktree.to_path_buf());
+        Ok(())
+    }
+
+    fn push(&self, worktree: &Path) -> Result<()> {
+        let changes = self.changes(worktree, 0)?;
+        self.pushed
+            .lock()
+            .expect("not poisoned")
+            .entry(worktree.to_path_buf())
+            .or_default()
+            .extend(changes.commits.into_iter().map(|commit| commit.sha));
         Ok(())
     }
 }

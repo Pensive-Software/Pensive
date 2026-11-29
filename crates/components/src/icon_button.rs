@@ -1,9 +1,9 @@
-//! A square button that shows only an icon.
+//! A square button that shows only an icon, or a spinner while its work runs.
 
 use gpui::{App, ElementId, SharedString, Window, div, prelude::*};
 use theme::{ActiveTheme, ColorRole, Dp, IconSize, dp};
 
-use crate::{Callback, Icon, IconName, OnClick as _, callback, tooltip::text_tooltip};
+use crate::{Callback, Icon, IconName, OnClick as _, Spinner, callback, tooltip::text_tooltip};
 
 #[derive(IntoElement)]
 pub struct IconButton {
@@ -13,6 +13,7 @@ pub struct IconButton {
     color: ColorRole,
     hover_fill: ColorRole,
     tooltip: Option<SharedString>,
+    busy: bool,
     on_click: Option<Callback<()>>,
 }
 
@@ -26,6 +27,7 @@ impl IconButton {
             color: |colors| colors.text_muted,
             hover_fill: |colors| colors.surface_raised,
             tooltip: None,
+            busy: false,
             on_click: None,
         }
     }
@@ -54,6 +56,12 @@ impl IconButton {
         self
     }
 
+    /// Running what it started: a spinner in place of its icon, and clicks ignored.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(callback(handler));
         self
@@ -64,6 +72,7 @@ impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let hover = (self.hover_fill)(colors);
+        let color = (self.color)(colors);
         div()
             .id(self.id)
             .flex()
@@ -73,15 +82,17 @@ impl RenderOnce for IconButton {
             .size(self.size)
             .rounded(cx.density().radius_md)
             .hover(move |button| button.bg(hover))
-            .child(
-                Icon::new(self.icon)
-                    .size(IconSize::Medium)
-                    .color((self.color)(colors)),
-            )
+            .map(|button| {
+                if self.busy {
+                    button.child(Spinner::new("busy").size(IconSize::Medium).color(color))
+                } else {
+                    button.child(Icon::new(self.icon).size(IconSize::Medium).color(color))
+                }
+            })
             .when_some(self.tooltip, |button, text| {
                 button.tooltip(text_tooltip(text))
             })
-            .on_click_callback(self.on_click)
+            .when(!self.busy, |button| button.on_click_callback(self.on_click))
     }
 }
 
@@ -101,8 +112,17 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     ]
                     .map(|(label, icon)| (label, IconButton::new(label, icon).into_any_element())),
                 )
+                .section(
+                    "Busy",
+                    [(
+                        "Fetching",
+                        IconButton::new("fetching", IconName::RefreshCw)
+                            .busy(true)
+                            .into_any_element(),
+                    )],
+                )
                 .into_any_element()
         })
-        .size(640., 200.),
+        .size(640., 280.),
     ]
 }

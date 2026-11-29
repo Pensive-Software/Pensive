@@ -11,7 +11,8 @@ use crate::{
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
-/// is one. The checks write a file, change what's staged and commit.
+/// is one. Its repository needs a remote to push to. The checks write a file, change what's
+/// staged, commit and push.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     a_written_file_reads_back(backend, worktree);
@@ -21,6 +22,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     staging_shows_in_the_changes(backend, worktree);
     files_are_what_is_on_disk(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
+    the_upstream_has_every_commit_after_a_push(backend, worktree);
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
@@ -186,6 +188,28 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
     );
     assert_eq!(after.uncommitted.len(), before.uncommitted.len() - 1);
     assert_staged(&after.uncommitted, |_| false);
+}
+
+/// After a fetch and a push, the branch has an upstream with every commit. A pull then leaves
+/// nothing behind, unless a merge is left to finish, when it's refused.
+fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree: &Path) {
+    backend.fetch(worktree).unwrap();
+    backend.push(worktree).unwrap();
+    let changes = backend.changes(worktree, 0).unwrap();
+    assert!(changes.upstream.is_some(), "the push set up no upstream");
+    assert_eq!(changes.ahead_of_upstream(), 0, "commits left unpushed");
+    let conflicted = changes
+        .uncommitted
+        .iter()
+        .any(|file| file.status() == FileStatus::Conflicted);
+    let pulled = backend.pull(worktree);
+    if conflicted {
+        assert!(pulled.is_err(), "pulled with a merge left to finish");
+        return;
+    }
+    pulled.unwrap();
+    let upstream = backend.changes(worktree, 0).unwrap().upstream.unwrap();
+    assert_eq!(upstream.behind, 0, "the pull left commits behind");
 }
 
 /// Both versions of `file`, checked against its status: a new file has no old version, a deleted
