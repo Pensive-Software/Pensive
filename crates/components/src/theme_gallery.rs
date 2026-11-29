@@ -1,7 +1,9 @@
-//! The theme's gallery: every color role, both fonts, and the type scale in each density.
+//! The theme's gallery: its palette, every color role, both fonts, and the type scale in each
+//! density.
 
 use gpui::{
-    AnyElement, App, Hsla, IntoElement, ParentElement, RenderOnce, Rgba, Styled, Window, div,
+    AnyElement, App, Hsla, IntoElement, ParentElement, RenderOnce, Rgba, SharedString, Styled,
+    Window, div,
 };
 use mock::Mock;
 use theme::{ActiveTheme, DensityPreset, TextRole, Theme, Typeset, UserThemes, VariantArray, dp};
@@ -23,8 +25,11 @@ ui = "Geist"
 code = "Geist Mono"
 "##;
 
+/// The palette's hues in the order the gallery lists them. Other names follow, alphabetically.
+const HUES: [&str; 7] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple"];
+
 pub(crate) fn mocks() -> Vec<Mock> {
-    let size = |mock: Mock| mock.size(1280., 1460.);
+    let size = |mock: Mock| mock.size(1280., 1560.);
     vec![
         size(Mock::component("theme", "gallery", || {
             ThemeGallery.into_any_element()
@@ -57,15 +62,26 @@ impl RenderOnce for ThemeGallery {
         let text = theme.colors.text;
         let roles = theme.colors.roles();
 
-        let grays = Theme::pensive_dark().palette;
+        let (mut grays, mut hues): (Vec<_>, Vec<_>) = theme
+            .palette
+            .iter()
+            .partition(|(name, _)| name.starts_with("gray_"));
+        let step = |name: &str| name.trim_start_matches("gray_").parse::<u32>().ok();
+        grays.sort_by_key(|(name, _)| step(name));
+        hues.sort_by_key(|(name, _)| {
+            HUES.iter()
+                .position(|hue| *hue == name.as_ref())
+                .unwrap_or(HUES.len())
+        });
+        let palette = |entries: Vec<(&SharedString, &Hsla)>| {
+            entries
+                .into_iter()
+                .map(|(name, color)| (name.clone(), swatch(*color, border, 64.)))
+                .collect::<Vec<_>>()
+        };
         let mut gallery = Gallery::new(format!("{} · {} + {}", theme.name, fonts.ui, fonts.code))
-            .section(
-                "Pensive Dark grays",
-                (1..=12).map(|step| {
-                    let gray = grays[format!("gray_{step}").as_str()];
-                    (format!("gray {step}"), swatch(gray, border, 64.))
-                }),
-            );
+            .section("Grays", palette(grays))
+            .section("Hues", palette(hues));
         for group in roles.chunk_by(|a, b| a.group == b.group) {
             gallery = gallery.section(
                 group[0].group,
@@ -121,7 +137,7 @@ fn sample(role: TextRole) -> &'static str {
         TextRole::Body => "Split Colors into semantic roles",
         TextRole::Small => "3 files changed · 2 hours ago",
         TextRole::Label => "CHANGES",
-        TextRole::Code => "surface_raised: gray(3),",
+        TextRole::Code => "surface_raised = \"gray_3\"",
     }
 }
 
