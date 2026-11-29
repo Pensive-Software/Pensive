@@ -153,8 +153,14 @@ pub(crate) fn mocks() -> Vec<Mock> {
         }),
         mock_window::mock("settings", "theme_duplicated", |w, cx| {
             let copy = "extends = \"pensive-dark\"\n".to_string();
-            cx.default_global::<theme::UserThemes>()
-                .load([("pensive-dark-copy".to_string(), copy)]);
+            cx.set_global(model::Desktop {
+                home: Some("/home/you".into()),
+                file_manager: "Files".into(),
+            });
+            cx.default_global::<theme::UserThemes>().load(
+                [("pensive-dark-copy".to_string(), copy)],
+                Some("/home/you/.config/pensive/themes".into()),
+            );
             Settings::load("theme = \"pensive-dark-copy\"\n", cx);
             theme::apply(cx);
             window(untouched, w, cx)

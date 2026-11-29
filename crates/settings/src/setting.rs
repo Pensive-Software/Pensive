@@ -1,6 +1,8 @@
 //! One setting: its key in the file, what the palette and settings window show for it, and how
 //! its value is read and changed.
 
+use std::path::PathBuf;
+
 use gpui::{App, SharedString, UpdateGlobal};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -107,6 +109,11 @@ pub struct Choice<T> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
     Info(SharedString),
+    /// `label`, then a link that opens `path` in the file manager.
+    File {
+        label: SharedString,
+        path: PathBuf,
+    },
     /// What the choice costs.
     Warning(SharedString),
 }
@@ -131,6 +138,15 @@ impl<T> Choice<T> {
     /// Something worth knowing about this choice, which the setting's row shows while it's held.
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(Note::Info(note.into()));
+        self
+    }
+
+    /// Where the file behind this choice is, which the setting's row links to while it's held.
+    pub fn file_note(mut self, label: impl Into<SharedString>, path: PathBuf) -> Self {
+        self.note = Some(Note::File {
+            label: label.into(),
+            path,
+        });
         self
     }
 

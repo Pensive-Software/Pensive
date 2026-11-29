@@ -20,8 +20,9 @@ pub fn init(backend: Arc<dyn ConfigBackend>, cx: &mut App) {
             warn("Setting ignored", problems, cx);
         }
         ConfigEvent::ThemesRead => {
-            let themes = files.read(cx).themes.clone();
-            let problems = cx.default_global::<UserThemes>().load(themes);
+            let files = files.read(cx);
+            let (themes, folder) = (files.themes.clone(), files.themes_folder.clone());
+            let problems = cx.default_global::<UserThemes>().load(themes, folder);
             warn("Theme problem", problems, cx);
             apply_theme(cx);
         }

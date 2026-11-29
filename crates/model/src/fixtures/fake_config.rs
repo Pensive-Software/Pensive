@@ -1,6 +1,6 @@
 //! A `ConfigBackend` that keeps the files in memory instead of in the config folder.
 
-use std::sync::Mutex;
+use std::{path::PathBuf, sync::Mutex};
 
 use anyhow::{Result, bail};
 
@@ -48,6 +48,10 @@ impl ConfigBackend for FakeConfig {
 
     fn read_themes(&self) -> Result<Vec<(String, String)>> {
         Ok(self.themes.lock().unwrap().clone())
+    }
+
+    fn themes_folder(&self) -> Option<PathBuf> {
+        None
     }
 
     fn write_theme(&self, name: &str, text: &str) -> Result<()> {

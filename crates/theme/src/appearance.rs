@@ -14,10 +14,15 @@ pub static THEME: Setting<SharedString> = Setting {
     description: "The colors, and the fonts unless they're set below",
     default: SharedString::new_static(BUILT_IN[0].key),
     control: Control::Select(|cx| {
+        let path = |key: &str| cx.try_global::<UserThemes>()?.path(key);
         themes(cx)
-            .map(|(key, name)| match BuiltIn::find(&key) {
-                Some(_) => Choice::new(key, name),
-                None => Choice::new(key.clone(), name).note(format!("Saved in themes/{key}.toml")),
+            .map(|(key, name)| {
+                let choice = Choice::new(key.clone(), name);
+                match (BuiltIn::find(&key), path(&key)) {
+                    (Some(_), _) => choice,
+                    (None, Some(path)) => choice.file_note("Saved in", path),
+                    (None, None) => choice.note(format!("Saved in themes/{key}.toml")),
+                }
             })
             .collect()
     }),
@@ -242,6 +247,8 @@ pub fn reset_zoom(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use std::path::PathBuf;
+
     use settings::{AnySetting, ControlState, Note};
 
     use super::*;
@@ -357,7 +364,7 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
             cx.default_global::<UserThemes>()
-                .load([("pensive-dark-copy".to_string(), String::new())]);
+                .load([("pensive-dark-copy".to_string(), String::new())], None);
             let (name, text) = copy_of_theme(cx);
             assert_eq!(name, "pensive-dark-copy-2");
             let (file, problems) = crate::ThemeFile::from_toml(&text).unwrap();
@@ -370,13 +377,17 @@ mod tests {
     fn a_user_theme_says_where_its_file_is(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::init(cx);
+            let folder = PathBuf::from("/home/you/.config/pensive/themes");
             cx.default_global::<UserThemes>()
-                .load([("nord".to_string(), String::new())]);
+                .load([("nord".to_string(), String::new())], Some(folder.clone()));
             assert_eq!(THEME.note(cx), None);
             use_theme("nord", cx);
             assert_eq!(
                 THEME.note(cx),
-                Some(Note::Info("Saved in themes/nord.toml".into()))
+                Some(Note::File {
+                    label: "Saved in".into(),
+                    path: folder.join("nord.toml"),
+                })
             );
         });
     }

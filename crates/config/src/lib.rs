@@ -81,6 +81,10 @@ impl ConfigBackend for ConfigFolder {
         Ok(themes)
     }
 
+    fn themes_folder(&self) -> Option<PathBuf> {
+        Some(self.themes_dir())
+    }
+
     /// Creates the file only if it doesn't exist, so nothing is ever replaced.
     fn write_theme(&self, name: &str, text: &str) -> Result<()> {
         let folder = self.themes_dir();
