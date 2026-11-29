@@ -122,6 +122,8 @@ pub(crate) enum Action {
     Step(&'static str),
     OpenSettings,
     OpenFolder,
+    /// Goes to the commit message.
+    Commit,
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
     NotWired(&'static str),
     /// Nothing, for a row with no second action.
@@ -138,6 +140,8 @@ pub enum PaletteEvent {
         category: Option<&'static settings::Category>,
     },
     OpenFolder,
+    /// Closes the palette on the project's commit message.
+    Commit,
     Dismiss,
 }
 
@@ -351,6 +355,7 @@ impl PaletteView {
             Action::Step(key) => self.step_setting(key, 1, cx),
             Action::OpenSettings => cx.emit(PaletteEvent::OpenSettings { category: None }),
             Action::OpenFolder => cx.emit(PaletteEvent::OpenFolder),
+            Action::Commit => cx.emit(PaletteEvent::Commit),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {
                 Notices::post(Notice::not_wired(what), cx);

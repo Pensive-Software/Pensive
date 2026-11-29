@@ -313,6 +313,12 @@ impl Pensive {
                 self.close_palette(window, cx);
                 self.open_folder(window, cx);
             }
+            PaletteEvent::Commit => {
+                self.close_palette(window, cx);
+                if let Some((_, view)) = &self.project {
+                    view.update(cx, |view, cx| view.focus_commit_message(window, cx));
+                }
+            }
             PaletteEvent::Dismiss => self.close_palette(window, cx),
         }
     }

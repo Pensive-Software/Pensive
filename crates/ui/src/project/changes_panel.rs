@@ -621,7 +621,9 @@ impl ProjectView {
         let colors = &cx.theme().colors;
         let density = cx.density();
         let staged = changes.staged_count();
+        let committing = self.committing.is_some();
         let label = match staged {
+            _ if committing => "Committing…".to_string(),
             0 => "Nothing staged".to_string(),
             1 => "Commit 1 file".to_string(),
             staged => format!("Commit {staged} files"),
@@ -654,7 +656,8 @@ impl ProjectView {
                         Button::new("commit", label)
                             .style(ButtonStyle::Outline)
                             .shortcut("Ctrl Enter")
-                            .disabled(staged == 0)
+                            .disabled(staged == 0 && !committing)
+                            .busy(committing)
                             .on_click(|window: &mut Window, cx| {
                                 window.dispatch_action(Box::new(super::CommitStaged), cx)
                             }),
