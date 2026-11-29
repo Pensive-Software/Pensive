@@ -389,7 +389,33 @@ mod tests {
         assert_eq!(theme.colors.text, Theme::pensive_dark().colors.text);
         assert_eq!(
             problems[0],
-            "`colors.text` names `grey_11`, which isn't in the palette"
+            "`colors.text` names `grey_11`, which isn't a palette entry or a role"
+        );
+    }
+
+    #[test]
+    fn a_role_naming_another_role_follows_it_unless_set() {
+        let followed = theme("[syntax]\ncall = \"#123456\"\n[colors]\ntext_muted = \"accent_fg\"");
+        assert_eq!(followed.colors.syntax.method_call, rgb(0x123456).into());
+        assert_eq!(followed.colors.text_muted, followed.colors.accent_fg);
+        let set = theme("[syntax]\ncall = \"#123456\"\nmethod_call = \"#654321\"");
+        assert_eq!(set.colors.syntax.method_call, rgb(0x654321).into());
+    }
+
+    #[test]
+    fn a_loop_of_roles_naming_each_other_is_reported() {
+        let (themes, _) = themes(&[(
+            "loop",
+            "[syntax]\ncall = \"method_call\"\nmethod_call = \"call\"",
+        )]);
+        let (theme, problems) = Theme::named("loop", &themes);
+        assert_eq!(
+            theme.colors.syntax.call,
+            Theme::pensive_dark().colors.syntax.call
+        );
+        assert!(
+            problems.contains(&"`syntax.call` names roles that lead back to it".to_string()),
+            "{problems:?}"
         );
     }
 

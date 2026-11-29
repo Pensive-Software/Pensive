@@ -1,5 +1,6 @@
-# The roles every Pensive theme shares, each naming a palette entry. It sets no colors, so a
-# theme that extends it fills in the palette and the roles left out here.
+# The roles every Pensive theme shares, each naming a palette entry or another role it follows
+# until a theme sets it. It sets no colors, so a theme that extends it fills in the palette and
+# the roles left out here.
 #
 # Grays are numbered by job, not by lightness: step 1 is the window, 2 the panels and 3 what
 # floats above them, through 12 for the strongest text.
@@ -27,12 +28,18 @@ keyword = "purple"
 string = "green"
 number = "orange"
 type = "yellow"
+type_parameter = "type"
 function = "blue"
+method = "function"
 call = "blue"
+method_call = "call"
+variable = "text"
 parameter = "gray_11"
+captured_variable = "parameter"
 property = "gray_11"
 constant = "orange"
 annotation = "yellow"
 operator = "cyan"
 tag = "red"
 tag_attribute = "orange"
+tag_value = "string"
