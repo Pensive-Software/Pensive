@@ -21,6 +21,12 @@ pub struct ThemeColors {
     pub surface_selected: Hsla,
     /// The drop shadow under floating surfaces. Each `Shadow` size scales its alpha.
     pub shadow: Hsla,
+    /// The shadow around the window, where Pensive draws the window's frame.
+    pub window_shadow: Hsla,
+    /// What dims the window behind the command palette. The Scrim setting sets how much.
+    pub scrim: Hsla,
+    /// Selected text in the editor and in text fields.
+    pub selection: Hsla,
 
     /// Dividers inside a panel.
     pub border_subtle: Hsla,
@@ -49,6 +55,12 @@ pub struct ThemeColors {
     pub button_secondary: Hsla,
     /// The outline a switch keeps on and off, between `border` and `text_disabled`.
     pub control_outline: Hsla,
+    /// The edges of a success toast or tooltip.
+    pub success_outline: Hsla,
+    /// The edges of a warning toast or tooltip.
+    pub warning_outline: Hsla,
+    /// The edges of an error toast or tooltip.
+    pub error_outline: Hsla,
 
     /// Added lines and words, file status A, success.
     pub diff_added: Hsla,
@@ -56,6 +68,16 @@ pub struct ThemeColors {
     pub diff_removed: Hsla,
     /// File status M, moved lines and warnings.
     pub diff_modified: Hsla,
+    /// The fill behind an added line.
+    pub diff_added_line: Hsla,
+    /// The fill behind a removed line.
+    pub diff_removed_line: Hsla,
+    /// The fill behind the words that changed in an added line.
+    pub diff_added_word: Hsla,
+    /// The fill behind the words that changed in a removed line.
+    pub diff_removed_word: Hsla,
+    /// The fold between changes, which hides the unchanged lines.
+    pub fold_fill: Hsla,
 
     #[refineable]
     pub syntax: SyntaxColors,
@@ -70,6 +92,12 @@ pub struct ThemeColors {
     pub accent_solid_hover: Hsla,
     /// The accent button's label.
     pub accent_label: Hsla,
+    /// The accent button's shortcut hint, beside its label.
+    pub accent_hint: Hsla,
+    /// The tinted button's fill.
+    pub accent_tint: Hsla,
+    /// The tinted button when hovered or pressed.
+    pub accent_tint_hover: Hsla,
     /// Links and the info icon.
     pub accent_fg: Hsla,
 }
@@ -119,6 +147,9 @@ impl ThemeColors {
             role("Surfaces", "surface_raised", self.surface_raised),
             role("Surfaces", "surface_selected", self.surface_selected),
             role("Surfaces", "shadow", self.shadow),
+            role("Surfaces", "window_shadow", self.window_shadow),
+            role("Surfaces", "scrim", self.scrim),
+            role("Surfaces", "selection", self.selection),
             role("Borders", "border_subtle", self.border_subtle),
             role("Borders", "border", self.border),
             role("Borders", "border_focus", self.border_focus),
@@ -131,9 +162,17 @@ impl ThemeColors {
             role("Controls", "button_primary", self.button_primary),
             role("Controls", "button_secondary", self.button_secondary),
             role("Controls", "control_outline", self.control_outline),
+            role("Controls", "success_outline", self.success_outline),
+            role("Controls", "warning_outline", self.warning_outline),
+            role("Controls", "error_outline", self.error_outline),
             role("Diff", "diff_added", self.diff_added),
             role("Diff", "diff_removed", self.diff_removed),
             role("Diff", "diff_modified", self.diff_modified),
+            role("Diff", "diff_added_line", self.diff_added_line),
+            role("Diff", "diff_removed_line", self.diff_removed_line),
+            role("Diff", "diff_added_word", self.diff_added_word),
+            role("Diff", "diff_removed_word", self.diff_removed_word),
+            role("Diff", "fold_fill", self.fold_fill),
         ];
         roles.extend(self.syntax.roles());
         roles.extend([
@@ -142,12 +181,19 @@ impl ThemeColors {
             role("Accent", "accent_solid", self.accent_solid),
             role("Accent", "accent_solid_hover", self.accent_solid_hover),
             role("Accent", "accent_label", self.accent_label),
+            role("Accent", "accent_hint", self.accent_hint),
+            role("Accent", "accent_tint", self.accent_tint),
+            role("Accent", "accent_tint_hover", self.accent_tint_hover),
             role("Accent", "accent_fg", self.accent_fg),
         ]);
         roles
     }
 
     /// Whether the window is lighter than middle gray, so text on it is dark.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "black and white are what lightness is measured against"
+    )]
     pub(crate) fn is_light(&self) -> bool {
         contrast(self.surface_app, gpui::black()) > contrast(self.surface_app, gpui::white())
     }
@@ -193,6 +239,16 @@ impl SyntaxColors {
                 .all(|surface| contrast(role.color, surface) >= MINIMUM_CONTRAST)
         })
     }
+}
+
+/// `color` at `opacity` of its own alpha, for a strength a setting decides or `0.` for the clear end
+/// of a fade. Any other color worked out from a role belongs in a theme file, as a role of its own.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the one way around the rule, for strengths themes don't decide"
+)]
+pub fn faded(color: Hsla, opacity: f32) -> Hsla {
+    color.opacity(opacity)
 }
 
 /// The WCAG contrast ratio body text needs.

@@ -10,8 +10,7 @@
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, CursorStyle, Decorations, HitboxBehavior, MouseButton,
-    Pixels, Point, ResizeEdge, Size, Tiling, Window, canvas, div, hsla, point, prelude::*, px,
-    transparent_black,
+    Pixels, Point, ResizeEdge, Size, Tiling, Window, canvas, div, point, prelude::*, px,
 };
 use theme::ActiveTheme;
 
@@ -43,12 +42,13 @@ pub(crate) fn window_frame(content: AnyElement, window: &mut Window, cx: &App) -
         tiling
     };
     window.set_client_inset(SHADOW);
-    let border = cx.theme().colors.border;
+    let colors = &cx.theme().colors;
+    let (border, shadow) = (colors.border, colors.window_shadow);
 
     div()
         .id("window-frame")
         .size_full()
-        .bg(transparent_black())
+        .bg(theme::faded(colors.surface_app, 0.))
         .child(
             canvas(
                 |_, window, _| {
@@ -106,8 +106,7 @@ pub(crate) fn window_frame(content: AnyElement, window: &mut Window, cx: &App) -
                 .when(!tiling.right, |inner| inner.border_r_1())
                 .when(!tiling.is_tiled(), |inner| {
                     inner.shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., 0.4))
-                            .blur_radius(SHADOW / 2.),
+                        BoxShadow::new(px(0.), px(0.), shadow).blur_radius(SHADOW / 2.),
                     ])
                 })
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())

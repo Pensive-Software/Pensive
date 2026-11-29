@@ -91,7 +91,7 @@ pub(crate) fn paint_fade(
         Bounds::new(point(left, bounds.top()), size(width, bounds.size.height)),
         linear_gradient(
             angle,
-            linear_color_stop(background.opacity(0.), 0.),
+            linear_color_stop(theme::faded(background, 0.), 0.),
             // Solid a few pixels early, so no sliver of a glyph shows at the edge.
             linear_color_stop(background, 0.85),
         ),

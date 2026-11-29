@@ -134,7 +134,7 @@ impl Element for LineElement {
     ) {
         let Some(shaped) = shaped.take() else { return };
         let colors = &cx.theme().colors;
-        let (selected_color, cursor_color) = (colors.accent_solid.opacity(0.4), colors.text_strong);
+        let (selected_color, cursor_color) = (colors.selection, colors.text_strong);
         let x = |index: usize| {
             bounds.left() + shaped.x_for_index(self.display.display_offset(index)) - self.scroll_x
         };

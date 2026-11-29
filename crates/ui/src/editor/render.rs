@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use components::{Button, ButtonGroup, ButtonStyle, DiffRow, IconName, LINE_FILL, LineKind};
+use components::{Button, ButtonGroup, ButtonStyle, DiffRow, IconName, LineKind};
 use gpui::{
     AnyElement, App, Context, CursorStyle, ElementId, ElementInputHandler, MouseButton, WeakEntity,
     Window, canvas, div, list, prelude::*,
@@ -34,7 +34,7 @@ impl Editor {
         let document = document.read(cx);
         let colors = &cx.theme().colors;
         let marks = self.mode != Mode::Plain;
-        let word = |kind: LineKind| kind.hue(colors).map(|hue| hue.opacity(0.28));
+        let word = |kind: LineKind| kind.word_fill(colors);
         let display_line =
             |side, start, text: String, highlights: &[_], marked: Option<&Range<usize>>| {
                 let foregrounds = foregrounds(
@@ -175,7 +175,7 @@ impl Editor {
             .px_2()
             .border_y_1()
             .border_color(theme.colors.accent_border)
-            .bg(theme.colors.accent_solid.opacity(LINE_FILL))
+            .bg(theme.colors.fold_fill)
             .font_family(theme.fonts.ui.clone())
             .typeset(density.small)
             .text_color(theme.colors.accent_fg)

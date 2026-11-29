@@ -1,6 +1,7 @@
 # Only `git`, `config` and `pensive` do I/O, and each has its own clippy.toml that drops these
 # rules. Every other crate goes through a model, so any view can render from mock data. Sizes go
-# through theme::dp so they follow the zoom. See the rules in docs/architecture.md.
+# through theme::dp so they follow the zoom, and every color is a role a theme file sets. See the
+# rules in docs/architecture.md.
 
 disallowed-methods = [
     { path = "gpui::px", reason = "size with theme::dp so it follows the zoom. For fixed pixels there's Pixels::ZERO, theme::HAIRLINE, theme::CARET and theme::Shadow; anything else needs an #[expect] saying why" },
@@ -22,6 +23,26 @@ disallowed-methods = [
     { path = "std::time::SystemTime::now", reason = "panics in a browser; read a model's now()" },
     { path = "std::time::Instant::now", reason = "panics in a browser; use GPUI's executor timers" },
     { path = "std::thread::spawn", reason = "threads don't exist in the browser build; use cx.background_spawn" },
+    { path = "gpui::rgb", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::rgba", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::hsla", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::black", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::white", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::transparent_black", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::transparent_white", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::opaque_grey", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::red", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::green", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::blue", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::yellow", reason = "every color is a role a theme file sets; add a role, deriving it there if it follows another" },
+    { path = "gpui::Hsla::opacity", reason = "work out colors in a theme file, as a role; theme::faded is for a strength a setting decides or the clear end of a fade" },
+    { path = "gpui::Hsla::alpha", reason = "work out colors in a theme file, as a role; theme::faded is for a strength a setting decides or the clear end of a fade" },
+    { path = "gpui::Hsla::blend", reason = "work out colors in a theme file, as a role; theme::faded is for a strength a setting decides or the clear end of a fade" },
+    { path = "gpui::Hsla::fade_out", reason = "work out colors in a theme file, as a role; theme::faded is for a strength a setting decides or the clear end of a fade" },
+    { path = "gpui::Hsla::grayscale", reason = "work out colors in a theme file, as a role; theme::faded is for a strength a setting decides or the clear end of a fade" },
+    { path = "gpui::Rgba::opacity", reason = "work out colors in a theme file, as a role; theme::faded is for a strength a setting decides or the clear end of a fade" },
+    { path = "gpui::Rgba::alpha", reason = "work out colors in a theme file, as a role; theme::faded is for a strength a setting decides or the clear end of a fade" },
+    { path = "gpui::Rgba::blend", reason = "work out colors in a theme file, as a role; theme::faded is for a strength a setting decides or the clear end of a fade" },
 ]
 
 disallowed-types = [
