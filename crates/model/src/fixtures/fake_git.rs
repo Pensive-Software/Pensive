@@ -50,6 +50,8 @@ pub struct FakeGit {
     pushed: Mutex<HashMap<PathBuf, HashSet<SharedString>>>,
     /// Main worktrees pulled since their samples, which leaves them behind by nothing.
     pulled: Mutex<HashSet<PathBuf>>,
+    /// Project ids kept in each repository's Git config, by its root.
+    project_ids: Mutex<HashMap<PathBuf, String>>,
 }
 
 /// A commit made in a main worktree, with each of its files' versions as committed.
@@ -73,6 +75,7 @@ impl Default for FakeGit {
             uncommitted: Mutex::default(),
             pushed: Mutex::default(),
             pulled: Mutex::default(),
+            project_ids: Mutex::default(),
         }
     }
 }
@@ -123,7 +126,8 @@ impl FakeGit {
 
 impl GitBackend for FakeGit {
     fn repository(&self, path: &Path) -> Result<Repository> {
-        self.repositories
+        let mut repository = self
+            .repositories
             .iter()
             .find(|repository| {
                 repository
@@ -133,8 +137,21 @@ impl GitBackend for FakeGit {
             })
             .cloned()
             .ok_or_else(|| {
-                FixtureGap(format!("{} is not in a sample repository", path.display())).into()
-            })
+                FixtureGap(format!("{} is not in a sample repository", path.display()))
+            })?;
+        repository.identity.id = self
+            .project_ids
+            .lock()
+            .unwrap()
+            .get(&repository.root)
+            .cloned();
+        Ok(repository)
+    }
+
+    fn set_project_id(&self, path: &Path, id: &str) -> Result<()> {
+        let root = self.repository(path)?.root;
+        self.project_ids.lock().unwrap().insert(root, id.into());
+        Ok(())
     }
 
     /// The sample changes in a main worktree, as committed, staged, pushed and pulled since, and

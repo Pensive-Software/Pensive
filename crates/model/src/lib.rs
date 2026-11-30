@@ -29,7 +29,7 @@ pub use diff::{
     ChangedLines, FileOrigin, FileSource, FileVersions, LineDiff, Version, changed_words,
 };
 pub use document::{Document, DocumentEvent, DocumentSide, DocumentSnapshot, SyntaxViewport};
-pub use git::{GitBackend, Repository};
+pub use git::{GitBackend, Identity, Repository, remote_key};
 pub use git_problem::{GitProblem, GitVersion, Platform};
 pub use language::{TokenRole, TokenSpan};
 pub use notice::{FixtureGap, Notice, Origin, Severity};

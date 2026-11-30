@@ -19,6 +19,11 @@ pub trait ConfigBackend: Send + Sync + Debug {
     fn read_themes(&self) -> Result<Vec<(String, String)>>;
     /// The folder the theme files are in, to show and open. `None` when they aren't on disk.
     fn themes_folder(&self) -> Option<PathBuf>;
+    /// Each project's settings file, as its name without `.toml` and its text.
+    fn read_projects(&self) -> Result<Vec<(String, String)>>;
+    /// Replaces the project settings file called `name`, without `.toml`, creating it when it's
+    /// new.
+    fn write_project(&self, name: &str, text: &str) -> Result<()>;
     /// Adds a theme file called `name`, without `.toml`. Fails when one by that name exists, so
     /// it never replaces a theme.
     fn write_theme(&self, name: &str, text: &str) -> Result<()>;
@@ -32,12 +37,16 @@ pub enum ConfigEvent {
     SettingsRead,
     /// `themes` holds new files from disk.
     ThemesRead,
+    /// `projects` holds new files from disk.
+    ProjectsRead,
 }
 
 /// The settings and theme files as last read from the config folder or written to it.
 pub struct ConfigFiles {
     pub settings: String,
     pub themes: Vec<(String, String)>,
+    /// Each project's settings file, by name.
+    pub projects: Vec<(String, String)>,
     /// Where `themes` are on disk, when they are.
     pub themes_folder: Option<PathBuf>,
     backend: Backend<dyn ConfigBackend>,
@@ -56,6 +65,7 @@ impl ConfigFiles {
         Self {
             settings: String::new(),
             themes: Vec::new(),
+            projects: Vec::new(),
             themes_folder: backend.themes_folder(),
             backend: Backend::new(backend, Origin::Config),
             unsaved: None,
@@ -114,10 +124,19 @@ impl ConfigFiles {
             |backend| backend.read_themes(),
             cx,
         );
+        let projects = self.backend.call(
+            "Couldn't read the project settings",
+            |backend| backend.read_projects(),
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let (settings, themes) = (settings.await.ok(), themes.await.ok());
-            this.update(cx, |this, cx| this.read(settings, themes, cx))
-                .ok();
+            let projects = projects.await.ok();
+            this.update(cx, |this, cx| {
+                this.read(settings, themes, cx);
+                this.read_projects(projects, cx);
+            })
+            .ok();
         })
         .detach();
     }
@@ -141,6 +160,35 @@ impl ConfigFiles {
             self.themes = themes;
             cx.emit(ConfigEvent::ThemesRead);
         }
+    }
+
+    /// Keeps the project files read, unless the read failed.
+    fn read_projects(&mut self, projects: Option<Vec<(String, String)>>, cx: &mut Context<Self>) {
+        if let Some(projects) = projects
+            && projects != self.projects
+        {
+            self.projects = projects;
+            cx.emit(ConfigEvent::ProjectsRead);
+        }
+    }
+
+    /// Writes the project settings file called `name`, off the UI thread.
+    pub fn save_project(&mut self, name: String, text: String, cx: &mut Context<Self>) {
+        match self.projects.iter_mut().find(|(taken, _)| *taken == name) {
+            Some((_, kept)) if *kept == text => return,
+            Some((_, kept)) => *kept = text.clone(),
+            None => {
+                self.projects.push((name.clone(), text.clone()));
+                self.projects.sort();
+            }
+        }
+        self.backend
+            .call(
+                format!("Couldn't save {name}.toml"),
+                move |backend| backend.write_project(&name, &text),
+                cx,
+            )
+            .detach();
     }
 
     /// Adds a theme file called `name`, off the UI thread, then reads the themes again. Fails,
@@ -265,6 +313,7 @@ mod tests {
                 events.borrow_mut().push(match event {
                     ConfigEvent::SettingsRead => "settings read".into(),
                     ConfigEvent::ThemesRead => "themes read".into(),
+                    ConfigEvent::ProjectsRead => "projects read".into(),
                 })
             })
             .detach();
