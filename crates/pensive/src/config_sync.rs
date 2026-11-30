@@ -6,7 +6,7 @@ use std::{rc::Rc, sync::Arc};
 use gpui::{App, AppContext, Entity};
 use model::{ConfigBackend, ConfigEvent, ConfigFiles, Notice, Notices, Origin, Projects, Severity};
 use settings::{SelectAction, Settings};
-use theme::{ActiveTheme, UserThemes};
+use theme::UserThemes;
 
 /// Loads the config files through `backend` and keeps them loaded. Call it after every crate has
 /// declared its settings.
@@ -41,7 +41,7 @@ pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mu
     .detach();
     let duplicate = SelectAction {
         icon: "copy",
-        label: |cx| format!("Duplicate {}", cx.theme().name).into(),
+        label: |cx| format!("Duplicate {}", theme::theme_name(cx)).into(),
         run: Rc::new({
             let files = files.clone();
             move |cx| duplicate_theme(&files, cx)
@@ -53,13 +53,14 @@ pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mu
     files.update(cx, |files, cx| files.load(cx));
 }
 
-/// Saves a theme file that extends the theme in use, then uses it.
+/// Saves a theme file that extends the theme in use, then uses it where edits go.
 fn duplicate_theme(files: &Entity<ConfigFiles>, cx: &mut App) {
     let (name, text) = theme::copy_of_theme(cx);
+    let scope = cx.global::<Settings>().editing();
     let added = files.update(cx, |files, cx| files.add_theme(name.clone(), text, cx));
     cx.spawn(async move |cx| {
         if added.await.is_ok() {
-            cx.update(|cx| theme::use_theme(&name, cx));
+            cx.update(|cx| Settings::edit_in(scope, cx, |cx| theme::use_theme(&name, cx)));
         }
     })
     .detach();
@@ -91,10 +92,10 @@ mod tests {
     use gpui::TestAppContext;
     use model::fixtures::{FakeConfig, PENSIVE};
     use settings::Scope;
+    use theme::ActiveTheme;
 
     use super::*;
 
-    /// The app's globals, kept in step with `config` as the app keeps them.
     /// The app's globals, kept in step with `config` as the app keeps them, with the sample
     /// projects open.
     fn synced(config: &Arc<FakeConfig>, cx: &mut TestAppContext) -> Entity<Projects> {
@@ -208,6 +209,46 @@ mod tests {
         assert_eq!(themes[0].0, "pensive-dark-copy");
         assert!(config.settings().contains("theme = \"pensive-dark-copy\""));
         cx.update(|cx| assert_eq!(cx.theme().name, "pensive-dark-copy"));
+    }
+
+    #[gpui::test]
+    fn duplicating_everywheres_theme_leaves_the_projects_alone(cx: &mut TestAppContext) {
+        let config = Arc::new(FakeConfig::new("", &[]));
+        synced(&config, cx);
+        cx.update(|cx| {
+            let project = Scope::Project(PENSIVE.0);
+            let theme = cx.global::<Settings>().find("theme").unwrap();
+            Settings::load_project(PENSIVE.0, "theme = \"pensive-paper\"\n", cx);
+            project.read(cx);
+            theme::install(cx);
+            Scope::Everywhere.while_reading(cx, |cx| theme.run_action(0, cx));
+        });
+        cx.run_until_parked();
+        let (name, text) = config.read_themes().unwrap().remove(0);
+        assert_eq!(name, "pensive-dark-copy");
+        assert!(text.contains("# A copy of Pensive Dark."), "{text}");
+        assert!(config.settings().contains("theme = \"pensive-dark-copy\""));
+        cx.update(|cx| assert_eq!(theme::THEME.get(cx), "pensive-paper"));
+    }
+
+    #[gpui::test]
+    fn duplicating_a_projects_theme_uses_the_copy_in_the_project(cx: &mut TestAppContext) {
+        let config = Arc::new(FakeConfig::new("", &[]));
+        synced(&config, cx);
+        cx.update(|cx| {
+            let project = Scope::Project(PENSIVE.0);
+            let theme = cx.global::<Settings>().find("theme").unwrap();
+            Settings::load_project(PENSIVE.0, "theme = \"pensive-paper\"\n", cx);
+            project.while_reading(cx, |cx| {
+                Settings::edit_in(project, cx, |cx| theme.run_action(0, cx))
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(config.settings(), "");
+        cx.update(|cx| {
+            Scope::Project(PENSIVE.0).read(cx);
+            assert_eq!(theme::THEME.get(cx), "pensive-paper-copy");
+        });
     }
 
     #[gpui::test]

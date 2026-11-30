@@ -14,7 +14,7 @@ use gpui::App;
 
 pub use appearance::{
     APPEARANCE, THEME, apply, copy_of_theme, install, rem_size, reset_zoom, set_size, step_zoom,
-    use_theme,
+    theme_name, use_theme,
 };
 pub use colors::{ColorRole, Role, SyntaxColors, ThemeColors, faded};
 pub use density::{Density, DensityPreset, IconSize, TextRole, TextSize, Typeset};

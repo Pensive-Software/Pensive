@@ -6,7 +6,7 @@ use gpui::{App, Global, Pixels, SharedString};
 use settings::{AnySetting, Category, Choice, Control, Page, Scope, Setting, Settings};
 use strum::VariantArray;
 
-use crate::{ActiveTheme, BUILT_IN, Density, DensityPreset, Theme, UserThemes, dp, theme::BuiltIn};
+use crate::{BUILT_IN, Density, DensityPreset, Theme, UserThemes, dp, theme::BuiltIn};
 
 pub static APPEARANCE: Category = Category::new("Appearance", "Theme, size and fonts");
 
@@ -58,18 +58,29 @@ pub fn copy_of_theme(cx: &App) -> (String, String) {
     let listed = themes(cx);
     let taken =
         |name: &str| listed.iter().any(|theme| theme.key == name) || BuiltIn::find(name).is_some();
+    // A project's theme is keyed `<project>/<name>`, and the copy is one of the user's own.
+    let base = key.rsplit('/').next().unwrap_or(&key);
     let name = (1..)
         .map(|count| match count {
-            1 => format!("{key}-copy"),
-            count => format!("{key}-copy-{count}"),
+            1 => format!("{base}-copy"),
+            count => format!("{base}-copy-{count}"),
         })
         .find(|name| !taken(name))
         .expect("some count is free");
     let text = format!(
         "# A copy of {}. Set palette entries, roles and fonts here to change it.\nextends = \"{key}\"\n",
-        cx.theme().name
+        theme_name(cx)
     );
     (name, text)
+}
+
+/// The name of the theme the scope reads go through uses.
+pub fn theme_name(cx: &App) -> SharedString {
+    let key = THEME.get(cx);
+    themes(cx)
+        .into_iter()
+        .find(|theme| theme.key == key)
+        .map_or(key, |theme| theme.name)
 }
 
 /// Uses the theme called `key`.
@@ -129,9 +140,9 @@ fn themes(cx: &App) -> Vec<Listed> {
 /// The themes whose code colors read well on the current theme, then the others, each under
 /// what it was made for and with a warning.
 fn code_colors(cx: &App) -> Vec<Choice<Option<SharedString>>> {
-    let colors = &cx.theme().colors;
     let no_user_themes = UserThemes::default();
     let user_themes = cx.try_global::<UserThemes>().unwrap_or(&no_user_themes);
+    let colors = &Theme::named(&THEME.get(cx), user_themes).0.colors;
     let mut choices: Vec<_> = themes(cx)
         .into_iter()
         .map(|theme| {
@@ -522,6 +533,9 @@ mod tests {
             let dusk = listed.iter().position(|option| *option == "dusk").unwrap();
             THEME.choose(dusk, cx);
             assert_eq!(THEME.get(cx), "team/dusk");
+            let (name, text) = copy_of_theme(cx);
+            assert_eq!(name, "dusk-copy");
+            assert!(text.contains("extends = \"team/dusk\""), "{text}");
             Scope::Everywhere.read(cx);
             assert_eq!(THEME.get(cx), "pensive-dark");
         });

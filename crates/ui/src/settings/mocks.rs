@@ -5,7 +5,7 @@ use mock::Mock;
 use std::path::Path;
 
 use model::fixtures::{PENSIVE, SAMPLE_PROJECT_THEME};
-use settings::Settings;
+use settings::{Scope, Settings};
 use theme::DensityPreset;
 
 use super::{SettingsView, Spot};
@@ -37,6 +37,11 @@ fn window(
         }
     });
     view.into()
+}
+
+/// Shows the project's settings.
+fn in_project(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
+    view.show_scope(Scope::Project(PENSIVE.0), cx);
 }
 
 fn untouched(_: &mut SettingsView, _: &mut Context<SettingsView>) {}
@@ -170,7 +175,14 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("settings", "project_changes_density", |w, cx| {
             Settings::load_project(PENSIVE.0, "density = \"dense\"\n", cx);
             theme::apply(cx);
-            window(|view, cx| view.jump_to(SIZE, None, cx), w, cx)
+            window(
+                |view, cx| {
+                    in_project(view, cx);
+                    view.jump_to(SIZE, None, cx);
+                },
+                w,
+                cx,
+            )
         }),
         mock_window::mock("settings", "project_theme", |w, cx| {
             cx.set_global(model::Desktop {
@@ -187,7 +199,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
             );
             Settings::load_project(PENSIVE.0, "theme = \"pensive/team-dusk\"\n", cx);
             theme::apply(cx);
-            window(untouched, w, cx)
+            window(in_project, w, cx)
         }),
         mock_window::fixed("settings", "dense", |w, cx| {
             cx.set_global(DensityPreset::Dense.density());

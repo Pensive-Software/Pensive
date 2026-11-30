@@ -142,7 +142,7 @@ pub(super) fn project_item(query: &Query, project: &Project, matches: Vec<Range<
 fn setting_item(row: &SettingRow, matches: Vec<Range<usize>>) -> Item {
     let setting = row.setting;
     let id = setting.key();
-    let control = setting_control(setting, &row.state, row.scope);
+    let control = setting_control(setting, &row.state, row.shown, row.scope);
     let hint = match &row.state {
         ControlState::Toggle(_) => KeyHint::new("Enter", "Toggle"),
         _ => KeyHint::new("←→", "Change"),

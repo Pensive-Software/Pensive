@@ -256,9 +256,15 @@ impl PaletteView {
             .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
     }
 
+    /// The scope of this window's project.
+    fn scope(&self) -> Scope {
+        self.current
+            .map_or(Scope::Everywhere, |project| Scope::Project(project.0))
+    }
+
     fn results(&self, cx: &App) -> Results {
         let text = self.input.read(cx).text();
-        let reading = Scope::reading(cx);
+        let shown = self.scope();
         let setting_rows: Vec<SettingRow> = cx
             .try_global::<Settings>()
             .into_iter()
@@ -267,7 +273,8 @@ impl PaletteView {
                     section: page.category.name(),
                     setting,
                     state: setting.state(cx),
-                    scope: settings.owner(reading, setting.key()),
+                    shown,
+                    scope: settings.owner(shown, setting.key()),
                 })
             })
             .collect();
@@ -378,11 +385,11 @@ impl PaletteView {
     /// Steps the setting where its value comes from in this window's project, so the change shows.
     fn step_setting(&mut self, key: &str, step: isize, cx: &mut Context<Self>) {
         if let Some(setting) = find_setting(key, cx) {
-            let reading = self
-                .current
-                .map_or(Scope::Everywhere, |project| Scope::Project(project.0));
-            let scope = cx.global::<Settings>().owner(reading, key);
-            Settings::edit_in(scope, cx, |cx| setting.step(step, cx));
+            let shown = self.scope();
+            let scope = cx.global::<Settings>().owner(shown, key);
+            shown.while_reading(cx, |cx| {
+                Settings::edit_in(scope, cx, |cx| setting.step(step, cx))
+            });
             cx.notify();
         }
     }

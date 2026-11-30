@@ -31,4 +31,13 @@ impl Scope {
             cx.set_global(Reading(self));
         }
     }
+
+    /// Runs `run` with reads going through this scope, then sends them back through the one before.
+    pub fn while_reading<R>(self, cx: &mut App, run: impl FnOnce(&mut App) -> R) -> R {
+        let before = Self::reading(cx);
+        self.read(cx);
+        let result = run(cx);
+        before.read(cx);
+        result
+    }
 }
