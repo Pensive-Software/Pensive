@@ -12,8 +12,8 @@ use futures::channel::oneshot;
 use gpui::{AppContext as _, Context, Entity, SharedString, Subscription, Task};
 
 use crate::{
-    Backend, Changes, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Notice, Notices,
-    Origin, PROJECT_FILE, Repository, RunConfig, Source, Version, WorktreeFiles, clock,
+    Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Notice,
+    Notices, Origin, PROJECT_FILE, Repository, RunConfig, Source, Version, WorktreeFiles, clock,
     document::Contents, queue::Queue, run_configs,
 };
 
@@ -574,59 +574,30 @@ impl Projects {
         })
     }
 
-    /// Checks out `branch` in `worktree`, then reads the project's branches and the worktree's
+    /// Checks out a branch in `worktree`, then reads the project's branches and the worktree's
     /// files again. Git refuses rather than overwrite uncommitted changes.
-    pub fn switch_branch(
+    pub fn check_out(
         &mut self,
         project: ProjectId,
         worktree: &Path,
-        branch: SharedString,
+        checkout: Checkout,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let switch = self.write(
-            worktree,
-            "Couldn't switch branch",
-            cx,
-            move |git, worktree| git.switch_branch(worktree, &branch),
-        );
-        self.after_branch_change(project, worktree, switch, cx)
-    }
-
-    /// Starts a branch named `name` where `worktree` is and checks it out, as
-    /// [`Self::switch_branch`] does.
-    pub fn create_branch(
-        &mut self,
-        project: ProjectId,
-        worktree: &Path,
-        name: SharedString,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
-        let create = self.write(
-            worktree,
-            "Couldn't create branch",
-            cx,
-            move |git, worktree| git.create_branch(worktree, &name),
-        );
-        self.after_branch_change(project, worktree, create, cx)
-    }
-
-    /// Waits for `change`, then reads what a new branch changes besides the changes, which the
-    /// write reads itself.
-    fn after_branch_change(
-        &mut self,
-        project: ProjectId,
-        worktree: &Path,
-        change: Task<Result<()>>,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
+        let title = match checkout {
+            Checkout::Existing(_) => "Couldn't switch branch",
+            Checkout::New(_) => "Couldn't create branch",
+        };
+        let write = self.write(worktree, title, cx, move |git, worktree| {
+            git.check_out(worktree, &checkout)
+        });
         let worktree = worktree.to_path_buf();
         cx.spawn(async move |this, cx| {
-            let changed = change.await;
+            let result = write.await;
             this.update(cx, |this, cx| {
                 this.read_repository(project, cx).detach();
                 this.read_files(worktree, cx).detach();
             })?;
-            changed
+            result
         })
     }
 

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::SharedString;
-use model::{ProjectId, Projects, Work};
+use model::{Checkout, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState};
 
 use super::{
@@ -93,7 +93,7 @@ pub(crate) fn results(query: &Query) -> Results {
                     "Commands",
                     query
                         .current
-                        .and_then(|id| create_branch(query, id))
+                        .and_then(|id| create_branch_row(query, id))
                         .into_iter()
                         .collect(),
                 ),
@@ -229,7 +229,7 @@ fn in_project(query: &Query, id: ProjectId) -> Results {
         .filter(|work| work.project == id)
         .map(Candidate::WorkAtPath);
     let matches = rank(query, work);
-    let create = create_branch(query, id);
+    let create = create_branch_row(query, id);
 
     if matches.is_empty() && !query.text.is_empty() {
         let search_everywhere = Item {
@@ -266,15 +266,15 @@ fn in_project(query: &Query, id: ProjectId) -> Results {
 }
 
 /// The row that starts a branch named after the query in project `id`, once there's a query.
-fn create_branch(query: &Query, id: ProjectId) -> Option<Item> {
+fn create_branch_row(query: &Query, id: ProjectId) -> Option<Item> {
     let project = query.projects.project(id)?;
     (!query.text.is_empty()).then(|| Item {
         entry: PaletteEntry::new(format!("Create branch {} in {}", query.text, project.name))
             .icon(IconName::Plus)
             .kbd("Ctrl N"),
-        action: Action::CreateBranch {
+        action: Action::CheckOut {
             project: id,
-            name: query.text.to_owned().into(),
+            checkout: Checkout::New(query.text.to_owned().into()),
         },
         secondary: Action::None,
         narrow: None,
@@ -564,7 +564,10 @@ mod tests {
         let projects = fixtures::projects();
         let results = results(&query(&projects, Tab::All, Some(&Keyword::Branch), "fix"));
         let create = results.into_items().find_map(|item| match item.action {
-            Action::CreateBranch { project, name } => Some((project, name)),
+            Action::CheckOut {
+                project,
+                checkout: Checkout::New(name),
+            } => Some((project, name)),
             _ => None,
         });
         assert_eq!(create, Some((PENSIVE, "fix".into())));

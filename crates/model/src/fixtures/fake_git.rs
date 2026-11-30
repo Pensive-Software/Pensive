@@ -5,7 +5,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::SystemTime,
 };
 
 use anyhow::{Result, bail};
@@ -13,8 +12,8 @@ use gpui::SharedString;
 
 use super::changes;
 use crate::{
-    Branch, Changes, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, FixtureGap,
-    GitBackend, PROJECT_FILE, Repository, Source, Upstream, Version, WorktreeFiles,
+    Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions,
+    FixtureGap, GitBackend, PROJECT_FILE, Repository, Source, Upstream, Version, WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -375,59 +374,47 @@ impl GitBackend for FakeGit {
         Ok(())
     }
 
-    /// Checks out `branch`. The worktree keeps its sample changes whichever branch it's on.
-    fn switch_branch(&self, worktree: &Path, branch: &str) -> Result<()> {
+    /// The worktree keeps its sample changes whichever branch it's on.
+    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()> {
         self.refuse_mid_merge(worktree)?;
         let mut repositories = self.repositories.lock().expect("not poisoned");
-        let repository = repositories
+        let Repository {
+            worktrees,
+            branches,
+            ..
+        } = repositories
             .iter_mut()
             .find(|repository| repository.worktrees.iter().any(|it| it.path == worktree))
             .ok_or_else(|| FixtureGap(format!("{} has no sample", worktree.display())))?;
-        if !repository.branches.iter().any(|it| it.name == branch) {
-            bail!("there's no branch named {branch}");
-        }
-        let elsewhere = repository
-            .worktrees
-            .iter()
-            .find(|it| it.path != worktree && it.branch.as_deref() == Some(branch));
-        if let Some(elsewhere) = elsewhere {
-            bail!("{branch} is checked out at {}", elsewhere.path.display());
-        }
-        let checked_out = repository
-            .worktrees
-            .iter_mut()
-            .find(|it| it.path == worktree)
-            .expect("found above");
-        checked_out.branch = Some(branch.to_owned().into());
+        let (here, elsewhere): (Vec<_>, Vec<_>) =
+            worktrees.iter_mut().partition(|it| it.path == worktree);
+        let here = here.into_iter().next().expect("found above");
+        let branch = match checkout {
+            Checkout::Existing(name) => {
+                if !branches.iter().any(|it| it.name == *name) {
+                    bail!("there's no branch named {name}");
+                }
+                if let Some(other) = elsewhere.iter().find(|it| it.branch.as_ref() == Some(name)) {
+                    bail!("{name} is checked out at {}", other.path.display());
+                }
+                name
+            }
+            Checkout::New(name) => {
+                if name.is_empty() || name.contains(char::is_whitespace) {
+                    bail!("{name:?} isn't a valid branch name");
+                }
+                if branches.iter().any(|it| it.name == *name) {
+                    bail!("a branch named {name} already exists");
+                }
+                branches.push(Branch {
+                    name: name.clone(),
+                    last_commit: here.last_change,
+                });
+                name
+            }
+        };
+        here.branch = Some(branch.clone());
         Ok(())
-    }
-
-    fn create_branch(&self, worktree: &Path, name: &str) -> Result<()> {
-        self.refuse_mid_merge(worktree)?;
-        if name.is_empty() || name.contains(char::is_whitespace) {
-            bail!("{name:?} isn't a valid branch name");
-        }
-        let repository = self.repository(worktree)?;
-        if repository.branches.iter().any(|it| it.name == name) {
-            bail!("a branch named {name} already exists");
-        }
-        let last_commit = repository
-            .worktrees
-            .iter()
-            .find(|it| it.path == worktree)
-            .map_or(SystemTime::UNIX_EPOCH, |it| it.last_change);
-        self.repositories
-            .lock()
-            .expect("not poisoned")
-            .iter_mut()
-            .find(|it| it.root == repository.root)
-            .expect("read above")
-            .branches
-            .push(Branch {
-                name: name.to_owned().into(),
-                last_commit,
-            });
-        self.switch_branch(worktree, name)
     }
 }
 

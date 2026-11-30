@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    ConfigBackend, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, GitBackend, Source,
-    Staging, Version,
+    Checkout, ConfigBackend, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, GitBackend,
+    Source, Staging, Version,
 };
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
@@ -228,7 +228,8 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
         .uncommitted
         .iter()
         .any(|file| file.status() == FileStatus::Conflicted);
-    let created = backend.create_branch(worktree, "contract/new");
+    let new = Checkout::New("contract/new".into());
+    let created = backend.check_out(worktree, &new);
     if conflicted {
         assert!(
             created.is_err(),
@@ -239,17 +240,21 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
     created.unwrap();
     assert_eq!(branch().as_deref(), Some("contract/new"));
     assert!(
-        backend.create_branch(worktree, "contract/new").is_err(),
+        backend.check_out(worktree, &new).is_err(),
         "created a branch whose name is taken"
     );
     let repository = backend.repository(worktree).unwrap();
     let linked = repository.worktrees[1].branch.clone();
     let linked = linked.expect("the linked worktree is on a branch");
     assert!(
-        backend.switch_branch(worktree, &linked).is_err(),
+        backend
+            .check_out(worktree, &Checkout::Existing(linked.clone()))
+            .is_err(),
         "checked out {linked}, which another worktree has"
     );
-    backend.switch_branch(worktree, &first).unwrap();
+    backend
+        .check_out(worktree, &Checkout::Existing(first.clone()))
+        .unwrap();
     assert_eq!(branch(), Some(first));
     let branches = backend.repository(worktree).unwrap().branches;
     assert!(branches.iter().any(|branch| branch.name == "contract/new"));

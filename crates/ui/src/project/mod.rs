@@ -23,7 +23,9 @@ use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window, actions, div, prelude::*,
 };
-use model::{Changes, FileChange, FileKey, Notice, Origin, ProjectId, Projects, Source, Staging};
+use model::{
+    Changes, Checkout, FileChange, FileKey, Notice, Origin, ProjectId, Projects, Source, Staging,
+};
 use strum::VariantArray;
 
 use self::{changes_panel::Timeline, files_panel::FileTree};
@@ -701,21 +703,12 @@ impl ProjectView {
         }
     }
 
-    /// Checks out `branch`, creating it first when `create`, then shows its changes from the
-    /// top. Git's refusal shows in the notices.
-    pub(crate) fn change_branch(
-        &mut self,
-        branch: SharedString,
-        create: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Checks out a branch, then shows its changes from the top. Git's refusal shows in the
+    /// notices.
+    pub(crate) fn check_out(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
         let (project, worktree) = (self.project, self.worktree.clone());
         let change = self.projects.update(cx, |projects, cx| {
-            if create {
-                projects.create_branch(project, &worktree, branch, cx)
-            } else {
-                projects.switch_branch(project, &worktree, branch, cx)
-            }
+            projects.check_out(project, &worktree, checkout, cx)
         });
         cx.spawn(async move |this, cx| {
             if change.await.is_ok() {

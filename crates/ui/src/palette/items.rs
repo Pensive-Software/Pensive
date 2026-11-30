@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use components::{IconName, KeyHint, Leading, PaletteEntry, TrailingText};
 use gpui::SharedString;
-use model::{Project, Work, WorkKind};
+use model::{Checkout, Project, Work, WorkKind};
 use settings::ControlState;
 
 use crate::{age::age, fuzzy::Fuzzy, setting_control::setting_control};
@@ -181,9 +181,9 @@ fn work_item(
         entry = entry.detail(detail);
     }
     let action = match work.kind {
-        WorkKind::Branch => Action::Switch {
+        WorkKind::Branch => Action::CheckOut {
             project: work.project,
-            branch: work.name,
+            checkout: Checkout::Existing(work.name),
         },
         WorkKind::Main | WorkKind::Linked(_) => Action::Open {
             project: work.project,

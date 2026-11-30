@@ -7,10 +7,10 @@ mod results;
 
 use components::{CommandPalette, PaletteChip, PaletteSection};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, SharedString,
-    Subscription, Window, actions, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, Subscription, Window,
+    actions, div, prelude::*,
 };
-use model::{Notice, Notices, ProjectId, Projects};
+use model::{Checkout, Notice, Notices, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
 use settings::{AnySetting, ControlState, Settings};
 
@@ -126,15 +126,10 @@ pub(crate) enum Action {
     Step(&'static str),
     OpenSettings,
     OpenFolder,
-    /// Checks out a branch that isn't checked out anywhere.
-    Switch {
+    /// Checks out a branch that isn't checked out anywhere, or a new one named after the query.
+    CheckOut {
         project: ProjectId,
-        branch: SharedString,
-    },
-    /// Starts a branch named after the query, where the project's main worktree is.
-    CreateBranch {
-        project: ProjectId,
-        name: SharedString,
+        checkout: Checkout,
     },
     /// Goes to the commit message.
     Commit,
@@ -156,15 +151,10 @@ pub enum PaletteEvent {
         category: Option<&'static settings::Category>,
     },
     OpenFolder,
-    /// Shows the project, checked out on `branch`.
-    Switch {
+    /// Shows the project, and checks out the branch there.
+    CheckOut {
         project: ProjectId,
-        branch: SharedString,
-    },
-    /// Shows the project, on a new branch named `name`.
-    CreateBranch {
-        project: ProjectId,
-        name: SharedString,
+        checkout: Checkout,
     },
     /// Closes the palette on the project's commit message.
     Commit,
@@ -351,9 +341,17 @@ impl PaletteView {
     }
 
     /// Ctrl N: the row that creates a branch from the query, wherever it is in the results.
-    fn create_branch(&mut self, _: &CreateBranch, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_create(&mut self, _: &CreateBranch, _: &mut Window, cx: &mut Context<Self>) {
         let mut items = self.results(cx).into_items();
-        let create = items.position(|item| matches!(item.action, Action::CreateBranch { .. }));
+        let create = items.position(|item| {
+            matches!(
+                item.action,
+                Action::CheckOut {
+                    checkout: Checkout::New(_),
+                    ..
+                }
+            )
+        });
         if let Some(index) = create {
             self.activate(index, false, cx);
         }
@@ -392,9 +390,8 @@ impl PaletteView {
             Action::Step(key) => self.step_setting(key, 1, cx),
             Action::OpenSettings => cx.emit(PaletteEvent::OpenSettings { category: None }),
             Action::OpenFolder => cx.emit(PaletteEvent::OpenFolder),
-            Action::Switch { project, branch } => cx.emit(PaletteEvent::Switch { project, branch }),
-            Action::CreateBranch { project, name } => {
-                cx.emit(PaletteEvent::CreateBranch { project, name })
+            Action::CheckOut { project, checkout } => {
+                cx.emit(PaletteEvent::CheckOut { project, checkout })
             }
             Action::Commit => cx.emit(PaletteEvent::Commit),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
@@ -568,7 +565,7 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::confirm_secondary))
-            .on_action(cx.listener(Self::create_branch))
+            .on_action(cx.listener(Self::confirm_create))
             .on_action(cx.listener(Self::dismiss))
             .capture_action(cx.listener(Self::narrow))
             .capture_action(cx.listener(Self::previous_choice))

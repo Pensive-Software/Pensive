@@ -1,7 +1,7 @@
 //! A `GitBackend` that runs the `git` command line.
 
-mod branches;
 mod changes;
+mod checkout;
 mod command;
 mod commit;
 mod files;
@@ -19,7 +19,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, FileKey, FileVersions, GitBackend, Repository, Version, Worktree,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Repository, Version, Worktree,
     WorktreeFiles,
 };
 
@@ -96,12 +96,8 @@ impl GitBackend for GitCli {
         remote::push(self, worktree)
     }
 
-    fn switch_branch(&self, worktree: &Path, branch: &str) -> Result<()> {
-        branches::switch_branch(self, worktree, branch)
-    }
-
-    fn create_branch(&self, worktree: &Path, name: &str) -> Result<()> {
-        branches::create_branch(self, worktree, name)
+    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()> {
+        checkout::check_out(self, worktree, checkout)
     }
 }
 

@@ -8,12 +8,12 @@ mod mocks;
 use components::{RunAction, RunButton, RunChoice, TitleBar, TitleBarProject};
 use gpui::{
     App, Bounds, Context, DisplayId, Entity, FocusHandle, Focusable, MouseButton,
-    PathPromptOptions, Pixels, SharedString, Size, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowOptions, actions, div, prelude::*, px, size, svg,
+    PathPromptOptions, Pixels, Size, Subscription, Task, TitlebarOptions, Window, WindowBounds,
+    WindowDecorations, WindowOptions, actions, div, prelude::*, px, size, svg,
 };
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
-use model::{Notice, Notices, Origin, ProjectId, Projects};
+use model::{Checkout, Notice, Notices, Origin, ProjectId, Projects};
 use theme::{ActiveTheme, Dp, Typeset, dp};
 
 #[cfg(feature = "mocks")]
@@ -313,13 +313,10 @@ impl Pensive {
                 self.close_palette(window, cx);
                 self.open_folder(window, cx);
             }
-            PaletteEvent::Switch {
+            PaletteEvent::CheckOut {
                 project,
-                ref branch,
-            } => self.change_branch(project, branch.clone(), false, window, cx),
-            PaletteEvent::CreateBranch { project, ref name } => {
-                self.change_branch(project, name.clone(), true, window, cx)
-            }
+                ref checkout,
+            } => self.check_out(project, checkout.clone(), window, cx),
             PaletteEvent::Commit => {
                 self.close_palette(window, cx);
                 if let Some((_, view)) = &self.project {
@@ -336,19 +333,18 @@ impl Pensive {
         }
     }
 
-    /// Shows `project` checked out on `branch`, creating the branch first when `create`.
-    fn change_branch(
+    /// Shows `project` and checks out a branch in it.
+    fn check_out(
         &mut self,
         project: ProjectId,
-        branch: SharedString,
-        create: bool,
+        checkout: Checkout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.show_project(project, window, cx);
         self.close_palette(window, cx);
         if let Some((_, view)) = &self.project {
-            view.update(cx, |view, cx| view.change_branch(branch, create, cx));
+            view.update(cx, |view, cx| view.check_out(checkout, cx));
         }
     }
 
