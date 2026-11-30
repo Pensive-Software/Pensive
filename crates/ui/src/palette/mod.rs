@@ -157,7 +157,7 @@ pub enum PaletteEvent {
         category: Option<&'static settings::Category>,
     },
     OpenFolder,
-    /// Shows the project, and checks out the branch there.
+    /// Checks out the branch in the project's worktree already shown, or else in its main one.
     CheckOut {
         project: ProjectId,
         checkout: Checkout,

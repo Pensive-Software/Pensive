@@ -161,8 +161,7 @@ fn setting_item(row: &SettingRow, matches: Vec<Range<usize>>) -> Item {
     }
 }
 
-/// Switching to a branch checks it out in its project's main worktree. Switching to a worktree
-/// shows it.
+/// Switching to a branch checks it out, and switching to a worktree shows it.
 fn work_item(
     query: &Query,
     work: Work,

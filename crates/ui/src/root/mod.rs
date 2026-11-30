@@ -5,7 +5,7 @@
 #[cfg(feature = "mocks")]
 mod mocks;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use components::{RunAction, RunButton, RunChoice, TitleBar, TitleBarProject};
 use gpui::{
@@ -152,9 +152,8 @@ impl Pensive {
     ) {
         if gear.new_window {
             let worktree = self
-                .project
-                .as_ref()
-                .map(|(_, view)| view.read(cx).worktree().to_path_buf());
+                .shown_worktree(cx)
+                .map(|(_, worktree)| worktree.to_path_buf());
             let projects = self.projects.clone();
             open_beside(window, projects, self.project_id(), worktree, true, cx);
         } else if self.settings.is_some() {
@@ -236,11 +235,7 @@ impl Pensive {
         #[cfg(feature = "mocks")]
         self.leave_mocks(cx);
         self.settings = None;
-        let shown = self
-            .project
-            .as_ref()
-            .is_some_and(|(id, view)| *id == project && view.read(cx).worktree() == worktree);
-        if !shown {
+        if self.shown_worktree(cx) != Some((project, &worktree)) {
             let projects = self.projects.clone();
             let view = cx.new(|cx| ProjectView::new(projects, project, worktree, window, cx));
             self.project_gear = Some(cx.subscribe_in(&view, window, Self::use_gear));
@@ -381,7 +376,8 @@ impl Pensive {
         }
     }
 
-    /// Shows `project` and checks out a branch in it.
+    /// Checks out a branch in the worktree shown, or in `project`'s main worktree, which it shows,
+    /// when another project is shown.
     fn check_out(
         &mut self,
         project: ProjectId,
@@ -389,7 +385,13 @@ impl Pensive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_project(project, window, cx);
+        match self.shown_worktree(cx) {
+            Some((shown, worktree)) if shown == project => {
+                let worktree = worktree.to_path_buf();
+                self.show_worktree(project, worktree, window, cx);
+            }
+            _ => self.show_project(project, window, cx),
+        }
         self.close_palette(window, cx);
         if let Some((_, view)) = &self.project {
             view.update(cx, |view, cx| view.check_out(checkout, cx));
@@ -475,11 +477,15 @@ impl Pensive {
         }
     }
 
+    fn shown_worktree<'a>(&self, cx: &'a App) -> Option<(ProjectId, &'a Path)> {
+        let (project, view) = self.project.as_ref()?;
+        Some((*project, view.read(cx).worktree()))
+    }
+
     /// The branch checked out in the worktree shown, which the title bar names.
     fn shown_branch(&self, cx: &App) -> Option<SharedString> {
-        let (id, view) = self.project.as_ref()?;
-        let projects = self.projects.read(cx);
-        projects.branch(*id, view.read(cx).worktree()).cloned()
+        let (project, worktree) = self.shown_worktree(cx)?;
+        self.projects.read(cx).branch(project, worktree).cloned()
     }
 
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> TitleBar {
@@ -947,8 +953,8 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let worktree = view.read_with(cx, |pensive, cx| {
-            let (_, project) = pensive.project.as_ref().unwrap();
-            project.read(cx).worktree().to_path_buf()
+            let (_, worktree) = pensive.shown_worktree(cx).unwrap();
+            worktree.to_path_buf()
         });
         assert_eq!(
             worktree,
@@ -956,6 +962,24 @@ mod tests {
         );
         let branch = view.read_with(cx, |pensive, cx| pensive.shown_branch(cx));
         assert_eq!(branch.as_deref(), Some("feat/palette-scopes"));
+    }
+
+    #[gpui::test]
+    fn a_branch_is_created_in_the_linked_worktree_shown(cx: &mut TestAppContext) {
+        let (view, cx) = pensive_window(cx);
+        let main = current_branch(&view, cx);
+        search_pensive(&view, "palette-scopes", cx);
+        cx.simulate_keystrokes("enter");
+        search_pensive(&view, "feat/brand-new", cx);
+        cx.simulate_keystrokes(&secondary("n"));
+        cx.run_until_parked();
+        let branch = view.read_with(cx, |pensive, cx| pensive.shown_branch(cx));
+        assert_eq!(branch.as_deref(), Some("feat/brand-new"));
+        assert_eq!(
+            current_branch(&view, cx),
+            main,
+            "the main worktree changed branch"
+        );
     }
 
     #[gpui::test]
