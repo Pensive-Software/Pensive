@@ -36,6 +36,9 @@ pub(crate) struct SettingRow {
     pub section: &'static str,
     pub setting: &'static dyn AnySetting,
     pub state: ControlState,
+    /// The scope `state` was read in.
+    pub shown: Scope,
+    /// The scope using the row changes.
     pub scope: Scope,
 }
 
@@ -491,6 +494,7 @@ mod tests {
                 section: "Command palette",
                 setting,
                 state: ControlState::Toggle(true),
+                shown: Scope::Everywhere,
                 scope: Scope::Everywhere,
             })
             .collect();

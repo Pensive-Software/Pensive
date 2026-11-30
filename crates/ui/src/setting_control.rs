@@ -5,14 +5,17 @@ use gpui::{AnyElement, App, IntoElement};
 use settings::{AnySetting, ControlState, Scope, Settings};
 use strum::VariantArray;
 
-/// The control for `setting`. Using it changes the setting in `scope`, and so does the wheel once
-/// the pointer rests on a control with ordered values.
+/// The control for `setting`, whose `state` was read in `shown`. Using it changes the setting in
+/// `scope`, and so does the wheel once the pointer rests on a control with ordered values.
 pub(crate) fn setting_control(
     setting: &'static dyn AnySetting,
     state: &ControlState,
+    shown: Scope,
     scope: Scope,
 ) -> AnyElement {
-    let edit = move |cx: &mut App, change: &dyn Fn(&mut App)| Settings::edit_in(scope, cx, change);
+    let edit = move |cx: &mut App, change: &dyn Fn(&mut App)| {
+        shown.while_reading(cx, |cx| Settings::edit_in(scope, cx, change))
+    };
     let id = setting.key();
     let control = match state {
         ControlState::Toggle(on) => {
