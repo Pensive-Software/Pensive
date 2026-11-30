@@ -6,7 +6,7 @@ use gpui::{App, Global, Pixels, SharedString};
 use settings::{AnySetting, Category, Choice, Control, Page, Scope, Setting, Settings};
 use strum::VariantArray;
 
-use crate::{ActiveTheme, BUILT_IN, Density, DensityPreset, Theme, UserThemes, dp, theme::BuiltIn};
+use crate::{BUILT_IN, Density, DensityPreset, Theme, UserThemes, dp, theme::BuiltIn};
 
 pub static APPEARANCE: Category = Category::new("Appearance", "Theme, size and fonts");
 
@@ -53,9 +53,17 @@ pub fn copy_of_theme(cx: &App) -> (String, String) {
         .expect("some count is free");
     let text = format!(
         "# A copy of {}. Set palette entries, roles and fonts here to change it.\nextends = \"{key}\"\n",
-        cx.theme().name
+        theme_name(cx)
     );
     (name, text)
+}
+
+/// The name of the theme the scope reads go through uses.
+pub fn theme_name(cx: &App) -> SharedString {
+    let key = THEME.get(cx);
+    themes(cx)
+        .find(|(other, _)| *other == key)
+        .map_or(key, |(_, name)| name)
 }
 
 /// Uses the theme called `key`.
@@ -78,9 +86,9 @@ fn themes(cx: &App) -> impl Iterator<Item = (SharedString, SharedString)> {
 /// The themes whose code colors read well on the current theme, then the others, each under
 /// what it was made for and with a warning.
 fn code_colors(cx: &App) -> Vec<Choice<Option<SharedString>>> {
-    let colors = &cx.theme().colors;
     let no_user_themes = UserThemes::default();
     let user_themes = cx.try_global::<UserThemes>().unwrap_or(&no_user_themes);
+    let colors = &Theme::named(&THEME.get(cx), user_themes).0.colors;
     let mut choices: Vec<_> = themes(cx)
         .map(|(key, name)| {
             let code = Theme::named(&key, user_themes).0.colors;

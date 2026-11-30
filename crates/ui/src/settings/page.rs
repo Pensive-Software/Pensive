@@ -125,7 +125,7 @@ impl SettingsView {
             setting.key(),
             setting.name(),
             setting.description(),
-            setting_control(setting, &setting.state(cx), scope),
+            setting_control(setting, &setting.state(cx), scope, scope),
         )
         .matches(hit.map(|hit| hit.matches.clone()).unwrap_or_default())
         .note(note)
