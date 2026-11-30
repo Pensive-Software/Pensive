@@ -1,4 +1,5 @@
-//! The user's settings file, as its text and as checked values, and every declared setting.
+//! The user's settings file and each project's, as their text and as checked values, and every
+//! declared setting.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -8,7 +9,7 @@ use std::{
 use gpui::{App, Global, SharedString, UpdateGlobal};
 use toml_edit::{DocumentMut, Item, TableLike};
 
-use crate::{AnySetting, Page};
+use crate::{AnySetting, Page, Scope};
 
 #[derive(Default)]
 pub struct Settings {
@@ -16,9 +17,12 @@ pub struct Settings {
     declared: Vec<(Page, &'static dyn AnySetting)>,
     /// Keys that a second setting tried to declare.
     clashes: BTreeSet<&'static str>,
-    source: String,
-    /// The values in `source` that are valid for a declared setting, by its dotted key.
-    values: HashMap<&'static str, toml::Value>,
+    /// The user's settings file, which applies everywhere.
+    user: File,
+    /// Each project's settings file, over the user's, by the project's id.
+    projects: HashMap<usize, File>,
+    /// Where edits go.
+    editing: Scope,
     /// The actions at the foot of each select's menu, by the setting's key.
     actions: HashMap<&'static str, Vec<SelectAction>>,
 }
@@ -33,6 +37,14 @@ pub struct SelectAction {
 }
 
 impl Global for Settings {}
+
+/// A settings file's text, and the values in it that are valid for a declared setting, by dotted
+/// key.
+#[derive(Default)]
+struct File {
+    source: String,
+    values: HashMap<&'static str, toml::Value>,
+}
 
 /// How the settings and theme files report a value they can't use. `key` is its dotted path.
 pub fn bad_value(key: &str, reason: impl std::fmt::Display) -> String {
@@ -82,63 +94,92 @@ impl Settings {
             .find(|setting| setting.key() == key)
     }
 
-    /// The file's text, with any changes made in the app.
+    /// The user's file's text, with any changes made in the app.
     pub fn source(&self) -> &str {
-        &self.source
+        &self.user.source
     }
 
-    /// Reads `source` as the settings file and returns what's wrong with it. When it isn't valid
-    /// TOML, the values stay as they were.
+    /// The text of `project`'s file, with any changes made in the app, once it has one.
+    pub fn project_source(&self, project: usize) -> Option<&str> {
+        Some(&self.projects.get(&project)?.source)
+    }
+
+    /// Reads `source` as the user's settings file and returns what's wrong with it. When it isn't
+    /// valid TOML, the values stay as they were.
     pub fn load(source: &str, cx: &mut App) -> Vec<String> {
         cx.default_global::<Settings>();
-        Settings::update_global(cx, |settings, cx| settings.read_source(source, cx))
+        Settings::update_global(cx, |settings, cx| {
+            let mut problems: Vec<String> = settings
+                .clashes
+                .iter()
+                .map(|key| format!("Two settings are declared with the key `{key}`"))
+                .collect();
+            let mut file = std::mem::take(&mut settings.user);
+            problems.extend(settings.read(&mut file, source, cx));
+            settings.user = file;
+            problems
+        })
     }
 
-    fn read_source(&mut self, source: &str, cx: &App) -> Vec<String> {
-        self.source = source.to_string();
-        let mut problems: Vec<String> = self
-            .clashes
-            .iter()
-            .map(|key| format!("Two settings are declared with the key `{key}`"))
-            .collect();
+    /// Reads `source` as `project`'s settings file, over the user's, and returns what's wrong with
+    /// it.
+    pub fn load_project(project: usize, source: &str, cx: &mut App) -> Vec<String> {
+        cx.default_global::<Settings>();
+        Settings::update_global(cx, |settings, cx| {
+            let mut file = settings.projects.remove(&project).unwrap_or_default();
+            let problems = settings.read(&mut file, source, cx);
+            settings.projects.insert(project, file);
+            problems
+        })
+    }
+
+    /// Where edits go. Everywhere unless the Settings window shows a project's settings.
+    pub fn editing(&self) -> Scope {
+        self.editing
+    }
+
+    /// Makes edits go to `scope`.
+    pub fn edit_in(scope: Scope, cx: &mut App) {
+        if cx.default_global::<Settings>().editing != scope {
+            Settings::update_global(cx, |settings, _| settings.editing = scope);
+        }
+    }
+
+    /// Keeps `source` in `file`, and its values when it's valid TOML.
+    fn read(&self, file: &mut File, source: &str, cx: &App) -> Vec<String> {
+        file.source = source.to_string();
+        let mut problems = Vec::new();
         match source.parse::<toml::Table>() {
             Ok(table) => {
                 let mut values = HashMap::new();
                 self.read_table(table, "", &mut values, &mut problems, cx);
-                self.values = values;
+                file.values = values;
             }
             Err(error) => problems.push(error.to_string()),
         }
         problems
     }
 
-    pub(crate) fn value(&self, key: &str) -> Option<&toml::Value> {
-        self.values.get(key)
+    /// `key`'s value as `scope` sees it: a project's own value, or else the user's.
+    pub(crate) fn value(&self, scope: Scope, key: &str) -> Option<&toml::Value> {
+        self.own_value(scope, key)
+            .or_else(|| self.user.values.get(key))
     }
 
-    /// Sets `key` to `value`, or removes it for `None`, in the values and in the file's text. While
-    /// the text isn't valid TOML the change stays in memory, so the file is left for the user to
-    /// fix.
-    pub(crate) fn edit(&mut self, key: &'static str, value: Option<toml::Value>) {
-        match &value {
-            Some(value) => self.values.insert(key, value.clone()),
-            None => self.values.remove(key),
-        };
-        let Ok(mut document) = self.source.parse::<DocumentMut>() else {
-            return;
-        };
-        let root = document.as_table_mut();
-        match value {
-            Some(value) => {
-                if let Ok(value) = value.to_string().parse() {
-                    write_item(root, key, value);
-                }
-            }
-            None => {
-                remove_item(root, key);
-            }
+    /// `key`'s value in `scope`'s own file, without falling back to the user's.
+    pub(crate) fn own_value(&self, scope: Scope, key: &str) -> Option<&toml::Value> {
+        match scope {
+            Scope::Everywhere => self.user.values.get(key),
+            Scope::Project(project) => self.projects.get(&project)?.values.get(key),
         }
-        self.source = document.to_string();
+    }
+
+    /// Sets `key` to `value`, or removes it for `None`, in `scope`'s file.
+    pub(crate) fn edit(&mut self, scope: Scope, key: &'static str, value: Option<toml::Value>) {
+        match scope {
+            Scope::Everywhere => self.user.edit(key, value),
+            Scope::Project(project) => self.projects.entry(project).or_default().edit(key, value),
+        }
     }
 
     /// Adds the entries of `table` that are valid settings to `values`, and reports the others in
@@ -171,6 +212,32 @@ impl Settings {
                 (None, _) => problems.push(format!("`{path}` isn't a setting")),
             }
         }
+    }
+}
+
+impl File {
+    /// Sets `key` to `value`, or removes it for `None`, in the values and in the text. While the
+    /// text isn't valid TOML the change stays in memory, so the file is left for the user to fix.
+    fn edit(&mut self, key: &'static str, value: Option<toml::Value>) {
+        match &value {
+            Some(value) => self.values.insert(key, value.clone()),
+            None => self.values.remove(key),
+        };
+        let Ok(mut document) = self.source.parse::<DocumentMut>() else {
+            return;
+        };
+        let root = document.as_table_mut();
+        match value {
+            Some(value) => {
+                if let Ok(value) = value.to_string().parse() {
+                    write_item(root, key, value);
+                }
+            }
+            None => {
+                remove_item(root, key);
+            }
+        }
+        self.source = document.to_string();
     }
 }
 
@@ -291,7 +358,9 @@ mod tests {
             ],
             ..Default::default()
         };
-        let problems = settings.read_source(source, cx);
+        let mut file = File::default();
+        let problems = settings.read(&mut file, source, cx);
+        settings.user = file;
         (settings, problems)
     }
 
@@ -299,7 +368,7 @@ mod tests {
     fn edited(source: &str, edits: &[(&'static str, Option<toml::Value>)], cx: &App) -> String {
         let (mut settings, _) = settings(source, cx);
         for (key, value) in edits {
-            settings.edit(key, value.clone());
+            settings.edit(Scope::Everywhere, key, value.clone());
         }
         settings.source().to_string()
     }
@@ -317,8 +386,18 @@ mod tests {
                 "#,
                 cx,
             );
-            assert_eq!(settings.value("density").unwrap().as_str(), Some("dense"));
-            assert!(settings.value("palette.active_days").is_none());
+            assert_eq!(
+                settings
+                    .value(Scope::Everywhere, "density")
+                    .unwrap()
+                    .as_str(),
+                Some("dense")
+            );
+            assert!(
+                settings
+                    .value(Scope::Everywhere, "palette.active_days")
+                    .is_none()
+            );
             assert_eq!(problems.len(), 2);
             assert!(problems[0].starts_with("`palette.show_tab` isn't a setting"));
             assert!(problems[1].starts_with("`palette.active_days` is ignored because"));
@@ -329,8 +408,12 @@ mod tests {
     fn values_outside_the_choices_are_reported_like_bad_values(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let (settings, problems) = settings("[palette]\nscrim = 999\nopacity = 0\n", cx);
-            assert!(settings.value("palette.scrim").is_none());
-            assert!(settings.value("palette.opacity").is_none());
+            assert!(settings.value(Scope::Everywhere, "palette.scrim").is_none());
+            assert!(
+                settings
+                    .value(Scope::Everywhere, "palette.opacity")
+                    .is_none()
+            );
             assert_eq!(
                 problems,
                 [
@@ -346,7 +429,9 @@ mod tests {
         cx.update(|cx| {
             let (settings, problems) = settings("[palette]\nactive_days = 12\n", cx);
             assert!(problems.is_empty(), "{problems:?}");
-            let days = settings.value("palette.active_days").unwrap();
+            let days = settings
+                .value(Scope::Everywhere, "palette.active_days")
+                .unwrap();
             assert_eq!(days.as_integer(), Some(12));
         });
     }
@@ -355,7 +440,11 @@ mod tests {
     fn a_quoted_key_with_a_dot_isnt_the_setting(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let (settings, problems) = settings("\"palette.show_tabs\" = false\n", cx);
-            assert!(settings.value("palette.show_tabs").is_none());
+            assert!(
+                settings
+                    .value(Scope::Everywhere, "palette.show_tabs")
+                    .is_none()
+            );
             assert_eq!(problems, ["`palette.show_tabs` isn't a setting"]);
         });
     }
@@ -398,9 +487,17 @@ mod tests {
     fn invalid_toml_keeps_the_last_good_values(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let (mut settings, _) = settings("density = \"dense\"", cx);
-            let problems = settings.read_source("density = ", cx);
+            let mut file = std::mem::take(&mut settings.user);
+            let problems = settings.read(&mut file, "density = ", cx);
+            settings.user = file;
             assert_eq!(problems.len(), 1);
-            assert_eq!(settings.value("density").unwrap().as_str(), Some("dense"));
+            assert_eq!(
+                settings
+                    .value(Scope::Everywhere, "density")
+                    .unwrap()
+                    .as_str(),
+                Some("dense")
+            );
         });
     }
 
@@ -408,14 +505,18 @@ mod tests {
     fn edits_keep_comments_and_add_tables(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let (mut settings, _) = settings("# Mine\ndensity = \"dense\" # for the laptop\n", cx);
-            settings.edit("density", Some("calm".into()));
-            settings.edit("palette.show_tabs", Some(false.into()));
+            settings.edit(Scope::Everywhere, "density", Some("calm".into()));
+            settings.edit(Scope::Everywhere, "palette.show_tabs", Some(false.into()));
             assert_eq!(
                 settings.source(),
                 "# Mine\ndensity = \"calm\" # for the laptop\n\n[palette]\nshow_tabs = false\n"
             );
-            settings.edit("palette.show_tabs", None);
-            assert!(settings.value("palette.show_tabs").is_none());
+            settings.edit(Scope::Everywhere, "palette.show_tabs", None);
+            assert!(
+                settings
+                    .value(Scope::Everywhere, "palette.show_tabs")
+                    .is_none()
+            );
             assert_eq!(
                 settings.source(),
                 "# Mine\ndensity = \"calm\" # for the laptop\n"
@@ -472,7 +573,7 @@ mod tests {
             ] {
                 let text = edited(source, &write, cx);
                 let (settings, _) = settings(&text, cx);
-                let value = settings.value("palette.show_tabs");
+                let value = settings.value(Scope::Everywhere, "palette.show_tabs");
                 assert_eq!(value.and_then(toml::Value::as_bool), Some(false), "{text}");
             }
         });
@@ -492,9 +593,15 @@ mod tests {
     fn edits_to_a_broken_file_stay_in_memory(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let (mut settings, _) = settings("density = ", cx);
-            settings.edit("density", Some("dense".into()));
+            settings.edit(Scope::Everywhere, "density", Some("dense".into()));
             assert_eq!(settings.source(), "density = ");
-            assert_eq!(settings.value("density").unwrap().as_str(), Some("dense"));
+            assert_eq!(
+                settings
+                    .value(Scope::Everywhere, "density")
+                    .unwrap()
+                    .as_str(),
+                Some("dense")
+            );
         });
     }
 }

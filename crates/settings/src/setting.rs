@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui::{App, SharedString, UpdateGlobal};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::Settings;
+use crate::{Scope, Settings};
 
 /// A group of pages, such as Appearance, declared as a `static` in the crate that owns it.
 #[derive(Debug, PartialEq, Eq)]
@@ -198,22 +198,35 @@ pub enum ControlState {
 }
 
 impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
-    /// The user's value, or the default when they haven't set one or it isn't valid.
+    /// The value in the scope reads go through: the project's, else the user's, else the default
+    /// when neither sets a valid one.
     pub fn get(&self, cx: &App) -> T {
+        self.get_in(Scope::reading(cx), cx)
+    }
+
+    fn get_in(&self, scope: Scope, cx: &App) -> T {
         cx.try_global::<Settings>()
-            .and_then(|settings| settings.value(self.key))
+            .and_then(|settings| settings.value(scope, self.key))
             .and_then(|value| value.clone().try_into().ok())
             .unwrap_or_else(|| self.default.clone())
     }
 
-    /// Changes the value. Setting the default removes the key, so the file only holds changes. A
-    /// value TOML can't hold, such as `None`, removes it too, which leaves the default.
+    /// What the value falls back to in `scope` when its own file doesn't set it.
+    fn underneath(&self, scope: Scope, cx: &App) -> T {
+        match scope {
+            Scope::Everywhere => self.default.clone(),
+            Scope::Project(_) => self.get_in(Scope::Everywhere, cx),
+        }
+    }
+
+    /// Changes the value where edits go. Setting what it would fall back to removes the key, so
+    /// each file only holds changes. A value TOML can't hold, such as `None`, removes it too.
     pub fn set(&self, value: T, cx: &mut App) {
-        let value = (value != self.default)
+        let scope = cx.default_global::<Settings>().editing();
+        let value = (value != self.underneath(scope, cx))
             .then(|| toml::Value::try_from(value).ok())
             .flatten();
-        cx.default_global::<Settings>();
-        Settings::update_global(cx, |settings, _| settings.edit(self.key, value));
+        Settings::update_global(cx, |settings, _| settings.edit(scope, self.key, value));
     }
 
     /// What a control shows for `value`: a choice's label, or the value as written.
@@ -293,7 +306,8 @@ pub trait AnySetting: Sync {
     fn note(&self, cx: &App) -> Option<Note>;
     /// Runs the action at `index` at the foot of a select's menu.
     fn run_action(&self, index: usize, cx: &mut App);
-    /// Goes back to the default, which removes the key from the file.
+    /// Goes back to what the value falls back to where edits go, which removes the key from that
+    /// file.
     fn reset(&self, cx: &mut App);
     /// Whether the file can give this setting `value`, and why not.
     fn check(&self, value: &toml::Value, cx: &App) -> Result<(), String>;
@@ -359,7 +373,13 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
     }
 
     fn changed_from(&self, cx: &App) -> Option<SharedString> {
-        (self.get(cx) != self.default).then(|| self.label(&self.default, cx))
+        let scope = cx.try_global::<Settings>()?.editing();
+        let underneath = self.underneath(scope, cx);
+        let changed = match scope {
+            Scope::Everywhere => self.get_in(scope, cx) != underneath,
+            Scope::Project(_) => cx.global::<Settings>().own_value(scope, self.key).is_some(),
+        };
+        changed.then(|| self.label(&underneath, cx))
     }
 
     fn note(&self, cx: &App) -> Option<Note> {
@@ -381,7 +401,8 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
     }
 
     fn reset(&self, cx: &mut App) {
-        self.set(self.default.clone(), cx);
+        let scope = cx.default_global::<Settings>().editing();
+        self.set(self.underneath(scope, cx), cx);
     }
 
     fn check(&self, value: &toml::Value, cx: &App) -> Result<(), String> {
@@ -501,6 +522,40 @@ mod tests {
             assert_eq!(actions, [("copy", "Copy".into())]);
             FONT.run_action(0, cx);
             assert!(ran.get());
+        });
+    }
+
+    #[gpui::test]
+    fn a_project_reads_its_own_value_then_the_users(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            STEPS.set(1, cx);
+            Settings::edit_in(Scope::Project(7), cx);
+            STEPS.set(3, cx);
+            Scope::Project(7).read(cx);
+            assert_eq!(STEPS.get(cx), 3);
+            Scope::Project(8).read(cx);
+            assert_eq!(STEPS.get(cx), 1);
+            Scope::Everywhere.read(cx);
+            assert_eq!(STEPS.get(cx), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn an_edit_in_a_project_keeps_only_what_differs_from_the_users(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            STEPS.set(1, cx);
+            Settings::edit_in(Scope::Project(7), cx);
+            Scope::Project(7).read(cx);
+            STEPS.set(3, cx);
+            let settings = cx.global::<Settings>();
+            assert_eq!(settings.project_source(7), Some("steps = 3\n"));
+            assert_eq!(settings.source(), "steps = 1\n");
+            assert_eq!(STEPS.changed_from(cx), Some("1".into()));
+
+            STEPS.reset(cx);
+            assert_eq!(STEPS.get(cx), 1);
+            assert_eq!(STEPS.changed_from(cx), None);
+            assert_eq!(cx.global::<Settings>().project_source(7), Some(""));
         });
     }
 

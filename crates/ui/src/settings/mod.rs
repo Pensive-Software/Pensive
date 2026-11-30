@@ -26,7 +26,7 @@ pub(crate) use mocks::mocks;
 use model::Notice;
 use outline::outline;
 use search::search;
-use settings::Settings;
+use settings::{Scope, Settings};
 use theme::{ActiveTheme, Density, Dp, dp};
 
 use crate::{
@@ -760,6 +760,10 @@ fn column(
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The rows show the settings edits go to, which may not be the window's project.
+        cx.try_global::<Settings>()
+            .map_or(Scope::Everywhere, Settings::editing)
+            .read(cx);
         let outline = outline(cx);
         self.track(window, cx);
         self.show_pending(window, cx);
