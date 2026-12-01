@@ -1,11 +1,14 @@
 //! The settings sidebar: the category rail with the gear at its foot, the search field, and the
 //! current category's pages, with the settings of the page being read under it.
 
-use components::{Icon, IconName, Kbd, NavItem, NavList, Rail, RailButton, RailItem};
+use components::{
+    Icon, IconName, Kbd, NavItem, NavList, Rail, RailButton, RailItem, SegmentedControl,
+};
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Focusable, Window, deferred, div, ease_out_quint,
     prelude::*,
 };
+use settings::Scope;
 use theme::{ActiveTheme, IconSize, Typeset};
 
 use super::{CATEGORY_IN, CATEGORY_OUT, SettingsView, Spot, Tool, outline::Category, search::Hits};
@@ -128,6 +131,27 @@ impl SettingsView {
                 view.hovered = index;
                 cx.notify();
             }))
+    }
+
+    /// Switches between the user's settings and the window's project's, when it shows a project.
+    pub(super) fn scope_switch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (id, name) = self.project.clone()?;
+        let project = Scope::Project(id);
+        let selected = usize::from(self.scope == project);
+        let switch = SegmentedControl::new("scope", ["Everywhere".into(), name], selected)
+            .fill()
+            .on_select(view_callback_with(
+                cx,
+                move |view: &mut Self, index, _, cx| {
+                    let scope = if index == 1 {
+                        project
+                    } else {
+                        Scope::Everywhere
+                    };
+                    view.show_scope(scope, cx);
+                },
+            ));
+        Some(div().mx_2p5().mb_2p5().child(switch).into_any_element())
     }
 
     pub(super) fn search_field(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

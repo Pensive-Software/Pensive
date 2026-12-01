@@ -6,7 +6,7 @@ use components::{
 };
 use gpui::{AnyElement, App, Context, SharedString, div, prelude::*};
 use model::Desktop;
-use settings::{AnySetting, Note};
+use settings::{AnySetting, Note, Settings};
 use theme::{ActiveTheme, HAIRLINE, IconSize, Typeset, dp};
 
 use super::{
@@ -109,7 +109,10 @@ impl SettingsView {
         )))
     }
 
-    fn row(setting: &'static dyn AnySetting, hit: Option<&Hit>, cx: &App) -> SettingRow {
+    /// `setting`'s row in the scope shown, tagged with the project's name when the project changes
+    /// it.
+    fn row(&self, setting: &'static dyn AnySetting, hit: Option<&Hit>, cx: &App) -> SettingRow {
+        let scope = self.scope;
         let (note, file, warning) = match setting.note(cx) {
             Some(Note::Info(note)) => (Some(note), None, None),
             Some(Note::File { label, path }) => (Some(label), Some(path), None),
@@ -117,17 +120,19 @@ impl SettingsView {
             None => (None, None, None),
         };
         let desktop = Desktop::global(cx);
+        let changed = setting.changed_from(cx);
         let row = SettingRow::new(
             setting.key(),
             setting.name(),
             setting.description(),
-            setting_control(setting, &setting.state(cx)),
+            setting_control(setting, &setting.state(cx), scope, scope),
         )
         .matches(hit.map(|hit| hit.matches.clone()).unwrap_or_default())
         .note(note)
         .warning(warning)
-        .changed_from(setting.changed_from(cx))
-        .on_reset(move |_, cx| setting.reset(cx));
+        .tag(self.project_name().filter(|_| changed.is_some()))
+        .changed_from(changed)
+        .on_reset(move |_, cx| Settings::edit_in(scope, cx, |cx| setting.reset(cx)));
         match file {
             Some(path) => row.link(
                 desktop.shown(&path),
@@ -162,7 +167,7 @@ impl SettingsView {
                 let rows = page.settings.iter().enumerate().map(|(place, setting)| {
                     div()
                         .relative()
-                        .child(Self::row(*setting, None, cx))
+                        .child(self.row(*setting, None, cx))
                         .when(tracked, |row| row.child(self.setting_marker(spot, place)))
                 });
                 let block = div()
@@ -211,7 +216,7 @@ impl SettingsView {
             )];
         }
         let card = |id: &'static str, hits: &[&Hit], cx: &App| {
-            Card::new(id).rows(hits.iter().map(|hit| Self::row(hit.setting, Some(hit), cx)))
+            Card::new(id).rows(hits.iter().map(|hit| self.row(hit.setting, Some(hit), cx)))
         };
         let mut blocks = Vec::new();
         if !hits.here.is_empty() {

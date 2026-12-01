@@ -8,7 +8,7 @@ use gpui::{
 };
 use theme::{ActiveTheme, IconSize, Typeset, dp};
 
-use crate::{Callback, Icon, IconButton, IconName, callback, tooltip::text_tooltip};
+use crate::{Callback, Icon, IconButton, IconName, Tag, callback, tooltip::text_tooltip};
 
 /// A link at the end of a row's note.
 struct Link {
@@ -21,6 +21,7 @@ struct Link {
 pub struct SettingRow {
     id: ElementId,
     name: SharedString,
+    tag: Option<SharedString>,
     description: SharedString,
     matches: Vec<Range<usize>>,
     control: AnyElement,
@@ -41,6 +42,7 @@ impl SettingRow {
         Self {
             id: id.into(),
             name: name.into(),
+            tag: None,
             description: description.into(),
             matches: Vec::new(),
             control: control.into_any_element(),
@@ -50,6 +52,12 @@ impl SettingRow {
             default: None,
             on_reset: None,
         }
+    }
+
+    /// Tags the name with `tag`, such as the project whose settings change the value.
+    pub fn tag(mut self, tag: Option<SharedString>) -> Self {
+        self.tag = tag;
+        self
     }
 
     /// Byte ranges of the name that matched a search.
@@ -131,9 +139,13 @@ impl RenderOnce for SettingRow {
                     .min_w_0()
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .typeset(density.body)
                             .text_color(colors.text)
-                            .child(name),
+                            .child(name)
+                            .children(self.tag.map(Tag::new)),
                     )
                     .child(
                         div()
@@ -227,6 +239,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             "Calm has larger text and 30 px rows",
                             SegmentedControl::new("density-control", ["Calm", "Dense"], Some(1)),
                         )
+                        .tag(Some("pensive".into()))
                         .changed_from(Some("Calm".into()))
                         .on_reset(|_, _| {})
                         .into_any_element(),
