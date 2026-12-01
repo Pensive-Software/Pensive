@@ -592,27 +592,11 @@ impl Projects {
         } else {
             "Couldn't unstage"
         };
-        let worktree = worktree.to_path_buf();
-        self.writes.push(
-            async move |this, cx| {
-                let path = worktree.clone();
-                let Ok(write) = this.update(cx, |this, cx| {
-                    this.git.call(
-                        title,
-                        move |git| git.set_staged(&path, &pathspecs, staged),
-                        cx,
-                    )
-                }) else {
-                    return;
-                };
-                // The backend reports a write Git refused. The read shows what Git has either way.
-                write.await.ok();
-                if let Ok(read) = this.update(cx, |this, cx| this.read_changes(worktree, cx)) {
-                    read.await.ok();
-                }
-            },
-            cx,
-        );
+        // A refusal is reported, and the read after it shows what Git has either way.
+        self.write(worktree, title, cx, move |git, worktree| {
+            git.set_staged(worktree, &pathspecs, staged)
+        })
+        .detach();
     }
 
     /// Commits what's staged in `worktree` with `message`. A failure, such as nothing staged, is
