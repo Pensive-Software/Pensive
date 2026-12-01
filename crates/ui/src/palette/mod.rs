@@ -18,7 +18,7 @@ use settings::{AnySetting, ControlState, Scope, Settings};
 
 use crate::{
     key_binding,
-    project::Control,
+    project::SyncAction,
     text_editing,
     text_input::{Changed, TextInput},
     view_callback, view_callback_with,
@@ -138,7 +138,7 @@ pub(crate) enum Action {
     /// Goes to the commit message.
     Commit,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
-    Sync(Control),
+    Sync(SyncAction),
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
     NotWired(&'static str),
     /// Nothing, for a row with no second action.
@@ -165,7 +165,7 @@ pub enum PaletteEvent {
     /// Closes the palette on the project's commit message.
     Commit,
     /// Closes the palette and fetches, pulls or pushes the project.
-    Sync(Control),
+    Sync(SyncAction),
     Dismiss,
 }
 
@@ -415,7 +415,7 @@ impl PaletteView {
                 cx.emit(PaletteEvent::CheckOut { project, checkout })
             }
             Action::Commit => cx.emit(PaletteEvent::Commit),
-            Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
+            Action::Sync(action) => cx.emit(PaletteEvent::Sync(action)),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {
                 Notices::post(Notice::not_wired(what), cx);

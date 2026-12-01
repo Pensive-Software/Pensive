@@ -373,10 +373,10 @@ impl Pensive {
                     view.update(cx, |view, cx| view.focus_commit_message(window, cx));
                 }
             }
-            PaletteEvent::Sync(control) => {
+            PaletteEvent::Sync(action) => {
                 self.close_palette(window, cx);
                 if let Some((_, view)) = &self.project {
-                    view.update(cx, |view, cx| view.sync(control, cx));
+                    view.update(cx, |view, cx| view.sync(action, cx));
                 }
             }
             PaletteEvent::Dismiss => self.close_palette(window, cx),
