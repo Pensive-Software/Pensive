@@ -19,11 +19,49 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Repository, Version, Worktree,
-    WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, Version,
+    Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
+
+/// The key in a repository's Git config that holds its project id.
+const PROJECT_ID: &str = "pensive.project";
+
+/// What tells the repository at `root` apart. Each part Git can't give is left out: a missing id,
+/// no commits yet, or no remotes.
+fn identity(git: &GitCli, root: &Path) -> Identity {
+    let text = |args: &[&str]| {
+        git.git(root, args)
+            .ok()
+            .map(|output| String::from_utf8_lossy(&output).into_owned())
+    };
+    let id = text(&["config", "--local", "--get", PROJECT_ID])
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty());
+    let shallow = text(&["rev-parse", "--is-shallow-repository"])
+        .is_some_and(|shallow| shallow.trim() == "true");
+    let first_commits = match shallow {
+        true => Vec::new(),
+        false => text(&["rev-list", "--max-parents=0", "HEAD"])
+            .map(|commits| commits.lines().map(String::from).collect())
+            .unwrap_or_default(),
+    };
+    let remotes = text(&["config", "--get-regexp", r"^remote\..*\.url$"])
+        .map(|remotes| {
+            remotes
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .map(|(_, url)| model::remote_key(url))
+                .collect()
+        })
+        .unwrap_or_default();
+    Identity {
+        id,
+        first_commits,
+        remotes,
+    }
+}
 use crate::{find::Finder, parse::ListedWorktree};
 
 /// Runs the `git` command line, with the Git it finds on first use.
@@ -47,8 +85,14 @@ impl GitBackend for GitCli {
         Ok(Repository {
             worktrees: worktrees(self, &root, listed)?,
             branches: branches(self, &root)?,
+            identity: identity(self, &root),
             root,
         })
+    }
+
+    fn set_project_id(&self, path: &Path, id: &str) -> Result<()> {
+        self.git(path, &["config", "--local", PROJECT_ID, id])?;
+        Ok(())
     }
 
     fn changes(&self, worktree: &Path, earlier: usize) -> Result<Changes> {
@@ -74,6 +118,10 @@ impl GitBackend for GitCli {
 
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()> {
         changes::write_file(worktree, path, text)
+    }
+
+    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<(String, String)>> {
+        files::toml_files(&worktree.join(folder))
     }
 
     fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()> {
@@ -650,6 +698,24 @@ mod tests {
         assert_eq!(fs::read_to_string(&script).unwrap(), "echo new\n");
         let mode = fs::metadata(&script).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn toml_files_follow_links_and_leave_out_what_cant_be_read() {
+        let repo = Repo::new();
+        repo.write("shared/b.toml", "b\n");
+        repo.write("shared/notes.md", "no\n");
+        repo.write("shared/folder.toml/inside.toml", "no\n");
+        repo.write("elsewhere", "a\n");
+        let folder = repo.path().join("shared");
+        fs::write(folder.join("bad.toml"), [0xff]).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", folder.join("a.toml")).unwrap();
+        let files = GitCli::from_env()
+            .toml_files(&repo.path(), Path::new("shared"))
+            .unwrap();
+        let expected = [("a", "a\n"), ("b", "b\n")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(files, expected);
     }
 
     #[test]

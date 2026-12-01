@@ -15,6 +15,7 @@ use crate::{
 /// staged, commit, push, and create and switch branches.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
+    every_worktree_reads_the_project_id(backend, worktree);
     a_written_file_reads_back(backend, worktree);
     uncommitted_versions_match_the_files(backend, worktree);
     commit_versions_match_the_changes(backend, worktree);
@@ -24,6 +25,8 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
+    // Last, as the files it writes stay.
+    a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
@@ -32,6 +35,7 @@ pub fn config(backend: &dyn ConfigBackend) {
     nothing_stored_reads_as_empty(backend);
     written_settings_read_back(backend);
     a_written_theme_reads_back_and_is_never_replaced(backend);
+    a_project_file_is_replaced_by_each_write(backend);
 }
 
 fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
@@ -46,6 +50,28 @@ fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
     for listed in &repository.worktrees {
         let root = backend.repository(&listed.path).unwrap().root;
         assert_eq!(root, repository.root, "from {}", listed.path.display());
+    }
+}
+
+fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, worktree: &Path) {
+    let listed = |folder: &str| backend.toml_files(worktree, Path::new(folder)).unwrap();
+    assert_eq!(listed("no-such-folder"), []);
+    for text in ["b = 1\n", "a = 2\n"] {
+        for file in ["listed.toml", "listed.txt"] {
+            backend.write_file(worktree, Path::new(file), text).unwrap();
+        }
+        assert_eq!(listed(""), [("listed".to_string(), text.to_string())]);
+    }
+}
+
+fn every_worktree_reads_the_project_id(backend: &dyn GitBackend, worktree: &Path) {
+    let repository = backend.repository(worktree).unwrap();
+    assert!(!repository.identity.first_commits.is_empty());
+    let linked = &repository.worktrees[1].path;
+    backend.set_project_id(linked, "7f3a9c2e").unwrap();
+    for path in [worktree, linked] {
+        let id = backend.repository(path).unwrap().identity.id;
+        assert_eq!(id.as_deref(), Some("7f3a9c2e"), "from {}", path.display());
     }
 }
 
@@ -373,6 +399,15 @@ fn written_settings_read_back(backend: &dyn ConfigBackend) {
     ] {
         backend.write_settings(text).unwrap();
         assert_eq!(backend.read_settings().unwrap(), text, "{text:?}");
+    }
+}
+
+fn a_project_file_is_replaced_by_each_write(backend: &dyn ConfigBackend) {
+    assert_eq!(backend.read_projects().unwrap(), []);
+    for text in ["theme = \"pensive-paper\"\n", "density = \"dense\"\n"] {
+        backend.write_project("pensive", text).unwrap();
+        let project = ("pensive".to_string(), text.to_string());
+        assert_eq!(backend.read_projects().unwrap(), [project]);
     }
 }
 

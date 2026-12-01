@@ -1,10 +1,12 @@
 //! One setting: its key in the file, what the palette and settings window show for it, and how
 //! its value is read and changed.
 
+use std::path::PathBuf;
+
 use gpui::{App, SharedString, UpdateGlobal};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::Settings;
+use crate::{Scope, Settings};
 
 /// A group of pages, such as Appearance, declared as a `static` in the crate that owns it.
 #[derive(Debug, PartialEq, Eq)]
@@ -101,12 +103,18 @@ pub struct Choice<T> {
     also: Option<T>,
     section: Option<SharedString>,
     note: Option<Note>,
+    only_in: Option<Scope>,
 }
 
 /// A line a setting's row shows under its description while the setting holds a choice.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
     Info(SharedString),
+    /// `label`, then a link that opens `path` in the file manager.
+    File {
+        label: SharedString,
+        path: PathBuf,
+    },
     /// What the choice costs.
     Warning(SharedString),
 }
@@ -119,6 +127,7 @@ impl<T> Choice<T> {
             also: None,
             section: None,
             note: None,
+            only_in: None,
         }
     }
 
@@ -128,9 +137,25 @@ impl<T> Choice<T> {
         self
     }
 
+    /// Makes the choice only make sense in `scope`, such as a project's own theme, so picking it
+    /// always sets it there, wherever edits go otherwise.
+    pub fn only_in(mut self, scope: Scope) -> Self {
+        self.only_in = Some(scope);
+        self
+    }
+
     /// Something worth knowing about this choice, which the setting's row shows while it's held.
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(Note::Info(note.into()));
+        self
+    }
+
+    /// Where the file behind this choice is, which the setting's row links to while it's held.
+    pub fn file_note(mut self, label: impl Into<SharedString>, path: PathBuf) -> Self {
+        self.note = Some(Note::File {
+            label: label.into(),
+            path,
+        });
         self
     }
 
@@ -182,22 +207,36 @@ pub enum ControlState {
 }
 
 impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
-    /// The user's value, or the default when they haven't set one or it isn't valid.
+    /// The value in the scope reads go through: the project's, else the user's, else the default
+    /// when neither sets a valid one.
     pub fn get(&self, cx: &App) -> T {
+        self.get_in(Scope::reading(cx), cx)
+    }
+
+    /// The value as `scope` reads it.
+    pub fn get_in(&self, scope: Scope, cx: &App) -> T {
         cx.try_global::<Settings>()
-            .and_then(|settings| settings.value(self.key))
+            .and_then(|settings| settings.value(scope, self.key))
             .and_then(|value| value.clone().try_into().ok())
             .unwrap_or_else(|| self.default.clone())
     }
 
-    /// Changes the value. Setting the default removes the key, so the file only holds changes. A
-    /// value TOML can't hold, such as `None`, removes it too, which leaves the default.
+    /// What the value falls back to in `scope` when its own file doesn't set it.
+    fn underneath(&self, scope: Scope, cx: &App) -> T {
+        match scope {
+            Scope::Everywhere => self.default.clone(),
+            Scope::Project(_) => self.get_in(Scope::Everywhere, cx),
+        }
+    }
+
+    /// Changes the value where edits go. Setting what it would fall back to removes the key, so
+    /// each file only holds changes. A value TOML can't hold, such as `None`, removes it too.
     pub fn set(&self, value: T, cx: &mut App) {
-        let value = (value != self.default)
+        let scope = cx.default_global::<Settings>().editing();
+        let value = (value != self.underneath(scope, cx))
             .then(|| toml::Value::try_from(value).ok())
             .flatten();
-        cx.default_global::<Settings>();
-        Settings::update_global(cx, |settings, _| settings.edit(self.key, value));
+        Settings::update_global(cx, |settings, _| settings.edit(scope, self.key, value));
     }
 
     /// What a control shows for `value`: a choice's label, or the value as written.
@@ -225,10 +264,14 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
         }
     }
 
-    /// Moves `step` choices over, around the ends when `wrap` is set.
+    /// Moves `step` choices over from the value where edits go, around the ends when `wrap` is
+    /// set. It passes over choices that only make sense in another scope, so stepping never moves
+    /// where the setting is set.
     fn move_by(&self, step: isize, wrap: bool, cx: &mut App) {
-        let value = self.get(cx);
-        let choices = self.choices(cx);
+        let editing = cx.default_global::<Settings>().editing();
+        let value = self.get_in(editing, cx);
+        let mut choices = self.choices(cx);
+        choices.retain(|choice| choice.only_in.is_none_or(|scope| scope == editing));
         if choices.is_empty() {
             return;
         }
@@ -238,7 +281,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
             Some(index) => (index as isize + step).clamp(0, last),
             None => 0,
         };
-        self.choose(index as usize, cx);
+        self.set(choices.swap_remove(index as usize).value, cx);
     }
 }
 
@@ -271,13 +314,15 @@ pub trait AnySetting: Sync {
     fn step_clamped(&self, step: isize, cx: &mut App);
     /// Picks the choice at `index`.
     fn choose(&self, index: usize, cx: &mut App);
-    /// The default's label, when the setting holds something else.
+    /// What the value falls back to in the scope reads go through, as a label, when that scope's
+    /// own file changes it.
     fn changed_from(&self, cx: &App) -> Option<SharedString>;
     /// The note of the choice the setting holds, if it has one.
     fn note(&self, cx: &App) -> Option<Note>;
     /// Runs the action at `index` at the foot of a select's menu.
     fn run_action(&self, index: usize, cx: &mut App);
-    /// Goes back to the default, which removes the key from the file.
+    /// Goes back to what the value falls back to where edits go, which removes the key from that
+    /// file.
     fn reset(&self, cx: &mut App);
     /// Whether the file can give this setting `value`, and why not.
     fn check(&self, value: &toml::Value, cx: &App) -> Result<(), String>;
@@ -337,13 +382,23 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
     }
 
     fn choose(&self, index: usize, cx: &mut App) {
-        if let Some(choice) = self.choices(cx).into_iter().nth(index) {
-            self.set(choice.value, cx);
+        let Some(choice) = self.choices(cx).into_iter().nth(index) else {
+            return;
+        };
+        match choice.only_in {
+            Some(scope) => Settings::edit_in(scope, cx, |cx| self.set(choice.value, cx)),
+            None => self.set(choice.value, cx),
         }
     }
 
     fn changed_from(&self, cx: &App) -> Option<SharedString> {
-        (self.get(cx) != self.default).then(|| self.label(&self.default, cx))
+        let scope = Scope::reading(cx);
+        let underneath = self.underneath(scope, cx);
+        let changed = match scope {
+            Scope::Everywhere => self.get_in(scope, cx) != underneath,
+            Scope::Project(_) => cx.global::<Settings>().own_value(scope, self.key).is_some(),
+        };
+        changed.then(|| self.label(&underneath, cx))
     }
 
     fn note(&self, cx: &App) -> Option<Note> {
@@ -365,7 +420,8 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
     }
 
     fn reset(&self, cx: &mut App) {
-        self.set(self.default.clone(), cx);
+        let scope = cx.default_global::<Settings>().editing();
+        self.set(self.underneath(scope, cx), cx);
     }
 
     fn check(&self, value: &toml::Value, cx: &App) -> Result<(), String> {
@@ -436,6 +492,37 @@ mod tests {
         });
     }
 
+    static LOCAL: Setting<u32> = Setting {
+        key: "local",
+        name: "Local",
+        description: "",
+        default: 1,
+        control: Control::Select(|_| {
+            vec![
+                Choice::new(1, "One"),
+                Choice::new(2, "Two").only_in(Scope::Project(3)),
+                Choice::new(3, "Three"),
+            ]
+        }),
+    };
+
+    #[gpui::test]
+    fn stepping_passes_over_choices_for_another_scope(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let project = Scope::Project(3);
+            LOCAL.step(1, cx);
+            assert_eq!(LOCAL.get_in(Scope::Everywhere, cx), 3);
+            assert_eq!(
+                cx.global::<Settings>().owner(project, "local"),
+                Scope::Everywhere
+            );
+            LOCAL.step(-1, cx);
+            Settings::edit_in(project, cx, |cx| LOCAL.step(1, cx));
+            assert_eq!(LOCAL.get_in(project, cx), 2);
+            assert_eq!(LOCAL.get_in(Scope::Everywhere, cx), 1);
+        });
+    }
+
     static SWATCH: Setting<u32> = Setting {
         key: "swatch",
         name: "Swatch",
@@ -485,6 +572,39 @@ mod tests {
             assert_eq!(actions, [("copy", "Copy".into())]);
             FONT.run_action(0, cx);
             assert!(ran.get());
+        });
+    }
+
+    #[gpui::test]
+    fn a_project_reads_its_own_value_then_the_users(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            STEPS.set(1, cx);
+            Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.set(3, cx));
+            Scope::Project(7).read(cx);
+            assert_eq!(STEPS.get(cx), 3);
+            Scope::Project(8).read(cx);
+            assert_eq!(STEPS.get(cx), 1);
+            Scope::Everywhere.read(cx);
+            assert_eq!(STEPS.get(cx), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn an_edit_in_a_project_keeps_only_what_differs_from_the_users(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            STEPS.set(1, cx);
+            Scope::Project(7).read(cx);
+            Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.set(3, cx));
+            let settings = cx.global::<Settings>();
+            assert_eq!(settings.project_source(7), Some("steps = 3\n"));
+            assert_eq!(settings.source(), "steps = 1\n");
+            assert_eq!(STEPS.changed_from(cx), Some("1".into()));
+
+            Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.reset(cx));
+            assert_eq!(STEPS.get(cx), 1);
+            assert_eq!(cx.global::<Settings>().editing(), Scope::Everywhere);
+            assert_eq!(STEPS.changed_from(cx), None);
+            assert_eq!(cx.global::<Settings>().project_source(7), Some(""));
         });
     }
 

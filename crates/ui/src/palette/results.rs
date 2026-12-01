@@ -5,7 +5,7 @@ use std::time::Duration;
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::SharedString;
 use model::{Checkout, ProjectId, Projects, Work};
-use settings::{AnySetting, ControlState};
+use settings::{AnySetting, ControlState, Scope};
 
 use super::{
     Action, Keyword, Tab,
@@ -30,11 +30,16 @@ pub(crate) struct Query<'a> {
     pub active_days: u32,
 }
 
-/// A setting, the category it's listed under, and what its control shows now.
+/// A setting, the category it's listed under, what its control shows now, and where a change to
+/// it goes.
 pub(crate) struct SettingRow {
     pub section: &'static str,
     pub setting: &'static dyn AnySetting,
     pub state: ControlState,
+    /// The scope `state` was read in.
+    pub shown: Scope,
+    /// The scope using the row changes.
+    pub scope: Scope,
 }
 
 pub(crate) struct Item {
@@ -514,6 +519,8 @@ mod tests {
                 section: "Command palette",
                 setting,
                 state: ControlState::Toggle(true),
+                shown: Scope::Everywhere,
+                scope: Scope::Everywhere,
             })
             .collect();
         let keyword = Keyword::Setting;
