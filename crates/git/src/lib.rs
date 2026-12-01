@@ -119,6 +119,10 @@ impl GitBackend for GitCli {
         changes::write_file(worktree, path, text)
     }
 
+    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<(String, String)>> {
+        files::toml_files(&worktree.join(folder))
+    }
+
     fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()> {
         staging::set_staged(self, worktree, paths, staged)
     }
@@ -689,6 +693,24 @@ mod tests {
         assert_eq!(fs::read_to_string(&script).unwrap(), "echo new\n");
         let mode = fs::metadata(&script).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn toml_files_follow_links_and_leave_out_what_cant_be_read() {
+        let repo = Repo::new();
+        repo.write("shared/b.toml", "b\n");
+        repo.write("shared/notes.md", "no\n");
+        repo.write("shared/folder.toml/inside.toml", "no\n");
+        repo.write("elsewhere", "a\n");
+        let folder = repo.path().join("shared");
+        fs::write(folder.join("bad.toml"), [0xff]).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", folder.join("a.toml")).unwrap();
+        let files = GitCli::from_env()
+            .toml_files(&repo.path(), Path::new("shared"))
+            .unwrap();
+        let expected = [("a", "a\n"), ("b", "b\n")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(files, expected);
     }
 
     #[test]

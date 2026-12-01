@@ -8,7 +8,7 @@ mod fake_git;
 
 pub use changes::changes;
 pub use fake_config::FakeConfig;
-pub use fake_git::FakeGit;
+pub use fake_git::{FakeGit, SAMPLE_PROJECT_THEME};
 
 use std::{
     path::PathBuf,

@@ -24,6 +24,8 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     files_are_what_is_on_disk(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
+    // Last, as the files it writes stay.
+    a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
@@ -47,6 +49,17 @@ fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
     for listed in &repository.worktrees {
         let root = backend.repository(&listed.path).unwrap().root;
         assert_eq!(root, repository.root, "from {}", listed.path.display());
+    }
+}
+
+fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, worktree: &Path) {
+    let listed = |folder: &str| backend.toml_files(worktree, Path::new(folder)).unwrap();
+    assert_eq!(listed("no-such-folder"), []);
+    for text in ["b = 1\n", "a = 2\n"] {
+        for file in ["listed.toml", "listed.txt"] {
+            backend.write_file(worktree, Path::new(file), text).unwrap();
+        }
+        assert_eq!(listed(""), [("listed".to_string(), text.to_string())]);
     }
 }
 
