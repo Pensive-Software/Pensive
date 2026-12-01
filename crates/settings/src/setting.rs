@@ -213,7 +213,8 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
         self.get_in(Scope::reading(cx), cx)
     }
 
-    fn get_in(&self, scope: Scope, cx: &App) -> T {
+    /// The value as `scope` reads it.
+    pub fn get_in(&self, scope: Scope, cx: &App) -> T {
         cx.try_global::<Settings>()
             .and_then(|settings| settings.value(scope, self.key))
             .and_then(|value| value.clone().try_into().ok())
@@ -264,11 +265,13 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
     }
 
     /// Moves `step` choices over from the value where edits go, around the ends when `wrap` is
-    /// set.
+    /// set. It passes over choices that only make sense in another scope, so stepping never moves
+    /// where the setting is set.
     fn move_by(&self, step: isize, wrap: bool, cx: &mut App) {
         let editing = cx.default_global::<Settings>().editing();
         let value = self.get_in(editing, cx);
-        let choices = self.choices(cx);
+        let mut choices = self.choices(cx);
+        choices.retain(|choice| choice.only_in.is_none_or(|scope| scope == editing));
         if choices.is_empty() {
             return;
         }
@@ -278,7 +281,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
             Some(index) => (index as isize + step).clamp(0, last),
             None => 0,
         };
-        self.choose(index as usize, cx);
+        self.set(choices.swap_remove(index as usize).value, cx);
     }
 }
 
@@ -486,6 +489,37 @@ mod tests {
                     actions: Vec::new(),
                 }
             );
+        });
+    }
+
+    static LOCAL: Setting<u32> = Setting {
+        key: "local",
+        name: "Local",
+        description: "",
+        default: 1,
+        control: Control::Select(|_| {
+            vec![
+                Choice::new(1, "One"),
+                Choice::new(2, "Two").only_in(Scope::Project(3)),
+                Choice::new(3, "Three"),
+            ]
+        }),
+    };
+
+    #[gpui::test]
+    fn stepping_passes_over_choices_for_another_scope(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let project = Scope::Project(3);
+            LOCAL.step(1, cx);
+            assert_eq!(LOCAL.get_in(Scope::Everywhere, cx), 3);
+            assert_eq!(
+                cx.global::<Settings>().owner(project, "local"),
+                Scope::Everywhere
+            );
+            LOCAL.step(-1, cx);
+            Settings::edit_in(project, cx, |cx| LOCAL.step(1, cx));
+            assert_eq!(LOCAL.get_in(project, cx), 2);
+            assert_eq!(LOCAL.get_in(Scope::Everywhere, cx), 1);
         });
     }
 

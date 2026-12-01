@@ -16,7 +16,6 @@ use crate::{
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     every_worktree_reads_the_project_id(backend, worktree);
-    a_folder_lists_the_files_written_in_it(backend, worktree);
     a_written_file_reads_back(backend, worktree);
     uncommitted_versions_match_the_files(backend, worktree);
     commit_versions_match_the_changes(backend, worktree);
@@ -25,6 +24,8 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     files_are_what_is_on_disk(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
+    // Last, as the files it writes stay.
+    a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
@@ -51,23 +52,15 @@ fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
     }
 }
 
-fn a_folder_lists_the_files_written_in_it(backend: &dyn GitBackend, worktree: &Path) {
-    assert_eq!(
-        backend
-            .read_folder(worktree, Path::new("no-such-folder"))
-            .unwrap(),
-        []
-    );
-    let uncommitted = backend.changes(worktree, 0).unwrap().uncommitted;
-    let modified = find(&uncommitted, &[FileStatus::Modified], "a modified file");
-    let text = "listed by the contract\n";
-    backend.write_file(worktree, &modified.path, text).unwrap();
-    let folder = modified.path.parent().unwrap_or(Path::new(""));
-    let listed = backend.read_folder(worktree, folder).unwrap();
-    assert!(
-        listed.contains(&(modified.path.clone(), text.to_string())),
-        "{listed:?}"
-    );
+fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, worktree: &Path) {
+    let listed = |folder: &str| backend.toml_files(worktree, Path::new(folder)).unwrap();
+    assert_eq!(listed("no-such-folder"), []);
+    for text in ["b = 1\n", "a = 2\n"] {
+        for file in ["listed.toml", "listed.txt"] {
+            backend.write_file(worktree, Path::new(file), text).unwrap();
+        }
+        assert_eq!(listed(""), [("listed".to_string(), text.to_string())]);
+    }
 }
 
 fn every_worktree_reads_the_project_id(backend: &dyn GitBackend, worktree: &Path) {

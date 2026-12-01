@@ -4,9 +4,12 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{App, AppContext, Entity};
-use model::{ConfigBackend, ConfigEvent, ConfigFiles, Notice, Notices, Origin, Projects, Severity};
-use settings::{SelectAction, Settings};
-use theme::UserThemes;
+use model::{
+    ConfigBackend, ConfigEvent, ConfigFiles, Notice, Notices, Origin, PROJECT_THEMES, ProjectId,
+    Projects, ProjectsEvent, Severity,
+};
+use settings::{Scope, SelectAction, Settings};
+use theme::{ThemeCopy, UserThemes};
 
 /// Loads the config files through `backend` and keeps them loaded. Call it after every crate has
 /// declared its settings.
@@ -43,31 +46,65 @@ pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mu
         icon: "copy",
         label: |cx| format!("Duplicate {}", theme::theme_name(cx)).into(),
         run: Rc::new({
-            let files = files.clone();
-            move |cx| duplicate_theme(&files, cx)
+            let (files, projects) = (files.clone(), projects.clone());
+            move |cx| duplicate_theme(&files, &projects, cx)
         }),
     };
     Settings::add_action(theme::THEME.key, duplicate, cx);
     crate::project_files::init(files.clone(), projects.clone(), cx);
-    crate::project_themes::init(projects, cx);
+    cx.subscribe(&projects, |projects, event, cx| match *event {
+        ProjectsEvent::ThemesRead(project) => load_project_themes(project, &projects, cx),
+    })
+    .detach();
     files.update(cx, |files, cx| files.load(cx));
 }
 
-/// Saves a theme file that extends the theme in use, then uses it where edits go.
-fn duplicate_theme(files: &Entity<ConfigFiles>, cx: &mut App) {
-    let (name, text) = theme::copy_of_theme(cx);
-    let scope = cx.global::<Settings>().editing();
-    let added = files.update(cx, |files, cx| files.add_theme(name.clone(), text, cx));
+/// Saves a theme file that extends the theme in use, then uses it: where edits go, or in the
+/// project whose theme it extends.
+fn duplicate_theme(files: &Entity<ConfigFiles>, projects: &Entity<Projects>, cx: &mut App) {
+    let ThemeCopy {
+        key,
+        file,
+        text,
+        project,
+    } = theme::copy_of_theme(cx);
+    let (scope, added) = match project {
+        Some(project) => {
+            let added = projects.update(cx, |projects, cx| {
+                projects.add_theme(ProjectId(project), file, text, cx)
+            });
+            (Scope::Project(project), added)
+        }
+        None => {
+            let added = files.update(cx, |files, cx| files.add_theme(file, text, cx));
+            (cx.global::<Settings>().editing(), added)
+        }
+    };
     cx.spawn(async move |cx| {
         if added.await.is_ok() {
-            cx.update(|cx| Settings::edit_in(scope, cx, |cx| theme::use_theme(&name, cx)));
+            cx.update(|cx| Settings::edit_in(scope, cx, |cx| theme::use_theme(&key, cx)));
         }
     })
     .detach();
 }
 
+/// Loads the themes `project` shares in its repository into the user's, for that project alone.
+fn load_project_themes(id: ProjectId, projects: &Entity<Projects>, cx: &mut App) {
+    let projects = projects.read(cx);
+    let (Some(project), Some(themes)) = (projects.project(id), projects.themes(id)) else {
+        return;
+    };
+    let (name, themes) = (project.name.clone(), themes.to_vec());
+    let folder = project.repository.root.join(PROJECT_THEMES);
+    let problems = cx
+        .default_global::<UserThemes>()
+        .load_project(id.0, name, themes, folder);
+    warn("Theme problem", problems, cx);
+    apply_theme(cx);
+}
+
 /// Installs the theme and density the settings ask for, and reports what went wrong.
-pub(crate) fn apply_theme(cx: &mut App) {
+fn apply_theme(cx: &mut App) {
     let problems = theme::apply(cx);
     warn("Theme problem", problems, cx);
     cx.refresh_windows();
@@ -91,7 +128,6 @@ pub(crate) fn warn(title: &'static str, problems: impl IntoIterator<Item = Strin
 mod tests {
     use gpui::TestAppContext;
     use model::fixtures::{FakeConfig, PENSIVE};
-    use settings::Scope;
     use theme::ActiveTheme;
 
     use super::*;
@@ -152,11 +188,11 @@ mod tests {
             theme.choose(dusk, cx);
         });
         cx.run_until_parked();
-        cx.update(|cx| assert_eq!(cx.theme().name, "pensive/team-dusk"));
+        cx.update(|cx| assert_eq!(cx.theme().name, "project/team-dusk"));
         assert_eq!(config.settings(), "");
         let saved = config.read_projects().unwrap();
         assert!(
-            saved[0].1.contains("theme = \"pensive/team-dusk\""),
+            saved[0].1.contains("theme = \"project/team-dusk\""),
             "{saved:?}"
         );
     }
@@ -249,6 +285,59 @@ mod tests {
             Scope::Project(PENSIVE.0).read(cx);
             assert_eq!(theme::THEME.get(cx), "pensive-paper-copy");
         });
+    }
+
+    #[gpui::test]
+    fn duplicating_a_shared_theme_keeps_the_copy_in_its_project(cx: &mut TestAppContext) {
+        let config = Arc::new(FakeConfig::new("", &[]));
+        let projects = synced(&config, cx);
+        let read = |cx: &mut TestAppContext| {
+            projects.update(cx, |projects, cx| {
+                projects.read_themes(PENSIVE, cx).detach()
+            });
+            cx.run_until_parked();
+        };
+        read(cx);
+        for _ in 0..2 {
+            cx.update(|cx| {
+                let theme = cx.global::<Settings>().find("theme").unwrap();
+                Settings::load_project(PENSIVE.0, "theme = \"project/team-dusk\"\n", cx);
+                Scope::Project(PENSIVE.0).while_reading(cx, |cx| theme.run_action(0, cx));
+            });
+            cx.run_until_parked();
+        }
+        let themes =
+            projects.read_with(cx, |projects, _| projects.themes(PENSIVE).unwrap().to_vec());
+        let names: Vec<_> = themes.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["team-dusk", "team-dusk-copy", "team-dusk-copy-2"]);
+        let (_, copy) = &themes[1];
+        assert!(copy.contains("extends = \"project/team-dusk\""), "{copy}");
+        assert_eq!(config.read_themes().unwrap(), []);
+        assert_eq!(config.settings(), "");
+        cx.update(|cx| {
+            Scope::Project(PENSIVE.0).read(cx);
+            assert_eq!(theme::THEME.get(cx), "project/team-dusk-copy-2");
+            assert_eq!(theme::apply(cx), Vec::<String>::new());
+        });
+    }
+
+    #[gpui::test]
+    fn a_shared_theme_is_reported_missing_only_once_its_projects_are_read(cx: &mut TestAppContext) {
+        let config = Arc::new(FakeConfig::new("theme = \"pensive-light\"\n", &[]));
+        let projects = synced(&config, cx);
+        cx.update(|cx| {
+            Settings::load_project(PENSIVE.0, "theme = \"project/gone\"\n", cx);
+            Scope::Project(PENSIVE.0).while_reading(cx, |cx| {
+                assert_eq!(theme::apply(cx), Vec::<String>::new());
+                assert_eq!(cx.theme().name, "Pensive Light");
+            });
+        });
+        projects.update(cx, |projects, cx| {
+            projects.read_themes(PENSIVE, cx).detach()
+        });
+        cx.run_until_parked();
+        let problems = cx.update(theme::apply);
+        assert_eq!(problems, ["There's no theme named `project/gone`"]);
     }
 
     #[gpui::test]

@@ -1,10 +1,10 @@
 //! The settings view's mocks: a window on the sample project with Settings open.
 
-use gpui::{AnyView, App, Context, Window};
-use mock::Mock;
 use std::path::Path;
 
-use model::fixtures::{PENSIVE, SAMPLE_PROJECT_THEME};
+use gpui::{AnyView, App, Context, Window};
+use mock::Mock;
+use model::fixtures::{PENSIVE, PENSIVE_ROOT, SAMPLE_PROJECT_THEME};
 use settings::{Scope, Settings};
 use theme::DensityPreset;
 
@@ -190,14 +190,14 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 file_manager: "Files".into(),
             });
             let theme = ("team-dusk".to_string(), SAMPLE_PROJECT_THEME.to_string());
-            let folder = Path::new("~/Projects/pensive").join(model::PROJECT_THEMES);
+            let folder = Path::new(PENSIVE_ROOT).join(model::PROJECT_THEMES);
             cx.default_global::<theme::UserThemes>().load_project(
                 PENSIVE.0,
                 "pensive".into(),
                 [theme],
                 folder,
             );
-            Settings::load_project(PENSIVE.0, "theme = \"pensive/team-dusk\"\n", cx);
+            Settings::load_project(PENSIVE.0, "theme = \"project/team-dusk\"\n", cx);
             theme::apply(cx);
             window(in_project, w, cx)
         }),

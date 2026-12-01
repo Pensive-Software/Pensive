@@ -1,12 +1,15 @@
 //! The appearance settings, and installing the theme, density and zoom they choose.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use gpui::{App, Global, Pixels, SharedString};
 use settings::{AnySetting, Category, Choice, Control, Page, Scope, Setting, Settings};
 use strum::VariantArray;
 
-use crate::{BUILT_IN, Density, DensityPreset, Theme, UserThemes, dp, theme::BuiltIn};
+use crate::{
+    BUILT_IN, Density, DensityPreset, Theme, UserThemes, dp,
+    theme::{BuiltIn, Folder, PROJECT_PREFIX, short_name},
+};
 
 pub static APPEARANCE: Category = Category::new("Appearance", "Theme, size and fonts");
 
@@ -16,27 +19,21 @@ pub static THEME: Setting<SharedString> = Setting {
     description: "The colors, and the fonts unless they're set below",
     default: SharedString::new_static(BUILT_IN[0].key),
     control: Control::Select(|cx| {
-        let path = |key: &str| cx.try_global::<UserThemes>()?.path(key);
         themes(cx)
             .into_iter()
             .map(|theme| {
-                let path = path(&theme.key);
-                let choice = Choice::new(theme.key.clone(), theme.name);
-                match (theme.from, path) {
-                    (Origin::PensiveItself, _) => choice,
-                    (Origin::User, Some(path)) => {
-                        choice.section("Your themes").file_note("Saved in", path)
-                    }
-                    (Origin::User, None) => choice
-                        .section("Your themes")
-                        .note(format!("Saved in themes/{}.toml", theme.key)),
-                    (Origin::Project(scope, label), path) => {
-                        let choice = choice.section(format!("From {label}")).only_in(scope);
-                        match path {
-                            Some(path) => choice.file_note(format!("From {label}, in"), path),
-                            None => choice,
-                        }
-                    }
+                let choice = theme.choice(theme.key.clone(), cx);
+                let Some(folder) = theme.folder else {
+                    return choice;
+                };
+                let (section, saved) = match &folder.project {
+                    None => ("Your themes".to_string(), "Saved in".to_string()),
+                    Some(name) => (format!("From {name}"), format!("From {name}, in")),
+                };
+                let choice = choice.section(section);
+                match folder.path(&theme.key) {
+                    Some(path) => choice.file_note(saved, path),
+                    None => choice.note(format!("{saved} themes/{}.toml", theme.name)),
                 }
             })
             .collect()
@@ -51,27 +48,49 @@ pub(crate) static CODE_COLORS: Setting<Option<SharedString>> = Setting {
     control: Control::Select(code_colors),
 };
 
-/// The file name, without `.toml`, and text of a new theme that extends the one in use, under a
-/// name no theme has yet.
-pub fn copy_of_theme(cx: &App) -> (String, String) {
+/// A new theme that extends another, to save as a file.
+pub struct ThemeCopy {
+    /// The name settings use.
+    pub key: SharedString,
+    /// The file's name, without `.toml`.
+    pub file: String,
+    pub text: String,
+    /// The project whose repository shares the theme it extends. The copy belongs there with it,
+    /// since only that project can use either.
+    pub project: Option<usize>,
+}
+
+/// A copy of the theme in use, under a name no theme has yet.
+pub fn copy_of_theme(cx: &App) -> ThemeCopy {
     let key = THEME.get(cx);
     let listed = themes(cx);
+    let shared = listed
+        .iter()
+        .any(|theme| theme.key == key && theme.is_shared());
+    let (prefix, project) = match Scope::reading(cx) {
+        Scope::Project(project) if shared => (PROJECT_PREFIX, Some(project)),
+        _ => ("", None),
+    };
+    let base = short_name(&key);
     let taken =
-        |name: &str| listed.iter().any(|theme| theme.key == name) || BuiltIn::find(name).is_some();
-    // A project's theme is keyed `<project>/<name>`, and the copy is one of the user's own.
-    let base = key.rsplit('/').next().unwrap_or(&key);
-    let name = (1..)
+        |key: &str| listed.iter().any(|theme| theme.key == key) || BuiltIn::find(key).is_some();
+    let file = (1..)
         .map(|count| match count {
             1 => format!("{base}-copy"),
             count => format!("{base}-copy-{count}"),
         })
-        .find(|name| !taken(name))
+        .find(|file| !taken(&format!("{prefix}{file}")))
         .expect("some count is free");
     let text = format!(
         "# A copy of {}. Set palette entries, roles and fonts here to change it.\nextends = \"{key}\"\n",
         theme_name(cx)
     );
-    (name, text)
+    ThemeCopy {
+        key: format!("{prefix}{file}").into(),
+        file,
+        text,
+        project,
+    }
 }
 
 /// The name of the theme the scope reads go through uses.
@@ -88,70 +107,62 @@ pub fn use_theme(key: &str, cx: &mut App) {
     THEME.set(key.to_string().into(), cx);
 }
 
-/// A theme the settings can pick: the name `settings.toml` uses, the name the app shows, and where
-/// it comes from.
-struct Listed {
+/// A theme the settings can pick: the name they use, the name the app shows, and the folder it's
+/// in unless it's built in.
+struct Listed<'a> {
     key: SharedString,
     name: SharedString,
-    from: Origin,
+    folder: Option<&'a Folder>,
 }
 
-enum Origin {
-    PensiveItself,
-    User,
-    /// A project's repository, which only that project can use, and the project's name.
-    Project(Scope, SharedString),
+impl Listed<'_> {
+    /// Whether a project's repository shares it.
+    fn is_shared(&self) -> bool {
+        self.folder.is_some_and(|folder| folder.project.is_some())
+    }
+
+    fn choice<T>(&self, value: T, cx: &App) -> Choice<T> {
+        let choice = Choice::new(value, self.name.clone());
+        match self.is_shared() {
+            true => choice.only_in(Scope::reading(cx)),
+            false => choice,
+        }
+    }
 }
 
 /// Every theme the scope reads go through can use: the built-in ones, the user's, then the ones its
 /// project shares.
-fn themes(cx: &App) -> Vec<Listed> {
-    let user_themes = cx.try_global::<UserThemes>();
+fn themes(cx: &App) -> Vec<Listed<'_>> {
     let built_in = BUILT_IN.iter().map(|built_in| Listed {
         key: built_in.key.into(),
         name: built_in.name.into(),
-        from: Origin::PensiveItself,
+        folder: None,
     });
-    let users = user_themes
-        .into_iter()
-        .flat_map(UserThemes::names)
-        .map(|name| Listed {
-            key: name.clone(),
-            name: name.clone(),
-            from: Origin::User,
-        });
     let scope = Scope::reading(cx);
-    let shared = match scope {
-        Scope::Project(project) => user_themes.and_then(|themes| themes.project(project)),
-        Scope::Everywhere => None,
-    };
-    let shared = shared.into_iter().flat_map(|(label, names)| {
-        names.into_iter().map(move |key| Listed {
-            name: key
-                .split_once('/')
-                .map_or(key.clone(), |(_, name)| name.to_string().into()),
-            key,
-            from: Origin::Project(scope, label.clone()),
+    let folders = cx.try_global::<UserThemes>().into_iter();
+    let files = folders.flat_map(|themes| themes.folders(scope));
+    let files = files.flat_map(|folder| {
+        folder.themes.keys().map(move |key| Listed {
+            key: key.clone(),
+            name: short_name(key).to_string().into(),
+            folder: Some(folder),
         })
     });
-    built_in.chain(users).chain(shared).collect()
+    built_in.chain(files).collect()
 }
 
 /// The themes whose code colors read well on the current theme, then the others, each under
 /// what it was made for and with a warning.
 fn code_colors(cx: &App) -> Vec<Choice<Option<SharedString>>> {
+    let scope = Scope::reading(cx);
     let no_user_themes = UserThemes::default();
     let user_themes = cx.try_global::<UserThemes>().unwrap_or(&no_user_themes);
-    let colors = &Theme::named(&THEME.get(cx), user_themes).0.colors;
+    let colors = &Theme::named_in(scope, &THEME.get(cx), user_themes).0.colors;
     let mut choices: Vec<_> = themes(cx)
         .into_iter()
         .map(|theme| {
-            let code = Theme::named(&theme.key, user_themes).0.colors;
-            let choice = Choice::new(Some(theme.key), theme.name);
-            let choice = match theme.from {
-                Origin::Project(scope, _) => choice.only_in(scope),
-                _ => choice,
-            };
+            let code = Theme::named_in(scope, &theme.key, user_themes).0.colors;
+            let choice = theme.choice(Some(theme.key.clone()), cx);
             if code.syntax.reads_on(colors) {
                 return (None, choice);
             }
@@ -275,18 +286,25 @@ struct Appearances {
 impl Global for Appearances {}
 
 /// Builds the theme and density the settings ask for again, after they or the themes change, and
-/// installs them for the scope reads go through. Returns what went wrong building the theme.
+/// installs them for the scope reads go through. Returns what went wrong building the theme, there
+/// and in each scope whose themes have been read.
 pub fn apply(cx: &mut App) -> Vec<String> {
-    let (theme, density, problems) = build(cx);
-    let scope = Scope::reading(cx);
-    let built = HashMap::from_iter([(scope, (theme.clone(), density.clone()))]);
+    let reading = Scope::reading(cx);
+    let read = cx.try_global::<UserThemes>().into_iter();
+    let scopes: BTreeSet<_> = read.flat_map(UserThemes::scopes).chain([reading]).collect();
+    let mut problems = BTreeSet::new();
+    let mut built = HashMap::new();
+    for scope in scopes {
+        let (theme, density, scope_problems) = build(scope, cx);
+        problems.extend(scope_problems);
+        built.insert(scope, (theme, density));
+    }
     cx.set_global(Appearances {
         built,
-        installed: Some(scope),
+        installed: None,
     });
-    cx.set_global(theme);
-    cx.set_global(density);
-    problems
+    install(cx);
+    problems.into_iter().collect()
 }
 
 /// Installs the theme and density for the scope reads go through, which a window sets to its
@@ -303,7 +321,7 @@ pub fn install(cx: &mut App) {
     let (theme, density) = match appearances.built.get(&scope) {
         Some(built) => built.clone(),
         None => {
-            let (theme, density, _) = build(cx);
+            let (theme, density, _) = build(scope, cx);
             (theme, density)
         }
     };
@@ -316,25 +334,31 @@ pub fn install(cx: &mut App) {
     cx.set_global(density);
 }
 
-/// The theme and density the settings ask for in the scope reads go through, and what went wrong
-/// building the theme.
-fn build(cx: &App) -> (Theme, Density, Vec<String>) {
+/// The theme and density the settings ask for in `scope`, and what went wrong building the theme.
+/// A project whose settings hold its own themes draws with everywhere's until they're read, so it
+/// doesn't flash Pensive Dark or report them missing.
+fn build(scope: Scope, cx: &App) -> (Theme, Density, Vec<String>) {
     let no_user_themes = UserThemes::default();
     let user_themes = cx.try_global::<UserThemes>().unwrap_or(&no_user_themes);
-    let (mut theme, mut problems) = Theme::named(&THEME.get(cx), user_themes);
-    if let Some(code_colors) = CODE_COLORS.get(cx) {
-        let (code, code_problems) = Theme::named(&code_colors, user_themes);
+    let themes = [Some(THEME.get_in(scope, cx)), CODE_COLORS.get_in(scope, cx)];
+    let mut held = themes.iter().flatten();
+    let unread = held.any(|key| key.starts_with(PROJECT_PREFIX))
+        && !user_themes.scopes().any(|read| read == scope);
+    let from = if unread { Scope::Everywhere } else { scope };
+    let (mut theme, mut problems) = Theme::named_in(scope, &THEME.get_in(from, cx), user_themes);
+    if let Some(code_colors) = CODE_COLORS.get_in(from, cx) {
+        let (code, code_problems) = Theme::named_in(scope, &code_colors, user_themes);
         theme.colors.syntax = code.colors.syntax;
         problems.extend(code_problems);
     }
-    if let Some(font) = UI_FONT.get(cx) {
+    if let Some(font) = UI_FONT.get_in(scope, cx) {
         theme.fonts.ui = font;
     }
-    if let Some(font) = CODE_FONT.get(cx) {
+    if let Some(font) = CODE_FONT.get_in(scope, cx) {
         theme.fonts.code = font;
     }
-    let mut density = DENSITY.get(cx).density();
-    if let Some(size) = CODE_SIZE.get(cx) {
+    let mut density = DENSITY.get_in(scope, cx).density();
+    if let Some(size) = CODE_SIZE.get_in(scope, cx) {
         let size = size as f32;
         density.code.size = dp(size);
         density.code.line_height = dp((size * 1.5).round());
@@ -486,9 +510,9 @@ mod tests {
             crate::init(cx);
             cx.default_global::<UserThemes>()
                 .load([("pensive-dark-copy".to_string(), String::new())], None);
-            let (name, text) = copy_of_theme(cx);
-            assert_eq!(name, "pensive-dark-copy-2");
-            let (file, problems) = crate::ThemeFile::from_toml(&text).unwrap();
+            let copy = copy_of_theme(cx);
+            assert_eq!(copy.key, "pensive-dark-copy-2");
+            let (file, problems) = crate::ThemeFile::from_toml(&copy.text).unwrap();
             assert!(problems.is_empty());
             assert_eq!(file.extends, Some("pensive-dark".into()));
         });
@@ -532,10 +556,10 @@ mod tests {
             let listed = options(cx);
             let dusk = listed.iter().position(|option| *option == "dusk").unwrap();
             THEME.choose(dusk, cx);
-            assert_eq!(THEME.get(cx), "team/dusk");
-            let (name, text) = copy_of_theme(cx);
-            assert_eq!(name, "dusk-copy");
-            assert!(text.contains("extends = \"team/dusk\""), "{text}");
+            assert_eq!(THEME.get(cx), "project/dusk");
+            let copy = copy_of_theme(cx);
+            assert_eq!(copy.key, "project/dusk-copy");
+            assert_eq!(copy.project, Some(3));
             Scope::Everywhere.read(cx);
             assert_eq!(THEME.get(cx), "pensive-dark");
         });

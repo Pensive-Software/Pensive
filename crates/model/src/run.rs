@@ -5,8 +5,6 @@ use serde::Deserialize;
 
 /// Where a project keeps its own settings, relative to its root.
 pub const PROJECT_FILE: &str = ".pensive/project.toml";
-/// Where a repository shares its themes, which only apply in that project.
-pub const PROJECT_THEMES: &str = ".pensive/themes";
 
 /// A command the Run button can start, under the name its picker shows.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

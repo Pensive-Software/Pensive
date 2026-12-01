@@ -1,10 +1,15 @@
 //! A named set of colors and fonts, the themes Pensive ships, and the user themes layered over
 //! them.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::LazyLock,
+};
 
 use gpui::{Global, Hsla, SharedString};
 use refineable::Refineable;
+use settings::Scope;
 
 use crate::{ThemeColors, ThemeFile, ThemeFonts};
 
@@ -84,25 +89,23 @@ pub struct Theme {
 
 impl Global for Theme {}
 
-/// The user's themes, by name, and the folder their files are in when they're on disk, with the
-/// themes each open project shares.
+/// The theme files each scope adds to the built-in themes: the user's everywhere, and the ones a
+/// project's repository shares in that project.
 #[derive(Debug, Default)]
-pub struct UserThemes {
-    themes: BTreeMap<SharedString, ThemeFile>,
-    folder: Option<PathBuf>,
-    projects: BTreeMap<usize, ProjectThemes>,
+pub struct UserThemes(HashMap<Scope, Folder>);
+
+/// A folder of theme files, by the name settings use, and where it is when it's on disk.
+#[derive(Debug, Default)]
+pub(crate) struct Folder {
+    pub(crate) themes: BTreeMap<SharedString, ThemeFile>,
+    path: Option<PathBuf>,
+    /// The name to show for the project sharing it. None for the user's own.
+    pub(crate) project: Option<SharedString>,
 }
 
-/// The themes a project shares in its repository. Each is named `<label>/<name>`, so a settings
-/// file can tell it from the user's.
-#[derive(Debug)]
-struct ProjectThemes {
-    /// The project's name.
-    label: SharedString,
-    /// Where the files are.
-    folder: PathBuf,
-    themes: BTreeMap<SharedString, ThemeFile>,
-}
+/// What the names of a project's themes start with, so that no file of the user's shares one. It's
+/// the same in every project, so a name still fits when the repository is cloned or moved.
+pub(crate) const PROJECT_PREFIX: &str = "project/";
 
 impl Global for UserThemes {}
 
@@ -119,21 +122,25 @@ impl Theme {
         BUILT_IN[2].theme()
     }
 
-    /// The theme called `name`: every theme on its `extends` chain, from the end of the chain to
-    /// `name`, each setting its palette, roles and fonts over the last. Roles then look up the
-    /// palette the whole chain built, so changing a palette entry recolors every role that names
-    /// it, whichever theme set the role. Returns what went wrong, such as a missing theme, a loop
-    /// of themes extending each other, or roles nothing on the chain sets, which come from
-    /// Pensive Dark.
+    /// The theme called `name` as everywhere sees it, as [`Self::named_in`] builds it.
     pub fn named(name: &str, themes: &UserThemes) -> (Self, Vec<String>) {
+        Self::named_in(Scope::Everywhere, name, themes)
+    }
+
+    /// The theme called `name` as `scope` sees it: every theme on its `extends` chain, from the end
+    /// of the chain to `name`, each setting its palette, roles and fonts over the last. Roles then
+    /// look up the palette the whole chain built, so changing a palette entry recolors every role
+    /// that names it, whichever theme set the role. Returns what went wrong, such as a missing
+    /// theme, a loop of themes extending each other, or roles nothing on the chain sets, which come
+    /// from Pensive Dark.
+    pub(crate) fn named_in(scope: Scope, name: &str, themes: &UserThemes) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
-        let (shown_name, file) = layered(name, themes, &mut problems);
+        let (shown_name, file) = layered(scope, name, themes, &mut problems);
         let mut roles = file.resolve(&mut problems);
         let colors = match toml::Value::Table(roles.clone()).try_into() {
             Ok(colors) => colors,
             Err(_) => {
-                let (_, default) =
-                    layered(BUILT_IN[0].key, &UserThemes::default(), &mut Vec::new());
+                let (_, default) = layered(scope, BUILT_IN[0].key, themes, &mut Vec::new());
                 let missing =
                     fill_missing(&mut roles, &default.resolve(&mut Vec::new()), "colors.");
                 problems.push(format!(
@@ -160,6 +167,7 @@ impl Theme {
 /// Every file on `name`'s `extends` chain layered into one, and the name the app shows for it. A
 /// missing theme or a loop stops the chain there, over Pensive Dark.
 fn layered(
+    scope: Scope,
     name: &str,
     themes: &UserThemes,
     problems: &mut Vec<String>,
@@ -173,7 +181,7 @@ fn layered(
             next = default;
             continue;
         }
-        let file = match (BuiltIn::find(&key), themes.get(&key)) {
+        let file = match (BuiltIn::find(&key), themes.find(scope, &key)) {
             (Some(built_in), _) => built_in.file(),
             (None, Some(file)) => file,
             (None, None) => {
@@ -219,20 +227,82 @@ fn fill_missing(roles: &mut toml::Table, from: &toml::Table, prefix: &str) -> Ve
 }
 
 impl UserThemes {
-    /// Replaces the themes with the files given, as each file's name without `.toml` and its
-    /// text, found in `folder` when they're on disk. A file that isn't valid TOML keeps its last
-    /// good version. Returns what's wrong with the files, each problem naming its file.
+    /// Replaces the user's themes with the files given, as each file's name without `.toml` and
+    /// its text, found in `folder` when they're on disk. A file that isn't valid TOML keeps its
+    /// last good version. Returns what's wrong with the files, each problem naming its file.
     pub fn load(
         &mut self,
         files: impl IntoIterator<Item = (String, String)>,
         folder: Option<PathBuf>,
     ) -> Vec<String> {
+        self.0
+            .entry(Scope::Everywhere)
+            .or_default()
+            .load("", files, folder)
+    }
+
+    /// Like [`Self::load`], for the themes `project` shares. `name` is what to call the project.
+    pub fn load_project(
+        &mut self,
+        project: usize,
+        name: SharedString,
+        files: impl IntoIterator<Item = (String, String)>,
+        folder: PathBuf,
+    ) -> Vec<String> {
+        let shared = self.0.entry(Scope::Project(project)).or_default();
+        shared.project = Some(name);
+        shared.load(PROJECT_PREFIX, files, Some(folder))
+    }
+
+    /// The scopes whose themes have been read.
+    pub(crate) fn scopes(&self) -> impl Iterator<Item = Scope> {
+        self.0.keys().copied()
+    }
+
+    /// The folders `scope` can use: the user's, then its project's.
+    pub(crate) fn folders(&self, scope: Scope) -> impl Iterator<Item = &Folder> {
+        let project = (scope != Scope::Everywhere).then_some(scope);
+        [Some(Scope::Everywhere), project]
+            .into_iter()
+            .flatten()
+            .filter_map(|scope| self.0.get(&scope))
+    }
+
+    /// The theme called `name` as `scope` sees it.
+    fn find(&self, scope: Scope, name: &str) -> Option<&ThemeFile> {
+        self.folders(scope)
+            .find_map(|folder| folder.themes.get(name))
+    }
+}
+
+/// A theme's name without the prefix a project's has.
+pub(crate) fn short_name(name: &str) -> &str {
+    name.strip_prefix(PROJECT_PREFIX).unwrap_or(name)
+}
+
+impl Folder {
+    /// Where its theme called `name` is, when it's on disk.
+    pub(crate) fn path(&self, name: &str) -> Option<PathBuf> {
+        Some(
+            self.path
+                .as_ref()?
+                .join(format!("{}.toml", short_name(name))),
+        )
+    }
+
+    fn load(
+        &mut self,
+        prefix: &str,
+        files: impl IntoIterator<Item = (String, String)>,
+        path: Option<PathBuf>,
+    ) -> Vec<String> {
         let mut themes = BTreeMap::new();
         let mut problems = Vec::new();
-        for (name, source) in files {
+        for (file, source) in files {
+            let name = format!("{prefix}{file}");
             if BuiltIn::find(&name).is_some() {
                 problems.push(format!(
-                    "{name}.toml is skipped because `{name}` is a built-in theme's name"
+                    "{file}.toml is skipped because `{file}` is a built-in theme's name"
                 ));
                 continue;
             }
@@ -241,12 +311,12 @@ impl UserThemes {
                     problems.extend(
                         theme_problems
                             .into_iter()
-                            .map(|problem| format!("{name}.toml: {problem}")),
+                            .map(|problem| format!("{file}.toml: {problem}")),
                     );
                     themes.insert(name.into(), theme);
                 }
                 Err(error) => {
-                    problems.push(format!("{name}.toml: {error}"));
+                    problems.push(format!("{file}.toml: {error}"));
                     if let Some(last_good) = self.themes.remove(name.as_str()) {
                         themes.insert(name.into(), last_good);
                     }
@@ -254,97 +324,8 @@ impl UserThemes {
             }
         }
         self.themes = themes;
-        self.folder = folder;
+        self.path = path;
         problems
-    }
-
-    /// Replaces the themes `project` shares with the files given, as each file's name without
-    /// `.toml` and its text, found in `folder`. `label` is the project's name, which their names
-    /// start with. A theme extending another of the project's by its short name finds it. Returns
-    /// what's wrong with the files, each problem naming its file.
-    pub fn load_project(
-        &mut self,
-        project: usize,
-        label: SharedString,
-        files: impl IntoIterator<Item = (String, String)>,
-        folder: PathBuf,
-    ) -> Vec<String> {
-        let mut themes = BTreeMap::new();
-        let mut problems = Vec::new();
-        for (name, source) in files {
-            match ThemeFile::from_toml(&source) {
-                Ok((theme, theme_problems)) => {
-                    problems.extend(
-                        theme_problems
-                            .into_iter()
-                            .map(|problem| format!("{name}.toml: {problem}")),
-                    );
-                    themes.insert(SharedString::from(name), theme);
-                }
-                Err(error) => problems.push(format!("{name}.toml: {error}")),
-            }
-        }
-        let siblings: Vec<_> = themes.keys().cloned().collect();
-        for theme in themes.values_mut() {
-            if let Some(parent) = theme
-                .extends
-                .as_ref()
-                .filter(|parent| siblings.contains(parent))
-            {
-                theme.extends = Some(format!("{label}/{parent}").into());
-            }
-        }
-        self.projects.insert(
-            project,
-            ProjectThemes {
-                label,
-                folder,
-                themes,
-            },
-        );
-        problems
-    }
-
-    /// The user's own themes' names.
-    pub fn names(&self) -> impl Iterator<Item = &SharedString> {
-        self.themes.keys()
-    }
-
-    /// `project`'s name and the names of the themes it shares, each as `<label>/<name>`.
-    pub fn project(&self, project: usize) -> Option<(&SharedString, Vec<SharedString>)> {
-        let shared = self.projects.get(&project)?;
-        let names = shared
-            .themes
-            .keys()
-            .map(|name| format!("{}/{name}", shared.label).into())
-            .collect();
-        Some((&shared.label, names))
-    }
-
-    /// The theme called `name`: a project's, named `<label>/<name>`, or else the user's.
-    fn get(&self, name: &str) -> Option<&ThemeFile> {
-        match self.shared(name) {
-            Some((shared, short)) => shared.themes.get(short),
-            None => self.themes.get(name),
-        }
-    }
-
-    /// Where the theme called `name` is on disk, when it is.
-    pub fn path(&self, name: &str) -> Option<PathBuf> {
-        match self.shared(name) {
-            Some((shared, short)) => Some(shared.folder.join(format!("{short}.toml"))),
-            None => Some(self.folder.as_ref()?.join(format!("{name}.toml"))),
-        }
-    }
-
-    /// The project sharing the theme called `name`, and its name there.
-    fn shared<'a>(&self, name: &'a str) -> Option<(&ProjectThemes, &'a str)> {
-        let (label, short) = name.split_once('/')?;
-        let shared = self
-            .projects
-            .values()
-            .find(|shared| shared.label == label)?;
-        Some((shared, short))
     }
 }
 
@@ -551,27 +532,56 @@ mod tests {
     }
 
     #[test]
-    fn a_project_shares_themes_under_its_name_that_can_extend_each_other() {
+    fn each_project_finds_its_own_themes_by_the_same_name() {
         let mut themes = UserThemes::default();
-        let files = [
-            ("base", "[colors]\ntext = \"#111111\""),
-            (
-                "dusk",
-                "extends = \"base\"\n[colors]\ntext_muted = \"#222222\"",
-            ),
-        ]
-        .map(|(name, text)| (name.to_string(), text.to_string()));
-        let folder = PathBuf::from("/code/team/.pensive/themes");
-        let problems = themes.load_project(3, "team".into(), files, folder.clone());
-        assert!(problems.is_empty(), "{problems:?}");
-        let (theme, problems) = Theme::named("team/dusk", &themes);
+        let mut share = |project: usize, text: &str| {
+            let files = [
+                ("base", format!("[colors]\ntext = \"{text}\"")),
+                ("dusk", "extends = \"project/base\"".into()),
+            ]
+            .map(|(name, text)| (name.to_string(), text));
+            let folder = PathBuf::from(format!("/{project}/.pensive/themes"));
+            let problems = themes.load_project(project, "app".into(), files, folder);
+            assert!(problems.is_empty(), "{problems:?}");
+        };
+        share(3, "#111111");
+        share(4, "#222222");
+        for (project, text) in [(3, 0x111111), (4, 0x222222)] {
+            let scope = Scope::Project(project);
+            let (theme, problems) = Theme::named_in(scope, "project/dusk", &themes);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(theme.colors.text, rgb(text).into());
+            let file = format!("/{project}/.pensive/themes/dusk.toml");
+            let folder = themes.folders(scope).last().unwrap();
+            assert_eq!(folder.path("project/dusk"), Some(file.into()));
+        }
+        let (_, problems) = Theme::named("project/dusk", &themes);
+        assert_eq!(problems, ["There's no theme named `project/dusk`"]);
+    }
+
+    #[test]
+    fn a_projects_theme_can_extend_the_built_in_theme_its_named_like() {
+        let mut themes = UserThemes::default();
+        let text = "extends = \"pensive-light\"\n[colors]\ntext = \"#111111\"";
+        let files = [("pensive-light".to_string(), text.to_string())];
+        themes.load_project(3, "app".into(), files, "/app".into());
+        let scope = Scope::Project(3);
+        let (theme, problems) = Theme::named_in(scope, "project/pensive-light", &themes);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(theme.colors.text, rgb(0x111111).into());
-        assert_eq!(theme.colors.text_muted, rgb(0x222222).into());
-        assert_eq!(themes.path("team/dusk"), Some(folder.join("dusk.toml")));
-        assert_eq!(themes.names().count(), 0);
-        load(&mut themes, &[("mine", "")]);
-        assert!(Theme::named("team/dusk", &themes).1.is_empty());
+        assert!(theme.colors.is_light());
+    }
+
+    #[test]
+    fn a_projects_theme_keeps_its_last_good_version_too() {
+        let mut themes = UserThemes::default();
+        for text in ["[colors]\ntext = \"#111111\"", "[colors"] {
+            let files = [("dusk".to_string(), text.to_string())];
+            themes.load_project(3, "app".into(), files, "/app".into());
+        }
+        let (theme, problems) = Theme::named_in(Scope::Project(3), "project/dusk", &themes);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(theme.colors.text, rgb(0x111111).into());
     }
 
     #[test]
