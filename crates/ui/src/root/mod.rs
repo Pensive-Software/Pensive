@@ -13,7 +13,7 @@ use gpui::{
 };
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
-use model::{Notice, Notices, Origin, ProjectId, Projects};
+use model::{Checkout, Notice, Notices, Origin, ProjectId, Projects};
 use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 
@@ -319,6 +319,10 @@ impl Pensive {
                 self.close_palette(window, cx);
                 self.open_folder(window, cx);
             }
+            PaletteEvent::CheckOut {
+                project,
+                ref checkout,
+            } => self.check_out(project, checkout.clone(), window, cx),
             PaletteEvent::Commit => {
                 self.close_palette(window, cx);
                 if let Some((_, view)) = &self.project {
@@ -332,6 +336,21 @@ impl Pensive {
                 }
             }
             PaletteEvent::Dismiss => self.close_palette(window, cx),
+        }
+    }
+
+    /// Shows `project` and checks out a branch in it.
+    fn check_out(
+        &mut self,
+        project: ProjectId,
+        checkout: Checkout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_project(project, window, cx);
+        self.close_palette(window, cx);
+        if let Some((_, view)) = &self.project {
+            view.update(cx, |view, cx| view.check_out(checkout, cx));
         }
     }
 
@@ -865,6 +884,47 @@ mod tests {
             pensive.palette.read(cx).keyword().cloned()
         });
         assert_eq!(keyword, Some(Keyword::Branch));
+    }
+
+    fn current_branch(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> Option<String> {
+        view.read_with(cx, |pensive, cx| {
+            let projects = pensive.projects.read(cx);
+            let branch = projects.current_branch(pensive.project_id()?)?;
+            Some(branch.to_string())
+        })
+    }
+
+    /// The palette on the pensive sample's branches and worktrees, with `query` typed.
+    fn search_pensive(view: &Entity<Pensive>, query: &str, cx: &mut VisualTestContext) {
+        let pensive = Keyword::Project(Some(model::fixtures::PENSIVE));
+        view.update_in(cx, |view, window, cx| {
+            view.open_palette_scoped(pensive, window, cx)
+        });
+        cx.simulate_input(query);
+    }
+
+    #[gpui::test]
+    fn picking_a_branch_checks_it_out(cx: &mut TestAppContext) {
+        let (view, cx) = pensive_window(cx);
+        assert_eq!(
+            current_branch(&view, cx).as_deref(),
+            Some("feat/command-palette")
+        );
+        search_pensive(&view, "master", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!palette_open(&view, cx));
+        assert_eq!(current_branch(&view, cx).as_deref(), Some("master"));
+    }
+
+    #[gpui::test]
+    fn ctrl_n_creates_a_branch_named_after_the_query(cx: &mut TestAppContext) {
+        let (view, cx) = pensive_window(cx);
+        search_pensive(&view, "feat/brand-new", cx);
+        cx.simulate_keystrokes(&secondary("n"));
+        cx.run_until_parked();
+        assert!(!palette_open(&view, cx));
+        assert_eq!(current_branch(&view, cx).as_deref(), Some("feat/brand-new"));
     }
 
     #[gpui::test]

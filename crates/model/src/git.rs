@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
+use gpui::SharedString;
 
 use crate::{Branch, Changes, FileKey, FileVersions, Version, Worktree, WorktreeFiles};
 
@@ -67,6 +68,19 @@ pub trait GitBackend: Send + Sync + Debug {
     /// Sends the branch's commits to its upstream, setting one up on the repository's remote when
     /// the branch has none.
     fn push(&self, worktree: &Path) -> Result<()>;
+
+    /// Checks out a branch in the worktree. Uncommitted changes come along, and Git refuses when
+    /// they'd be overwritten, when the branch is checked out in another worktree, or while a merge
+    /// is left to finish. A new branch fails when its name is taken or isn't one Git allows.
+    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()>;
+}
+
+/// The branch to check out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checkout {
+    Existing(SharedString),
+    /// Starts where the worktree is.
+    New(SharedString),
 }
 
 /// A repository as Git reports it.

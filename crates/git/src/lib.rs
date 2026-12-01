@@ -1,6 +1,7 @@
 //! A `GitBackend` that runs the `git` command line.
 
 mod changes;
+mod checkout;
 mod command;
 mod commit;
 mod files;
@@ -18,8 +19,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, FileKey, FileVersions, GitBackend, Identity, Repository, Version, Worktree,
-    WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, Version,
+    Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -141,6 +142,10 @@ impl GitBackend for GitCli {
 
     fn push(&self, worktree: &Path) -> Result<()> {
         remote::push(self, worktree)
+    }
+
+    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()> {
+        checkout::check_out(self, worktree, checkout)
     }
 }
 

@@ -23,7 +23,9 @@ use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window, actions, div, prelude::*,
 };
-use model::{Changes, FileChange, FileKey, Notice, Origin, ProjectId, Projects, Source, Staging};
+use model::{
+    Changes, Checkout, FileChange, FileKey, Notice, Origin, ProjectId, Projects, Source, Staging,
+};
 use strum::VariantArray;
 
 use self::{changes_panel::Timeline, files_panel::FileTree};
@@ -699,6 +701,28 @@ impl ProjectView {
             self.select_first(cx);
             self.show_selected(cx);
         }
+    }
+
+    /// Checks out a branch, then shows its changes from the top. Git's refusal shows in the
+    /// notices.
+    pub(crate) fn check_out(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
+        let (project, worktree) = (self.project, self.worktree.clone());
+        let change = self.projects.update(cx, |projects, cx| {
+            projects.check_out(project, &worktree, checkout, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            if change.await.is_ok() {
+                this.update(cx, |this, cx| {
+                    this.open_commit = None;
+                    this.selected = None;
+                    this.select_first(cx);
+                    this.show_selected(cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Shows the Changes panel with the commit message focused, as the palette's Commit does.

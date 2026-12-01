@@ -1,5 +1,5 @@
 //! A `GitBackend` that answers from the sample repositories instead of running Git, and keeps
-//! saved files, staging, commits and what's been pushed and pulled in memory.
+//! saved files, staging, commits, branches and what's been pushed and pulled in memory.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -12,8 +12,9 @@ use gpui::SharedString;
 
 use super::changes;
 use crate::{
-    Changes, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, FixtureGap,
-    GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source, Upstream, Version, WorktreeFiles,
+    Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions,
+    FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source, Upstream, Version,
+    WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -49,7 +50,8 @@ purple = "#bb9af7"
 
 #[derive(Debug)]
 pub struct FakeGit {
-    repositories: Vec<Repository>,
+    /// The samples, with the branches created and checked out since.
+    repositories: Mutex<Vec<Repository>>,
     /// Whether the main worktrees have the sample changes. Without them nothing has changed.
     sample_changes: bool,
     /// Files written in the main worktrees, over the samples.
@@ -78,10 +80,12 @@ struct MadeCommit {
 impl Default for FakeGit {
     fn default() -> Self {
         Self {
-            repositories: super::repositories()
-                .into_iter()
-                .map(|(repository, _)| repository)
-                .collect(),
+            repositories: Mutex::new(
+                super::repositories()
+                    .into_iter()
+                    .map(|(repository, _)| repository)
+                    .collect(),
+            ),
             sample_changes: true,
             saved: Mutex::default(),
             staged: Mutex::default(),
@@ -109,6 +113,16 @@ impl FakeGit {
         } else {
             Err(FixtureGap(format!("{} has no sample versions", path.display())).into())
         }
+    }
+
+    /// Refuses, as Git does, to change branch while a merge is left to finish.
+    fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
+        let changes = self.changes(worktree, 0)?;
+        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
+        if changes.uncommitted.iter().any(conflicted) {
+            bail!("a merge is left to finish");
+        }
+        Ok(())
     }
 
     /// The versions of the file at `path` in the commit with `sha`, if it was made here, with
@@ -142,6 +156,8 @@ impl GitBackend for FakeGit {
     fn repository(&self, path: &Path) -> Result<Repository> {
         let mut repository = self
             .repositories
+            .lock()
+            .expect("not poisoned")
             .iter()
             .find(|repository| {
                 repository
@@ -410,6 +426,49 @@ impl GitBackend for FakeGit {
             .entry(worktree.to_path_buf())
             .or_default()
             .extend(changes.commits.into_iter().map(|commit| commit.sha));
+        Ok(())
+    }
+
+    /// The worktree keeps its sample changes whichever branch it's on.
+    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()> {
+        self.refuse_mid_merge(worktree)?;
+        let mut repositories = self.repositories.lock().expect("not poisoned");
+        let Repository {
+            worktrees,
+            branches,
+            ..
+        } = repositories
+            .iter_mut()
+            .find(|repository| repository.worktrees.iter().any(|it| it.path == worktree))
+            .ok_or_else(|| FixtureGap(format!("{} has no sample", worktree.display())))?;
+        let (here, elsewhere): (Vec<_>, Vec<_>) =
+            worktrees.iter_mut().partition(|it| it.path == worktree);
+        let here = here.into_iter().next().expect("found above");
+        let branch = match checkout {
+            Checkout::Existing(name) => {
+                if !branches.iter().any(|it| it.name == *name) {
+                    bail!("there's no branch named {name}");
+                }
+                if let Some(other) = elsewhere.iter().find(|it| it.branch.as_ref() == Some(name)) {
+                    bail!("{name} is checked out at {}", other.path.display());
+                }
+                name
+            }
+            Checkout::New(name) => {
+                if name.is_empty() || name.contains(char::is_whitespace) {
+                    bail!("{name:?} isn't a valid branch name");
+                }
+                if branches.iter().any(|it| it.name == *name) {
+                    bail!("a branch named {name} already exists");
+                }
+                branches.push(Branch {
+                    name: name.clone(),
+                    last_commit: here.last_change,
+                });
+                name
+            }
+        };
+        here.branch = Some(branch.clone());
         Ok(())
     }
 }

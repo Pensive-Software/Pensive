@@ -12,8 +12,8 @@ use futures::channel::oneshot;
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
 use crate::{
-    Backend, Changes, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Notice, Notices,
-    Origin, PROJECT_FILE, Repository, RunConfig, Source, Version, WorktreeFiles, clock,
+    Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Notice,
+    Notices, Origin, PROJECT_FILE, Repository, RunConfig, Source, Version, WorktreeFiles, clock,
     document::Contents, queue::Queue, run_configs,
 };
 
@@ -646,6 +646,34 @@ impl Projects {
     pub fn push(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
         self.write(worktree, "Couldn't push", cx, |git, worktree| {
             git.push(worktree)
+        })
+    }
+
+    /// Checks out a branch in `worktree`, then reads the project's branches and themes and the
+    /// worktree's files again. Git refuses rather than overwrite uncommitted changes.
+    pub fn check_out(
+        &mut self,
+        project: ProjectId,
+        worktree: &Path,
+        checkout: Checkout,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let title = match checkout {
+            Checkout::Existing(_) => "Couldn't switch branch",
+            Checkout::New(_) => "Couldn't create branch",
+        };
+        let write = self.write(worktree, title, cx, move |git, worktree| {
+            git.check_out(worktree, &checkout)
+        });
+        let worktree = worktree.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let result = write.await;
+            this.update(cx, |this, cx| {
+                this.read_repository(project, cx).detach();
+                this.read_themes(project, cx).detach();
+                this.read_files(worktree, cx).detach();
+            })?;
+            result
         })
     }
 
