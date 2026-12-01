@@ -2,7 +2,7 @@
 //! saved files, staging, commits, branches and what's been pushed and pulled in memory.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -13,7 +13,8 @@ use gpui::SharedString;
 use super::changes;
 use crate::{
     Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions,
-    FixtureGap, GitBackend, PROJECT_FILE, Repository, Source, Upstream, Version, WorktreeFiles,
+    FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source, Upstream, Version,
+    WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -33,6 +34,20 @@ name = "mocks"
 command = "cargo mocks"
 "#;
 
+const SAMPLE_THEME_FILE: &str = ".pensive/themes/team-dusk.toml";
+
+/// A theme the pensive sample shares, in `SAMPLE_THEME_FILE`.
+pub const SAMPLE_PROJECT_THEME: &str = r##"# The team's theme, shared in the repository.
+extends = "pensive-dark"
+
+[palette]
+gray_1 = "#11131a"
+gray_2 = "#161925"
+gray_3 = "#1d2130"
+blue = "#7aa2f7"
+purple = "#bb9af7"
+"##;
+
 #[derive(Debug)]
 pub struct FakeGit {
     /// The samples, with the branches created and checked out since.
@@ -51,6 +66,8 @@ pub struct FakeGit {
     pushed: Mutex<HashMap<PathBuf, HashSet<SharedString>>>,
     /// Main worktrees pulled since their samples, which leaves them behind by nothing.
     pulled: Mutex<HashSet<PathBuf>>,
+    /// Project ids kept in each repository's Git config, by its root.
+    project_ids: Mutex<HashMap<PathBuf, String>>,
 }
 
 /// A commit made in a main worktree, with each of its files' versions as committed.
@@ -76,6 +93,7 @@ impl Default for FakeGit {
             uncommitted: Mutex::default(),
             pushed: Mutex::default(),
             pulled: Mutex::default(),
+            project_ids: Mutex::default(),
         }
     }
 }
@@ -136,7 +154,8 @@ impl FakeGit {
 
 impl GitBackend for FakeGit {
     fn repository(&self, path: &Path) -> Result<Repository> {
-        self.repositories
+        let mut repository = self
+            .repositories
             .lock()
             .expect("not poisoned")
             .iter()
@@ -148,8 +167,21 @@ impl GitBackend for FakeGit {
             })
             .cloned()
             .ok_or_else(|| {
-                FixtureGap(format!("{} is not in a sample repository", path.display())).into()
-            })
+                FixtureGap(format!("{} is not in a sample repository", path.display()))
+            })?;
+        repository.identity.id = self
+            .project_ids
+            .lock()
+            .unwrap()
+            .get(&repository.root)
+            .cloned();
+        Ok(repository)
+    }
+
+    fn set_project_id(&self, path: &Path, id: &str) -> Result<()> {
+        let root = self.repository(path)?.root;
+        self.project_ids.lock().unwrap().insert(root, id.into());
+        Ok(())
     }
 
     /// The sample changes in a main worktree, as committed, staged, pushed and pulled since, and
@@ -240,12 +272,35 @@ impl GitBackend for FakeGit {
         if let Some(text) = self.saved.lock().expect("not poisoned").get(&entry) {
             return Ok(Version::Text(text.clone()));
         }
+        if worktree == Path::new(super::PENSIVE_ROOT) && path == Path::new(SAMPLE_THEME_FILE) {
+            return Ok(Version::Text(SAMPLE_PROJECT_THEME.into()));
+        }
         let key = FileKey {
             source: Source::Uncommitted,
             path: path.to_path_buf(),
         };
         Ok(changes::versions(worktree, &key, None)
             .map_or(Version::Missing, |versions| versions.new))
+    }
+
+    /// The files saved in `folder`, and the pensive sample's shared theme unless it was saved over.
+    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<(String, String)>> {
+        self.repository(worktree)?;
+        let saved = self.saved.lock().expect("not poisoned");
+        let mut files: BTreeMap<String, String> = saved
+            .iter()
+            .filter(|((saved_in, path), _)| saved_in == worktree && path.parent() == Some(folder))
+            .filter_map(|((_, path), text)| {
+                let name = path.file_name()?.to_str()?.strip_suffix(".toml")?;
+                Some((name.to_owned(), text.clone()))
+            })
+            .collect();
+        if worktree == Path::new(super::PENSIVE_ROOT) && folder == Path::new(PROJECT_THEMES) {
+            files
+                .entry("team-dusk".into())
+                .or_insert_with(|| SAMPLE_PROJECT_THEME.into());
+        }
+        Ok(files.into_iter().collect())
     }
 
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()> {

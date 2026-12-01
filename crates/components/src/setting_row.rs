@@ -8,16 +8,25 @@ use gpui::{
 };
 use theme::{ActiveTheme, IconSize, Typeset, dp};
 
-use crate::{Callback, Icon, IconButton, IconName, callback};
+use crate::{Callback, Icon, IconButton, IconName, Tag, callback, tooltip::text_tooltip};
+
+/// A link at the end of a row's note.
+struct Link {
+    text: SharedString,
+    tooltip: SharedString,
+    on_click: Callback<()>,
+}
 
 #[derive(IntoElement)]
 pub struct SettingRow {
     id: ElementId,
     name: SharedString,
+    tag: Option<SharedString>,
     description: SharedString,
     matches: Vec<Range<usize>>,
     control: AnyElement,
     note: Option<SharedString>,
+    link: Option<Link>,
     warning: Option<SharedString>,
     default: Option<SharedString>,
     on_reset: Option<Callback<()>>,
@@ -33,14 +42,22 @@ impl SettingRow {
         Self {
             id: id.into(),
             name: name.into(),
+            tag: None,
             description: description.into(),
             matches: Vec::new(),
             control: control.into_any_element(),
             note: None,
+            link: None,
             warning: None,
             default: None,
             on_reset: None,
         }
+    }
+
+    /// Tags the name with `tag`, such as the project whose settings change the value.
+    pub fn tag(mut self, tag: Option<SharedString>) -> Self {
+        self.tag = tag;
+        self
     }
 
     /// Byte ranges of the name that matched a search.
@@ -52,6 +69,21 @@ impl SettingRow {
     /// Shows `note` under the description, for something worth knowing about the value.
     pub fn note(mut self, note: Option<SharedString>) -> Self {
         self.note = note;
+        self
+    }
+
+    /// Adds `text` after the note as a link, which shows `tooltip` and runs `on_click`.
+    pub fn link(
+        mut self,
+        text: impl Into<SharedString>,
+        tooltip: impl Into<SharedString>,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.link = Some(Link {
+            text: text.into(),
+            tooltip: tooltip.into(),
+            on_click: callback(on_click),
+        });
         self
     }
 
@@ -107,9 +139,13 @@ impl RenderOnce for SettingRow {
                     .min_w_0()
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .typeset(density.body)
                             .text_color(colors.text)
-                            .child(name),
+                            .child(name)
+                            .children(self.tag.map(Tag::new)),
                     )
                     .child(
                         div()
@@ -117,13 +153,34 @@ impl RenderOnce for SettingRow {
                             .text_color(colors.text_faint)
                             .child(self.description),
                     )
-                    .children(self.note.map(|note| {
-                        div()
-                            .mt_0p5()
-                            .typeset(density.small)
-                            .text_color(colors.text_muted)
-                            .child(note)
-                    }))
+                    .when(self.note.is_some() || self.link.is_some(), |text| {
+                        text.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_x_1()
+                                .mt_0p5()
+                                .typeset(density.small)
+                                .text_color(colors.text_muted)
+                                .children(self.note)
+                                .children(self.link.map(|link| {
+                                    let on_click = link.on_click;
+                                    div()
+                                        .id("link")
+                                        .min_w_0()
+                                        .underline()
+                                        .text_decoration_color(colors.text_faint)
+                                        .cursor_pointer()
+                                        .hover(|link| {
+                                            link.text_color(colors.text)
+                                                .text_decoration_color(colors.text_muted)
+                                        })
+                                        .tooltip(text_tooltip(link.tooltip))
+                                        .on_click(move |_, window, cx| on_click((), window, cx))
+                                        .child(link.text)
+                                })),
+                        )
+                    })
                     .children(self.warning.map(|warning| {
                         div()
                             .flex()
@@ -169,7 +226,12 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             "The colors, and the fonts unless they're set below",
                             Select::new("theme-select", "nord"),
                         )
-                        .note(Some("Saved in themes/nord.toml".into()))
+                        .note(Some("Saved in".into()))
+                        .link(
+                            "~/.config/pensive/themes/nord.toml",
+                            "Click to open in Files",
+                            |_, _| {},
+                        )
                         .into_any_element(),
                         SettingRow::new(
                             "density",
@@ -177,6 +239,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             "Calm has larger text and 30 px rows",
                             SegmentedControl::new("density-control", ["Calm", "Dense"], Some(1)),
                         )
+                        .tag(Some("pensive".into()))
                         .changed_from(Some("Calm".into()))
                         .on_reset(|_, _| {})
                         .into_any_element(),

@@ -14,7 +14,7 @@ use gpui::{
 };
 use model::{Checkout, Notice, Notices, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
-use settings::{AnySetting, ControlState, Settings};
+use settings::{AnySetting, ControlState, Scope, Settings};
 
 use crate::{
     key_binding,
@@ -274,16 +274,26 @@ impl PaletteView {
             .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
     }
 
+    /// The scope of this window's project.
+    fn scope(&self) -> Scope {
+        self.current
+            .map_or(Scope::Everywhere, |project| Scope::Project(project.0))
+    }
+
     fn results(&self, cx: &App) -> Results {
         let text = self.input.read(cx).text();
+        let shown = self.scope();
         let setting_rows: Vec<SettingRow> = cx
             .try_global::<Settings>()
             .into_iter()
-            .flat_map(Settings::declared)
-            .map(|(page, setting)| SettingRow {
-                section: page.category.name(),
-                setting,
-                state: setting.state(cx),
+            .flat_map(|settings| {
+                settings.declared().map(move |(page, setting)| SettingRow {
+                    section: page.category.name(),
+                    setting,
+                    state: setting.state(cx),
+                    shown,
+                    scope: settings.owner(shown, setting.key()),
+                })
             })
             .collect();
         results(&Query {
@@ -412,9 +422,14 @@ impl PaletteView {
         }
     }
 
+    /// Steps the setting where its value comes from in this window's project, so the change shows.
     fn step_setting(&mut self, key: &str, step: isize, cx: &mut Context<Self>) {
         if let Some(setting) = find_setting(key, cx) {
-            setting.step(step, cx);
+            let shown = self.scope();
+            let scope = cx.global::<Settings>().owner(shown, key);
+            shown.while_reading(cx, |cx| {
+                Settings::edit_in(scope, cx, |cx| setting.step(step, cx))
+            });
             cx.notify();
         }
     }
@@ -600,6 +615,35 @@ mod tests {
         });
         cx.run_until_parked();
         (view, cx)
+    }
+
+    #[gpui::test]
+    fn a_setting_changes_where_the_windows_project_takes_it_from(cx: &mut TestAppContext) {
+        let (view, cx) = palette_window(cx);
+        let project = fixtures::PENSIVE;
+        cx.update(|_, cx| {
+            Settings::load_project(project.0, "density = \"dense\"\n", cx);
+        });
+        view.update(cx, |view, cx| {
+            view.current = Some(project);
+            view.step_setting("density", 1, cx);
+            view.step_setting("palette.show_tabs", 1, cx);
+        });
+        cx.update(|_, cx| {
+            let settings = cx.global::<Settings>();
+            // Calm is the user's value too, so the project no longer sets it.
+            assert_eq!(settings.project_source(project.0), Some(""));
+            assert!(
+                settings.source().contains("show_tabs"),
+                "{}",
+                settings.source()
+            );
+            assert!(
+                !settings.source().contains("density"),
+                "{}",
+                settings.source()
+            );
+        });
     }
 
     #[gpui::test]

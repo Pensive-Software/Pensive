@@ -4,6 +4,7 @@ mod backend;
 mod changes;
 mod clock;
 mod config;
+mod desktop;
 mod diff;
 mod document;
 #[cfg(any(test, feature = "fixtures"))]
@@ -23,16 +24,19 @@ pub use changes::{
     Upstream, short_sha,
 };
 pub use config::{ConfigBackend, ConfigEvent, ConfigFiles};
+pub use desktop::Desktop;
 pub use diff::{
     ChangedLines, FileOrigin, FileSource, FileVersions, LineDiff, Version, changed_words,
 };
 pub use document::{Document, DocumentEvent, DocumentSide, DocumentSnapshot, SyntaxViewport};
-pub use git::{Checkout, GitBackend, Repository};
+pub use git::{Checkout, GitBackend, Identity, Repository, remote_key};
 pub use git_problem::{GitProblem, GitVersion, Platform};
 pub use language::{TokenRole, TokenSpan};
 pub use notice::{FixtureGap, Notice, Origin, Severity};
 pub use notices::{Held, Notices};
-pub use projects::{Branch, Project, ProjectId, Projects, Work, WorkKind, Worktree};
+pub use projects::{
+    Branch, PROJECT_THEMES, Project, ProjectId, Projects, ProjectsEvent, Work, WorkKind, Worktree,
+};
 pub use run::{PROJECT_FILE, RunConfig, run_configs};
 pub use text::Rope;
 pub use worktree_files::WorktreeFiles;
