@@ -154,7 +154,7 @@ impl Control {
 pub struct ProjectView {
     projects: Entity<Projects>,
     project: ProjectId,
-    /// The worktree shown: for now, always the project's main one.
+    /// The worktree shown, the project's main one or a linked one.
     worktree: PathBuf,
     layout: FileLayout,
     uncommitted_open: bool,
@@ -196,10 +196,12 @@ pub struct ProjectView {
 }
 
 impl ProjectView {
-    /// The view on `project`'s main worktree. Its changes are read the first time it's shown.
+    /// The view on `project`'s worktree at `worktree`. Its changes are read the first time it's
+    /// shown.
     pub fn new(
         projects: Entity<Projects>,
         project: ProjectId,
+        worktree: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -208,11 +210,6 @@ impl ProjectView {
             input.set_placeholder("Commit message", cx);
             input
         });
-        let worktree = projects
-            .read(cx)
-            .project(project)
-            .map(|project| project.repository.root.clone())
-            .unwrap_or_default();
         // One more than shows, to tell whether there are more to expand.
         projects.update(cx, |projects, cx| {
             projects.set_earlier(worktree.clone(), EARLIER_FOLDED + 1, cx)
@@ -290,6 +287,10 @@ impl ProjectView {
         };
         view.select_first(cx);
         view
+    }
+
+    pub(crate) fn worktree(&self) -> &Path {
+        &self.worktree
     }
 
     fn select_first(&mut self, cx: &mut Context<Self>) {
@@ -856,8 +857,9 @@ mod tests {
         let projects = cx.new(|_| Projects::new(git.clone()));
         let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
         let project = open.await.unwrap();
-        let (view, cx) = cx
-            .add_window_view(|window, cx| ProjectView::new(projects.clone(), project, window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ProjectView::new(projects.clone(), project, PENSIVE_ROOT.into(), window, cx)
+        });
         cx.run_until_parked();
         (view, projects, git, cx)
     }

@@ -128,10 +128,12 @@ pub(super) fn project_item(query: &Query, project: &Project, matches: Vec<Range<
         entry,
         action: Action::Open {
             project: project.id,
+            worktree: None,
             new_window: false,
         },
         secondary: Action::Open {
             project: project.id,
+            worktree: None,
             new_window: true,
         },
         narrow: Some(Keyword::Project(Some(project.id))),
@@ -159,8 +161,7 @@ fn setting_item(row: &SettingRow, matches: Vec<Range<usize>>) -> Item {
     }
 }
 
-/// Switching to a branch checks it out in its project's main worktree. Switching to a worktree
-/// opens its project.
+/// Switching to a branch checks it out, and switching to a worktree shows it.
 fn work_item(
     query: &Query,
     work: Work,
@@ -180,6 +181,10 @@ fn work_item(
     if let Some(detail) = detail {
         entry = entry.detail(detail);
     }
+    let worktree = match &work.kind {
+        WorkKind::Linked(path) => Some(path.clone()),
+        WorkKind::Main | WorkKind::Branch => None,
+    };
     let action = match work.kind {
         WorkKind::Branch => Action::CheckOut {
             project: work.project,
@@ -187,6 +192,7 @@ fn work_item(
         },
         WorkKind::Main | WorkKind::Linked(_) => Action::Open {
             project: work.project,
+            worktree: worktree.clone(),
             new_window: false,
         },
     };
@@ -195,6 +201,7 @@ fn work_item(
         action,
         secondary: Action::Open {
             project: work.project,
+            worktree,
             new_window: true,
         },
         narrow: None,
