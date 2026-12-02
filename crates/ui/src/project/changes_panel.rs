@@ -15,7 +15,7 @@ use model::{Changes, Commit, FileKey, Staging, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
-use super::{Control, EARLIER_FOLDED, FileLayout, ProjectView, Source, files::FileRow};
+use super::{Control, EARLIER_FOLDED, FileLayout, ProjectView, Source, SyncAction, files::FileRow};
 use crate::{
     PANEL, list_splice::splice_keyed, notices, shortcut::shortcut, view_callback,
     view_callback_with,
@@ -340,34 +340,34 @@ impl ProjectView {
             )
             .child(
                 self.with_notice(
-                    Control::Fetch,
+                    Control::Sync(SyncAction::Fetch),
                     IconButton::new("fetch", IconName::RefreshCw)
                         .tooltip("Fetch")
-                        .busy(self.is_running(Control::Fetch))
-                        .on_click(self.on_sync(Control::Fetch, cx)),
+                        .busy(self.is_running(Control::Sync(SyncAction::Fetch)))
+                        .on_click(self.on_sync(SyncAction::Fetch, cx)),
                 ),
             )
             .when(behind > 0, |header| {
                 header.child(
                     self.with_notice(
-                        Control::Pull,
+                        Control::Sync(SyncAction::Pull),
                         Button::new("pull", behind.to_string())
                             .icon(IconName::ArrowDownToLine)
                             .small()
-                            .busy(self.is_running(Control::Pull))
-                            .on_click(self.on_sync(Control::Pull, cx)),
+                            .busy(self.is_running(Control::Sync(SyncAction::Pull)))
+                            .on_click(self.on_sync(SyncAction::Pull, cx)),
                     ),
                 )
             })
             .when(ahead > 0, |header| {
                 header.child(
                     self.with_notice(
-                        Control::Push,
+                        Control::Sync(SyncAction::Push),
                         Button::new("push", ahead.to_string())
                             .icon(IconName::ArrowUpFromLine)
                             .small()
-                            .busy(self.is_running(Control::Push))
-                            .on_click(self.on_sync(Control::Push, cx)),
+                            .busy(self.is_running(Control::Sync(SyncAction::Push)))
+                            .on_click(self.on_sync(SyncAction::Push, cx)),
                     ),
                 )
             })
@@ -375,10 +375,10 @@ impl ProjectView {
 
     fn on_sync(
         &self,
-        control: Control,
+        action: SyncAction,
         cx: &mut Context<Self>,
     ) -> impl Fn(&mut Window, &mut App) + 'static {
-        view_callback(cx, move |this: &mut Self, _, cx| this.sync(control, cx))
+        view_callback(cx, move |this: &mut Self, _, cx| this.sync(action, cx))
     }
 
     pub(super) fn on_use(

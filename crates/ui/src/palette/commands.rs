@@ -5,7 +5,7 @@ use gpui::{Keymap, SharedString};
 
 use super::{Action, Keyword};
 use crate::{
-    project::Control,
+    project::SyncAction,
     root::{OpenFolder, OpenSettings, SwitchBranch},
     shortcut::shortcut_in,
 };
@@ -85,7 +85,7 @@ pub(crate) fn commands(
                     "Fetch",
                     None,
                     "Git",
-                    Action::Sync(Control::Fetch),
+                    Action::Sync(SyncAction::Fetch),
                 ),
             ),
             (
@@ -95,7 +95,7 @@ pub(crate) fn commands(
                     "Pull",
                     None,
                     "Git",
-                    Action::Sync(Control::Pull),
+                    Action::Sync(SyncAction::Pull),
                 ),
             ),
             (
@@ -105,7 +105,7 @@ pub(crate) fn commands(
                     "Push",
                     None,
                     "Git",
-                    Action::Sync(Control::Push),
+                    Action::Sync(SyncAction::Push),
                 ),
             ),
             (

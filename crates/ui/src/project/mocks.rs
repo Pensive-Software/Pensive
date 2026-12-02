@@ -7,7 +7,7 @@ use model::fixtures::{self, HARBOR, PENSIVE};
 use theme::DensityPreset;
 
 use super::{
-    Control, FileLayout, Panel, ProjectView,
+    Control, FileLayout, Panel, ProjectView, SyncAction,
     files_options::{FileIcons, ICONS},
 };
 use crate::{
@@ -57,8 +57,8 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("project", "syncing", |window, cx| {
             framed(
                 |view, _, cx| {
-                    view.show_running(Control::Fetch, cx);
-                    view.show_running(Control::Push, cx);
+                    view.show_running(Control::Sync(SyncAction::Fetch), cx);
+                    view.show_running(Control::Sync(SyncAction::Push), cx);
                 },
                 window,
                 cx,
@@ -69,7 +69,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 |view, _, cx| {
                     let error = "`git push --quiet` failed in ~/Projects/pensive: \
                         ! [rejected] feat/command-palette -> feat/command-palette (fetch first)";
-                    view.show_failure(Control::Push, error, cx)
+                    view.show_failure(Control::Sync(SyncAction::Push), error, cx)
                 },
                 window,
                 cx,

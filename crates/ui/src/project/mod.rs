@@ -124,21 +124,27 @@ impl Panel {
 /// A control that can show a notice beside it, such as why it failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Control {
-    Fetch,
-    Pull,
-    Push,
+    Sync(SyncAction),
     Commit,
     NewFile,
     /// A panel on the rail with nothing in it yet.
     Panel(Panel),
 }
 
+/// What exchanges commits with the remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SyncAction {
+    Fetch,
+    Pull,
+    Push,
+}
+
 impl Control {
     fn name(self) -> &'static str {
         match self {
-            Control::Fetch => "Fetch",
-            Control::Pull => "Pull",
-            Control::Push => "Push",
+            Control::Sync(SyncAction::Fetch) => "Fetch",
+            Control::Sync(SyncAction::Pull) => "Pull",
+            Control::Sync(SyncAction::Push) => "Push",
             Control::Commit => "Commit",
             Control::NewFile => "New file",
             Control::Panel(_) => "This panel",
@@ -631,14 +637,13 @@ impl ProjectView {
     }
 
     /// Fetches, pulls or pushes, as the Changes header's buttons and the palette do.
-    pub(crate) fn sync(&mut self, control: Control, cx: &mut Context<Self>) {
-        let sync = match control {
-            Control::Fetch => Projects::fetch,
-            Control::Pull => Projects::pull,
-            Control::Push => Projects::push,
-            _ => return,
+    pub(crate) fn sync(&mut self, action: SyncAction, cx: &mut Context<Self>) {
+        let start = match action {
+            SyncAction::Fetch => Projects::fetch,
+            SyncAction::Pull => Projects::pull,
+            SyncAction::Push => Projects::push,
         };
-        self.run_git(control, sync, |_, _| {}, cx);
+        self.run_git(Control::Sync(action), start, |_, _| {}, cx);
     }
 
     fn is_running(&self, control: Control) -> bool {
@@ -950,12 +955,14 @@ mod tests {
         assert!(changes(&projects, cx).ahead_of_upstream() > 0);
 
         view.update(cx, |view, cx| {
-            view.sync(Control::Push, cx);
-            assert!(view.is_running(Control::Push));
+            view.sync(SyncAction::Push, cx);
+            assert!(view.is_running(Control::Sync(SyncAction::Push)));
         });
         cx.run_until_parked();
         assert_eq!(changes(&projects, cx).ahead_of_upstream(), 0);
-        view.read_with(cx, |view, _| assert!(!view.is_running(Control::Push)));
+        view.read_with(cx, |view, _| {
+            assert!(!view.is_running(Control::Sync(SyncAction::Push)))
+        });
     }
 
     #[gpui::test]
@@ -963,13 +970,13 @@ mod tests {
         // With nothing changed, the branch has no upstream to pull from.
         let (view, _, _, cx) = project_window_on(FakeGit::clean(), cx).await;
 
-        view.update(cx, |view, cx| view.sync(Control::Pull, cx));
+        view.update(cx, |view, cx| view.sync(SyncAction::Pull, cx));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
             let (control, notice, _) = view.notice.as_ref().unwrap();
-            assert_eq!(*control, Control::Pull);
+            assert_eq!(*control, Control::Sync(SyncAction::Pull));
             assert_eq!(notice.title, "Couldn't pull");
-            assert!(!view.is_running(Control::Pull));
+            assert!(!view.is_running(Control::Sync(SyncAction::Pull)));
         });
     }
 }
