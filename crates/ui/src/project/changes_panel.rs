@@ -16,7 +16,10 @@ use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
 use super::{Control, EARLIER_FOLDED, FileLayout, ProjectView, Source, files::FileRow};
-use crate::{PANEL, list_splice::splice_keyed, notices, view_callback, view_callback_with};
+use crate::{
+    PANEL, list_splice::splice_keyed, notices, shortcut::shortcut, view_callback,
+    view_callback_with,
+};
 
 /// How far past the panel the timeline lays out rows, so scrolling doesn't show gaps.
 #[expect(
@@ -669,7 +672,7 @@ impl ProjectView {
                         Control::Commit,
                         Button::new("commit", label)
                             .style(ButtonStyle::Outline)
-                            .shortcut("Ctrl Enter")
+                            .when_some(shortcut(&super::CommitStaged, cx), Button::shortcut)
                             .disabled(staged == 0 && !committing)
                             .busy(committing)
                             .on_click(|window: &mut Window, cx| {

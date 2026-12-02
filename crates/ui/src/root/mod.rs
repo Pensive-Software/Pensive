@@ -28,6 +28,7 @@ use crate::{
     project::ProjectView,
     rail_gear::GearClicked,
     settings::{SettingsEvent, SettingsView},
+    shortcut::shortcut,
     view_callback, view_callback_with,
     window_frame::{draws_window_controls, window_frame},
 };
@@ -617,7 +618,9 @@ impl Pensive {
                     .flex_none()
                     .typeset(density.small)
                     .text_color(theme.colors.text_faint)
-                    .child("Ctrl K brings this palette back from anywhere in Pensive"),
+                    .children(shortcut(&OpenPalette, cx).map(|keys| {
+                        format!("{keys} brings this palette back from anywhere in Pensive")
+                    })),
             )
     }
 }

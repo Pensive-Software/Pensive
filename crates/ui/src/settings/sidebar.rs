@@ -12,7 +12,7 @@ use settings::Scope;
 use theme::{ActiveTheme, IconSize, Typeset};
 
 use super::{CATEGORY_IN, CATEGORY_OUT, SettingsView, Spot, Tool, outline::Category, search::Hits};
-use crate::{notices, rail_gear::rail_gear, view_callback, view_callback_with};
+use crate::{notices, rail_gear::rail_gear, shortcut::shortcut, view_callback, view_callback_with};
 
 /// A row of a category's list.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,9 +159,9 @@ impl SettingsView {
         let density = cx.density();
         let focused = self.search.focus_handle(cx).is_focused(window);
         let hint = if self.query(cx).is_empty() {
-            "/"
+            shortcut(&super::FocusSearch, cx)
         } else {
-            "Esc"
+            shortcut(&super::Dismiss, cx)
         };
         div()
             .flex()
@@ -187,7 +187,7 @@ impl SettingsView {
                     .color(colors.text_faint),
             )
             .child(div().flex_1().min_w_0().child(self.search.clone()))
-            .child(Kbd::new(hint))
+            .children(hint.map(Kbd::new))
             .into_any_element()
     }
 
