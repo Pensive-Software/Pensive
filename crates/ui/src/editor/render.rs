@@ -4,15 +4,18 @@ use std::ops::Range;
 
 use components::{Button, ButtonGroup, ButtonStyle, DiffRow, IconName, LineKind};
 use gpui::{
-    AnyElement, App, Context, CursorStyle, ElementId, ElementInputHandler, MouseButton, WeakEntity,
-    Window, canvas, div, list, prelude::*,
+    AnchoredPositionMode, AnyElement, App, Context, CursorStyle, ElementId, ElementInputHandler,
+    MouseButton, TextRun, UnderlineStyle, WeakEntity, Window, anchored, canvas, deferred, div,
+    list, point, prelude::*,
 };
-use model::{DocumentSide, changed_words};
-use theme::{ActiveTheme, Typeset, dp};
+use model::{
+    Diagnostic, DiagnosticSeverity, Document, DocumentSide, SyntaxViewport, changed_words,
+};
+use theme::{ActiveTheme, ThemeColors, Typeset, dp};
 
 use super::{
     Editor,
-    display_line::{DisplayLine, local_range, runs},
+    display_line::{DisplayLine, InlineText, local_range, runs},
     keys::CONTEXT,
     line::{LineElement, LineInteraction},
     rows::{Mode, Row, STEP},
@@ -43,14 +46,17 @@ impl Editor {
                     &text,
                     &colors.syntax,
                 );
-                let styles = runs(
-                    &text,
-                    window.text_style().to_run(text.len()),
-                    &foregrounds,
-                    highlights,
-                    marked,
-                );
-                DisplayLine::compose(start, text, styles, &[]).into()
+                let base = window.text_style().to_run(text.len());
+                // Only the file in the worktree is analyzed.
+                let (problems, hints) = match side {
+                    DocumentSide::New => (
+                        problems(document.diagnostics(), start, &text, colors, window),
+                        hints(document, &self.syntax_viewport, start, &text, &base, colors),
+                    ),
+                    DocumentSide::Base => (Vec::new(), Vec::new()),
+                };
+                let styles = runs(&text, base, &foregrounds, highlights, &problems, marked);
+                DisplayLine::compose(start, text, styles, &hints).into()
             };
         match row.clone() {
             Row::Line { line, added, pair } => {
@@ -104,7 +110,36 @@ impl Editor {
                     }),
                     scroll_x: self.scroll_x,
                 };
-                DiffRow::new(kind, Some(line + 1), element).into_any_element()
+                let row = DiffRow::new(kind, Some(line + 1), element);
+                let Some((x, card)) = self.hover_card(line, cx) else {
+                    return row.into_any_element();
+                };
+                let margin = dp(8.).to_pixels(window.rem_size());
+                let hovered = this.clone();
+                // Right below the row, so the pointer reaches it without crossing other text,
+                // from where it rests, and inside the window.
+                let card = anchored()
+                    .position_mode(AnchoredPositionMode::Local)
+                    .position(point(x, window.line_height()))
+                    .snap_to_window_with_margin(margin)
+                    .child(div().id("hover-card").child(card).on_hover(
+                        move |hovered_now, _, cx| {
+                            hovered
+                                .update(cx, |this, cx| this.hover_card_hovered(*hovered_now, cx))
+                                .ok();
+                        },
+                    ));
+                div()
+                    .relative()
+                    .child(row)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .child(deferred(card).with_priority(1)),
+                    )
+                    .into_any_element()
             }
             Row::Removed { line, pair } => {
                 let text = document.base_line(line);
@@ -209,6 +244,117 @@ impl Editor {
     }
 }
 
+/// Wavy underlines under the problems on a line, as disjoint ranges of its text. Where problems
+/// overlap, the most severe shows. A hint's isn't drawn: it's in the hover card.
+fn problems(
+    diagnostics: &[Diagnostic],
+    start: usize,
+    text: &str,
+    colors: &ThemeColors,
+    window: &Window,
+) -> Vec<(Range<usize>, UnderlineStyle)> {
+    let end = start + text.len();
+    let spans: Vec<(Range<usize>, DiagnosticSeverity)> = diagnostics
+        .iter()
+        .take_while(|diagnostic| diagnostic.range.start <= end)
+        .filter(|diagnostic| diagnostic.severity != DiagnosticSeverity::Hint)
+        .filter_map(|diagnostic| {
+            let range = &diagnostic.range;
+            let local = if range.is_empty() {
+                // One with no width marks the character after it, or before it at a line's end.
+                let at = range
+                    .start
+                    .checked_sub(start)
+                    .filter(|&at| at <= text.len())?;
+                match text[at..].chars().next() {
+                    Some(c) => at..at + c.len_utf8(),
+                    None => {
+                        let c = text.chars().next_back()?;
+                        at - c.len_utf8()..at
+                    }
+                }
+            } else {
+                local_range(text, start, range)?
+            };
+            Some((local, diagnostic.severity))
+        })
+        .collect();
+    let mut edges: Vec<usize> = spans
+        .iter()
+        .flat_map(|(range, _)| [range.start, range.end])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let thickness = dp(1.5).to_pixels(window.rem_size());
+    let mut merged: Vec<(Range<usize>, DiagnosticSeverity)> = Vec::new();
+    for pair in edges.windows(2) {
+        let piece = pair[0]..pair[1];
+        let Some(severity) = spans
+            .iter()
+            .filter(|(range, _)| range.start <= piece.start && piece.end <= range.end)
+            .map(|(_, severity)| *severity)
+            .min()
+        else {
+            continue;
+        };
+        match merged.last_mut() {
+            Some((last, previous)) if last.end == piece.start && *previous == severity => {
+                last.end = piece.end
+            }
+            _ => merged.push((piece, severity)),
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(range, severity)| {
+            let color = match severity {
+                DiagnosticSeverity::Error => colors.diff_removed,
+                DiagnosticSeverity::Warning => colors.diff_modified,
+                DiagnosticSeverity::Information | DiagnosticSeverity::Hint => colors.accent_fg,
+            };
+            let underline = UnderlineStyle {
+                color: Some(color),
+                thickness,
+                wavy: true,
+            };
+            (range, underline)
+        })
+        .collect()
+}
+
+/// The viewport's inlay hints on a line, as text anchored where each goes.
+fn hints(
+    document: &Document,
+    viewport: &SyntaxViewport,
+    start: usize,
+    text: &str,
+    base: &TextRun,
+    colors: &ThemeColors,
+) -> Vec<InlineText> {
+    let hints = document.inlay_hints(viewport);
+    let first = hints.partition_point(|hint| hint.offset < start);
+    hints[first..]
+        .iter()
+        .take_while(|hint| hint.offset <= start + text.len())
+        .filter(|hint| text.is_char_boundary(hint.offset - start))
+        .map(|hint| {
+            let label = hint.label.replace(['\n', '\r'], " ");
+            InlineText {
+                anchor: hint.offset,
+                style: TextRun {
+                    len: label.len(),
+                    color: colors.text_faint,
+                    background_color: Some(colors.surface_panel),
+                    underline: None,
+                    strikethrough: None,
+                    ..base.clone()
+                },
+                text: label.into(),
+            }
+        })
+        .collect()
+}
+
 impl Render for Editor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Lines record where they're painted this frame.
@@ -238,6 +384,11 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered {
+                    this.leave_text(cx);
+                }
+            }))
             .relative()
             .size_full()
             .py_1()

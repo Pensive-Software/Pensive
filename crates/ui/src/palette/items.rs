@@ -148,6 +148,7 @@ fn setting_item(query: &Query, row: &SettingRow, matches: Vec<Range<usize>>) -> 
     let control = setting_control(setting, &row.state, row.shown, row.scope);
     let hint = match &row.state {
         ControlState::Toggle(_) => query.hint(&Confirm, "Toggle"),
+        ControlState::Folder { .. } => query.hint(&Confirm, "Choose"),
         // The arrows name a pair of bindings, so they stay as drawn.
         _ => Some(KeyHint::new("←→", "Change")),
     };

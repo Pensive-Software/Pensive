@@ -2,6 +2,7 @@
 //! from the keyboard, mouse and input method, and saves as the save setting says.
 
 mod display_line;
+mod hover;
 mod input;
 mod keys;
 mod line;
@@ -18,6 +19,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Subscription, Window, px,
 };
+use hover::{HOVER_DELAY, HoverState};
 use model::{Document, Rope, SyntaxViewport};
 use theme::ActiveTheme;
 
@@ -66,6 +68,8 @@ pub struct Editor {
     /// Whether the next frame scrolls to show the cursor.
     autoscroll: bool,
     layouts: Layouts,
+    /// What the pointer rests on, for the hover card.
+    hover: Option<HoverState>,
     focus_handle: FocusHandle,
     _document: Option<Subscription>,
     _release: Subscription,
@@ -97,6 +101,7 @@ impl Editor {
             scroll_x: Pixels::ZERO,
             autoscroll: false,
             layouts: Layouts::default(),
+            hover: None,
             focus_handle,
             _document: None,
             _release: cx.on_release(Self::release_syntax_viewport),
@@ -116,9 +121,11 @@ impl Editor {
         }
         self.auto_save_now(cx);
         self.release_syntax_viewport(cx);
+        self.clear_hover(cx);
         self._document = document.as_ref().map(|document| {
             cx.observe(document, |this, _, cx| {
                 this.clamp_selection(cx);
+                this.follow_text_under_hover(cx);
                 if this.row_input != this.row_input(cx) {
                     this.update_rows(cx);
                 } else {
@@ -171,6 +178,13 @@ impl Editor {
     #[cfg(feature = "mocks")]
     pub fn type_at(&mut self, offset: usize, text: &str, cx: &mut Context<Self>) {
         self.insert(Some(offset..offset), text, cx);
+    }
+
+    /// Shows the hover card for the text at `offset` at once, as resting the pointer there
+    /// would, with the card's left edge `x` from the editor's.
+    #[cfg(feature = "mocks")]
+    pub fn hover(&mut self, offset: usize, x: Pixels, cx: &mut Context<Self>) {
+        self.hover_offset(offset, x, std::time::Duration::ZERO, cx);
     }
 
     fn text<'a>(&self, cx: &'a App) -> Option<&'a Rope> {
@@ -241,6 +255,7 @@ impl Editor {
     }
 
     fn cursor_moved(&mut self, cx: &mut Context<Self>) {
+        self.clear_hover(cx);
         if let Some(document) = &self.document {
             document.update(cx, |document, _| document.break_undo_group());
         }
@@ -364,6 +379,7 @@ impl Editor {
         if !self.editable(cx) {
             return;
         }
+        self.clear_hover(cx);
         let range = self.selection.replaced(range);
         let lines = document.read(cx).text();
         let first = lines.byte_to_line(range.start);
@@ -473,6 +489,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        self.clear_hover(cx);
         let Some(offset) = self.offset_at(event.position) else {
             return;
         };
@@ -498,11 +515,34 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.selecting
-            && let Some(offset) = self.offset_at(event.position)
-        {
-            self.move_cursor(offset, true, window, cx);
+        if self.selecting {
+            if let Some(offset) = self.offset_at(event.position) {
+                self.move_cursor(offset, true, window, cx);
+            }
+            return;
         }
+        if event.pressed_button.is_some() {
+            return;
+        }
+        let Some(offset) = self.source_under(event.position) else {
+            self.leave_text(cx);
+            return;
+        };
+        if self.keep_hover(offset) {
+            return;
+        }
+        self.clear_hover(cx);
+        let x = event.position.x - self.list.viewport_bounds().left();
+        self.hover_offset(offset, x, HOVER_DELAY, cx);
+    }
+
+    /// The source character under `position`, from where lines were painted last frame.
+    fn source_under(&self, position: Point<Pixels>) -> Option<usize> {
+        let layouts = self.layouts.borrow();
+        let layout = layouts
+            .iter()
+            .find(|layout| layout.bounds.contains(&position))?;
+        layout.source_under(position.x, self.scroll_x)
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -511,6 +551,7 @@ impl Editor {
 
     /// Scrolls the text sideways. The wheel layer glides it up and down.
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_hover(cx);
         let line_height = cx.density().code.line_height.to_pixels(window.rem_size());
         let delta = event.delta.pixel_delta(line_height);
         let sideways = if event.modifiers.shift && delta.x == Pixels::ZERO {
@@ -583,7 +624,7 @@ mod tests {
     };
     use model::{
         DocumentSide, FileKey, GitBackend, Projects, Source, TokenRole, Version,
-        fixtures::{FakeGit, PENSIVE_ROOT, SYNTAX_SAMPLE},
+        fixtures::{FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE},
     };
 
     use super::*;
@@ -600,7 +641,11 @@ mod tests {
     ) -> (Entity<Editor>, Arc<FakeGit>, &'a mut VisualTestContext) {
         crate::test_support::init(cx);
         let git = Arc::new(FakeGit::default());
-        let projects = cx.new(|_| Projects::new(git.clone()));
+        let projects = cx.new(|cx| {
+            let mut projects = Projects::new(git.clone());
+            projects.set_language_servers(Arc::new(FakeLanguageServers), cx);
+            projects
+        });
         let key = FileKey {
             source,
             path: path.into(),
@@ -791,6 +836,75 @@ mod tests {
         cx.simulate_input("x");
         cx.simulate_keystrokes("enter backspace");
         assert_eq!(text(&editor, cx), original);
+    }
+
+    #[gpui::test]
+    async fn resting_on_a_symbol_shows_what_the_server_says_until_the_pointer_leaves(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, _, cx) = editor_on(Source::Uncommitted, LANGUAGE_SAMPLE, cx).await;
+        let (call, line) = editor.read_with(cx, |editor, cx| {
+            let text = editor.text(cx).unwrap();
+            let call = text.to_string().find("shorten(&greeting)").unwrap();
+            (call, text.byte_to_line(call))
+        });
+        let (over, beside, hinted) = editor.read_with(cx, |editor, _| {
+            let layouts = editor.layouts.borrow();
+            let layout = layouts.iter().find(|layout| layout.line == line).unwrap();
+            let y = layout.bounds.center().y;
+            let x = layout.x_of(call + 1, editor.scroll_x);
+            let end = layout.bounds.right() - layout.bounds.size.width / 10.;
+            let hinted = layouts
+                .iter()
+                .find(|layout| layout.text().contains("let greeting"))
+                .map(|layout| layout.text().to_owned());
+            (point(x, y), point(end, y), hinted)
+        });
+        // The fake server's inferred type shows after the binding.
+        assert!(
+            hinted.is_some_and(|text| text.contains("let greeting: String = ")),
+            "no hint"
+        );
+
+        cx.simulate_mouse_move(over, None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| {
+            editor.hover.as_ref().is_some_and(|hover| !hover.shown)
+        }));
+        cx.executor().advance_clock(hover::HOVER_DELAY);
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            let hover = editor.hover.as_ref().unwrap();
+            assert!(hover.shown);
+            let info = hover.info.as_ref().unwrap();
+            assert!(info.markdown.contains("fn shorten(text: &str) -> String"));
+            assert!(editor.hover_card(line, cx).is_some());
+        });
+
+        // Past the end of the line is off the text: the card waits briefly, then closes.
+        cx.simulate_mouse_move(beside, None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.hover.is_some()));
+        cx.executor().advance_clock(hover::HOVER_DELAY);
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.hover.is_none()));
+
+        // A change to the text, as a reload makes, closes the card. An offset from lines painted
+        // before it that's now past the end opens none.
+        editor.update(cx, |editor, cx| {
+            editor.hover(call + 1, gpui::Pixels::ZERO, cx)
+        });
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.hover.is_some()));
+        let document = editor.read_with(cx, |editor, _| editor.document.clone().unwrap());
+        document.update(cx, |document, cx| document.edit(0..0, "// ", cx));
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.hover.is_none()));
+        editor.update(cx, |editor, cx| {
+            let past_the_end = editor.text(cx).unwrap().len_bytes() + 10;
+            editor.hover(past_the_end, gpui::Pixels::ZERO, cx);
+            assert!(editor.hover.is_none());
+        });
     }
 
     fn token_at(

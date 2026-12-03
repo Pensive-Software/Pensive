@@ -3,9 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
+use futures::{StreamExt, executor::block_on};
+use text::{Rope, SourceId, SourceStamp, TextSnapshot};
+
 use crate::{
-    Checkout, ConfigBackend, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, GitBackend,
-    Source, Staging, Version,
+    Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus, FileVersions,
+    GitBackend, LanguageServerBackend, Source, Staging, Started, Version,
 };
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
@@ -36,6 +39,91 @@ pub fn config(backend: &dyn ConfigBackend) {
     written_settings_read_back(backend);
     a_written_theme_reads_back_and_is_never_replaced(backend);
     a_project_file_is_replaced_by_each_write(backend);
+}
+
+/// Checks `backend`'s server `provider` on the worktree at `worktree`, opening `path` in it with
+/// `text` and then `edited`. Both texts must hold something the server has a problem with.
+pub fn language_server(
+    backend: &dyn LanguageServerBackend,
+    worktree: &Path,
+    provider: &str,
+    path: &Path,
+    (text, edited): (&str, &str),
+) {
+    providers_are_distinct(backend, provider);
+    assert!(
+        block_on(backend.start(worktree, "no-such-server")).is_err(),
+        "an unknown server starts"
+    );
+    let Started { session, .. } = block_on(backend.start(worktree, provider)).unwrap();
+    assert!(session.is_running());
+    let source = SourceId::default();
+    let snapshot = |revision, text: &str| {
+        TextSnapshot::new(
+            SourceStamp {
+                source: source.clone(),
+                revision,
+            },
+            &Rope::from_str(text),
+        )
+    };
+    let (first, second) = (snapshot(0, text), snapshot(1, edited));
+    let language = backend.providers()[0].languages[0].clone();
+    let (mut file, mut events) = session.open(path, &language, first.clone()).unwrap();
+    assert!(
+        session.open(path, &language, first.clone()).is_err(),
+        "a file opens twice"
+    );
+    answers_are_for_the_latest_text(file.as_ref(), &first);
+    file.change(second.clone()).unwrap();
+    answers_are_for_the_latest_text(file.as_ref(), &second);
+    // Diagnostics for the first text may come before the second's.
+    loop {
+        match block_on(events.next()).expect("the session ends the file's events") {
+            FileEvent::Diagnostics(diagnostics) if diagnostics.stamp == *second.stamp() => {
+                let rope = second.rope();
+                assert!(!diagnostics.value.is_empty(), "no problems in {edited:?}");
+                for diagnostic in diagnostics.value {
+                    text::validate_range(rope, &diagnostic.range).unwrap();
+                }
+                break;
+            }
+            FileEvent::Stopped(reason) => panic!("the server stopped: {reason}"),
+            _ => {}
+        }
+    }
+    file.saved().unwrap();
+    drop(file);
+    let (file, _) = session.open(path, &language, second.clone()).unwrap();
+    answers_are_for_the_latest_text(file.as_ref(), &second);
+}
+
+fn providers_are_distinct(backend: &dyn LanguageServerBackend, provider: &str) {
+    let providers = backend.providers();
+    assert!(providers.iter().any(|known| known.id == provider));
+    for (index, known) in providers.iter().enumerate() {
+        assert!(!known.id.is_empty() && !known.languages.is_empty());
+        assert!(providers[..index].iter().all(|other| other.id != known.id));
+    }
+}
+
+/// Hints and hovers are stamped with `latest`, and their offsets are in it.
+fn answers_are_for_the_latest_text(file: &dyn crate::SessionFile, latest: &TextSnapshot) {
+    let rope = latest.rope();
+    let hints = block_on(file.inlay_hints(0..rope.len_bytes())).unwrap();
+    assert_eq!(hints.stamp, *latest.stamp());
+    assert!(hints.value.is_sorted_by_key(|hint| hint.offset));
+    for hint in hints.value {
+        text::validate_range(rope, &(hint.offset..hint.offset)).unwrap();
+        assert!(!hint.label.is_empty());
+    }
+    for offset in [0, rope.len_bytes()] {
+        let hover = block_on(file.hover(offset)).unwrap();
+        assert_eq!(hover.stamp, *latest.stamp());
+        if let Some(range) = hover.value.and_then(|hover| hover.range) {
+            text::validate_range(rope, &range).unwrap();
+        }
+    }
 }
 
 fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {

@@ -63,7 +63,7 @@ pub struct Setting<T: 'static> {
 
 /// How a setting is changed, and which values the file can give it.
 ///
-/// Every control except [`Control::Select`] only accepts its choices. `Settings::load` reads those
+/// Every control except [`Control::Select`] and [`Control::Folder`] only accepts its choices. `Settings::load` reads those
 /// lists while other settings still read as their defaults, so the values a list accepts can't
 /// depend on another setting. Its labels and order can.
 pub enum Control<T: 'static> {
@@ -76,6 +76,13 @@ pub enum Control<T: 'static> {
     Select(fn(&App) -> Vec<Choice<T>>),
     /// Ordered choices stepped through one at a time, stopping at either end.
     Stepper(fn(&App) -> Vec<Choice<T>>),
+    /// A folder, picked with the system's folder dialog. `pick` makes the value for the folder
+    /// picked, and `unset` names what the default stands for, such as the folder it falls back
+    /// to. The file can hold any value of the setting's type.
+    Folder {
+        pick: fn(PathBuf) -> T,
+        unset: fn(&App) -> SharedString,
+    },
 }
 
 impl Control<bool> {
@@ -204,6 +211,10 @@ pub enum ControlState {
         can_decrease: bool,
         can_increase: bool,
     },
+    /// The folder, or what the default stands for.
+    Folder {
+        label: SharedString,
+    },
 }
 
 impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
@@ -241,6 +252,11 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
 
     /// What a control shows for `value`: a choice's label, or the value as written.
     fn label(&self, value: &T, cx: &App) -> SharedString {
+        if let Control::Folder { unset, .. } = self.control
+            && *value == self.default
+        {
+            return unset(cx);
+        }
         match self
             .choices(cx)
             .into_iter()
@@ -261,6 +277,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
             Control::Segmented(choices) | Control::Select(choices) | Control::Stepper(choices) => {
                 choices(cx)
             }
+            Control::Folder { .. } => Vec::new(),
         }
     }
 
@@ -314,6 +331,8 @@ pub trait AnySetting: Sync {
     fn step_clamped(&self, step: isize, cx: &mut App);
     /// Picks the choice at `index`.
     fn choose(&self, index: usize, cx: &mut App);
+    /// Sets a folder control to `folder`. Other controls ignore it.
+    fn pick_folder(&self, folder: PathBuf, cx: &mut App);
     /// What the value falls back to in the scope reads go through, as a label, when that scope's
     /// own file changes it.
     fn changed_from(&self, cx: &App) -> Option<SharedString>;
@@ -369,6 +388,9 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
                 can_decrease: selected.is_some_and(|index| index > 0),
                 can_increase: selected.is_some_and(|index| index + 1 < choices.len()),
             },
+            Control::Folder { .. } => ControlState::Folder {
+                label: self.label(&value, cx),
+            },
         }
     }
 
@@ -388,6 +410,12 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
         match choice.only_in {
             Some(scope) => Settings::edit_in(scope, cx, |cx| self.set(choice.value, cx)),
             None => self.set(choice.value, cx),
+        }
+    }
+
+    fn pick_folder(&self, folder: PathBuf, cx: &mut App) {
+        if let Control::Folder { pick, .. } = self.control {
+            self.set(pick(folder), cx);
         }
     }
 
@@ -429,7 +457,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
             .clone()
             .try_into()
             .map_err(|error: toml::de::Error| error.message().to_string())?;
-        if matches!(self.control, Control::Select(_)) {
+        if matches!(self.control, Control::Select(_) | Control::Folder { .. }) {
             return Ok(());
         }
         let choices = self.choices(cx);
@@ -700,6 +728,43 @@ mod tests {
                 SIZE.check(&4.into(), cx),
                 Err("expected one of 1, 2, 3".to_string())
             );
+        });
+    }
+
+    static CACHE: Setting<Option<PathBuf>> = Setting {
+        key: "cache",
+        name: "Cache",
+        description: "",
+        default: None,
+        control: Control::Folder {
+            pick: Some,
+            unset: |_| "The user's cache".into(),
+        },
+    };
+
+    #[gpui::test]
+    fn a_folder_shows_what_the_default_stands_for_until_one_is_picked(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let unset = ControlState::Folder {
+                label: "The user's cache".into(),
+            };
+            assert_eq!(CACHE.state(cx), unset);
+            CACHE.step(1, cx);
+            assert_eq!(CACHE.get(cx), None);
+
+            let folder = PathBuf::from("cache");
+            CACHE.pick_folder(folder.clone(), cx);
+            assert_eq!(CACHE.get(cx), Some(folder));
+            assert_eq!(
+                CACHE.state(cx),
+                ControlState::Folder {
+                    label: "cache".into(),
+                }
+            );
+            assert_eq!(CACHE.changed_from(cx), Some("The user's cache".into()));
+            assert!(CACHE.check(&"elsewhere".into(), cx).is_ok());
+            CACHE.reset(cx);
+            assert_eq!(CACHE.state(cx), unset);
         });
     }
 

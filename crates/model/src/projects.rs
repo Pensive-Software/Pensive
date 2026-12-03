@@ -1,5 +1,7 @@
 //! The projects Pensive knows about, with their worktrees and branches.
 
+mod language_servers;
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -102,7 +104,11 @@ pub struct Projects {
     opening: HashSet<(PathBuf, FileKey)>,
     /// Files with a binary version, which have no lines to show.
     binary: HashSet<(PathBuf, FileKey)>,
+    /// The languages [`Self::set_languages`] was given.
+    configured_languages: Arc<language::Registry>,
+    /// Those with each language server installed, which documents resolve with.
     languages: Arc<language::Registry>,
+    language_servers: Option<language_servers::LanguageServers>,
     git: Backend<dyn GitBackend>,
     /// Git commands that change the repository, such as staging, committing and pushing, one at
     /// a time, so each sees the one before it and two never both need the index's lock.
@@ -131,7 +137,9 @@ impl Projects {
             documents: HashMap::new(),
             opening: HashSet::new(),
             binary: HashSet::new(),
+            configured_languages: Arc::new(language::Registry::default()),
             languages: Arc::new(language::Registry::default()),
+            language_servers: None,
             git: Backend::new(git, Origin::Git),
             writes: Queue::default(),
             reads: HashMap::new(),
@@ -461,12 +469,14 @@ impl Projects {
                     document.set_languages(this.languages.clone(), cx);
                     document
                 });
+                let changes_in = worktree.clone();
                 let saved = cx.subscribe(&document, move |this, _, event, cx| match event {
-                    DocumentEvent::Saved => this.read_changes(worktree.clone(), cx).detach(),
+                    DocumentEvent::Saved => this.read_changes(changes_in.clone(), cx).detach(),
                     DocumentEvent::Changed(_) => {}
                 });
                 this._saves.push(saved);
-                this.documents.insert(entry, document);
+                this.documents.insert(entry, document.clone());
+                this.attach_language_server(&worktree, &document, cx);
                 cx.notify();
                 Ok(())
             })?
@@ -476,12 +486,14 @@ impl Projects {
     /// Replaces the programmatic catalog for existing and future documents,
     /// including commits. In-flight opens use the latest catalog when published.
     pub fn set_languages(&mut self, languages: Arc<language::Registry>, cx: &mut Context<Self>) {
-        self.languages = languages;
+        self.languages = self.with_language_servers(&languages);
+        self.configured_languages = languages;
         for document in self.documents.values() {
             document.update(cx, |document, cx| {
                 document.set_languages(self.languages.clone(), cx)
             });
         }
+        self.attach_language_servers(cx);
         cx.notify();
     }
 
@@ -518,13 +530,20 @@ impl Projects {
             .collect();
         for (key, document, stamp) in open {
             let read = self.read_versions(worktree, &key, cx);
-            cx.spawn(async move |_, cx| {
+            let worktree = worktree.to_path_buf();
+            cx.spawn(async move |this, cx| {
                 let Ok(versions) = read.await else {
                     return;
                 };
-                document
-                    .update(cx, |document, cx| document.refresh(stamp, versions, cx))
-                    .ok();
+                let Some(document) = document.upgrade() else {
+                    return;
+                };
+                document.update(cx, |document, cx| document.refresh(stamp, versions, cx));
+                // A file that's back on disk is analyzed again.
+                this.update(cx, |this, cx| {
+                    this.attach_language_server(&worktree, &document, cx)
+                })
+                .ok();
             })
             .detach();
         }

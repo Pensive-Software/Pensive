@@ -1,4 +1,6 @@
 mod backends;
+#[cfg(not(feature = "demo"))]
+mod cache_folder;
 mod config_sync;
 #[cfg(feature = "demo")]
 mod demo;
@@ -26,6 +28,8 @@ fn main() {
         projects,
         paths,
         config,
+        language_servers,
+        settings,
         check,
     } = backends::startup();
 
@@ -34,6 +38,7 @@ fn main() {
         .run(move |cx: &mut App| {
             theme::init(cx);
             ui::init(cx);
+            settings(cx);
             #[cfg(all(feature = "demo", not(target_family = "wasm")))]
             mock_thumbnails::start(cx);
             let projects = cx.new(|_| projects);
@@ -61,6 +66,9 @@ fn main() {
             })
             .detach();
 
+            projects.update(cx, |projects, cx| {
+                projects.set_language_servers(language_servers, cx)
+            });
             for path in paths {
                 // Projects reports a repository that won't open.
                 projects

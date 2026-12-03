@@ -1,9 +1,11 @@
-//! The Git and config backends Pensive starts with: the real ones on the desktop, and the sample
-//! ones in the browser and in a demo build.
+//! The Git, config and language server backends Pensive starts with: the real ones on the
+//! desktop, and the sample ones in the browser and in a demo build.
 
 use std::{path::PathBuf, sync::Arc};
 
-use model::{ConfigBackend, Notice, Projects};
+use gpui::App;
+
+use model::{ConfigBackend, LanguageServerBackend, Notice, Projects};
 #[cfg(not(any(target_family = "wasm", feature = "demo")))]
 use model::{GitProblem, Platform};
 
@@ -14,6 +16,11 @@ pub struct Startup {
     pub paths: Vec<PathBuf>,
     /// Where settings and themes are read and saved. Without one, every setting keeps its default.
     pub config: Option<Arc<dyn ConfigBackend>>,
+    /// Starts the servers that analyze open files.
+    pub language_servers: Arc<dyn LanguageServerBackend>,
+    /// Declares the settings the backends read, and keeps the backends following them. The app
+    /// calls it before loading the settings file.
+    pub settings: Box<dyn FnOnce(&mut App)>,
     /// Looks for problems with this machine, such as a missing Git, and describes each. It
     /// blocks, so the app runs it off the UI thread.
     pub check: Box<dyn FnOnce() -> Vec<Notice> + Send>,
@@ -30,10 +37,13 @@ pub fn startup() -> Startup {
     // Until Pensive remembers projects, they come from the command line.
     let paths = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let git = Arc::new(git::GitCli::from_env());
+    let language_servers = Arc::new(lsp::LanguageServers::default());
     Startup {
         projects: Projects::new(git.clone()),
         paths,
         config: config.map(|folder| Arc::new(folder) as Arc<dyn ConfigBackend>),
+        language_servers: language_servers.clone(),
+        settings: Box::new(move |cx| crate::cache_folder::init(language_servers, cx)),
         check: Box::new(move || problems(git.installed())),
     }
 }
@@ -57,6 +67,8 @@ pub fn startup() -> Startup {
         projects: model::fixtures::projects(),
         paths: Vec::new(),
         config: Some(Arc::new(model::fixtures::FakeConfig::default())),
+        language_servers: Arc::new(model::fixtures::FakeLanguageServers),
+        settings: Box::new(|_| {}),
         check: Box::new(Vec::new),
     }
 }

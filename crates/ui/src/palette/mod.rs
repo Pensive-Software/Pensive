@@ -436,14 +436,19 @@ impl PaletteView {
 
     /// Steps the setting where its value comes from in this window's project, so the change shows.
     fn step_setting(&mut self, key: &str, step: isize, cx: &mut Context<Self>) {
-        if let Some(setting) = find_setting(key, cx) {
-            let shown = self.scope();
-            let scope = cx.global::<Settings>().owner(shown, key);
+        let Some(setting) = find_setting(key, cx) else {
+            return;
+        };
+        let shown = self.scope();
+        let scope = cx.global::<Settings>().owner(shown, key);
+        if matches!(setting.state(cx), ControlState::Folder { .. }) {
+            crate::setting_control::pick_folder(setting, shown, scope, cx);
+        } else {
             shown.while_reading(cx, |cx| {
                 Settings::edit_in(scope, cx, |cx| setting.step(step, cx))
             });
-            cx.notify();
         }
+        cx.notify();
     }
 
     /// ← and → change the selected setting's choice while the query is empty. With text in the
@@ -456,12 +461,17 @@ impl PaletteView {
         let Some(Action::Step(key)) = selected.map(|item| item.action) else {
             return false;
         };
-        let toggle = find_setting(key, cx)
-            .is_some_and(|setting| matches!(setting.state(cx), ControlState::Toggle(_)));
-        if !toggle {
+        // A toggle flips and a folder opens a dialog, on Enter only.
+        let fixed = find_setting(key, cx).is_some_and(|setting| {
+            matches!(
+                setting.state(cx),
+                ControlState::Toggle(_) | ControlState::Folder { .. }
+            )
+        });
+        if !fixed {
             self.step_setting(key, step, cx);
         }
-        !toggle
+        !fixed
     }
 
     /// → at the end of the query applies the selected row's keyword, such as `project:`, or

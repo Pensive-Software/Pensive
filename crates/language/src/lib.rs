@@ -238,6 +238,32 @@ impl Registry {
         Ok(())
     }
 
+    /// Installs one more provider for a registered language, such as a language server
+    /// that only some builds have. Its ID must be unique within the language.
+    pub fn add_provider(
+        &mut self,
+        language: &str,
+        provider: ProviderRegistration,
+    ) -> Result<(), RegistryError> {
+        let id = self
+            .language(language)
+            .ok_or_else(|| RegistryError(format!("unknown language: {language}")))?;
+        let registration = self.languages.get_mut(&id).expect("resolved above");
+        if provider.id.is_empty()
+            || registration
+                .providers
+                .iter()
+                .any(|other| other.id == provider.id)
+        {
+            return Err(RegistryError(
+                "provider IDs must be nonempty and unique within a language".into(),
+            ));
+        }
+        registration.providers.push(provider);
+        self.configuration = Configuration::default();
+        Ok(())
+    }
+
     /// Last explicit association for the same normalized key wins. The target
     /// must be a known canonical ID or alias; use `text` to force plain text.
     pub fn associate(

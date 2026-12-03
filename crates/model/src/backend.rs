@@ -40,11 +40,31 @@ impl<B: ?Sized + Send + Sync + 'static> Backend<B> {
         cx: &mut App,
     ) -> Task<Result<T>> {
         let backend = self.backend.clone();
-        let origin = self.origin;
-        let title = title.into();
         let running = cx
             .background_executor()
             .spawn(async move { work(&backend) });
+        self.report(title.into(), running, cx)
+    }
+
+    /// Calls `work`, which returns at once with what to wait for, such as an answer from a
+    /// thread of the backend's own, and reports a failure as [`Self::call`] does.
+    pub fn wait<T: 'static, F: Future<Output = Result<T>> + 'static>(
+        &self,
+        title: impl Into<SharedString>,
+        work: impl FnOnce(&B) -> F,
+        cx: &mut App,
+    ) -> Task<Result<T>> {
+        let running = work(&self.backend);
+        self.report(title.into(), running, cx)
+    }
+
+    fn report<T: 'static>(
+        &self,
+        title: SharedString,
+        running: impl Future<Output = Result<T>> + 'static,
+        cx: &mut App,
+    ) -> Task<Result<T>> {
+        let origin = self.origin;
         cx.spawn(async move |cx| {
             let result = running.await;
             if let Err(error) = &result {

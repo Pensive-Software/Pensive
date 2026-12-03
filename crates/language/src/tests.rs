@@ -186,3 +186,28 @@ fn configuration_identity_distinguishes_independent_and_divergent_registries() {
     assert_ne!(first.resolve("file.rs"), second.resolve("file.rs"));
     assert_eq!(original.resolve("file.rs").language.as_str(), "rust");
 }
+
+#[test]
+fn an_added_provider_is_selected_and_changes_the_configuration() {
+    let mut registry = Registry::default();
+    let before = registry.resolve("src/main.rs");
+    let server = |id: &str| ProviderRegistration {
+        id: id.into(),
+        capabilities: vec![Capability::Semantic],
+        priority: 0,
+    };
+    registry
+        .add_provider("RS", server("rust-analyzer"))
+        .unwrap();
+    let after = registry.resolve("src/main.rs");
+    assert_eq!(after.provider(Capability::Semantic), Some("rust-analyzer"));
+    assert_eq!(after.syntax, before.syntax);
+    assert_ne!(after, before);
+    assert!(
+        registry
+            .add_provider("rust", server("rust-analyzer"))
+            .is_err()
+    );
+    assert!(registry.add_provider("rust", server("")).is_err());
+    assert!(registry.add_provider("unknown", server("other")).is_err());
+}

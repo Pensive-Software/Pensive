@@ -5,10 +5,12 @@ mod changes;
 pub mod contract;
 mod fake_config;
 mod fake_git;
+mod fake_language_server;
 
 pub use changes::changes;
 pub use fake_config::FakeConfig;
 pub use fake_git::{FakeGit, SAMPLE_PROJECT_THEME};
+pub use fake_language_server::{FAKE_SERVER, FakeLanguageServers};
 
 use std::{
     path::PathBuf,
@@ -30,6 +32,9 @@ pub const PENSIVE: ProjectId = ProjectId(0);
 pub const PENSIVE_ROOT: &str = "~/Projects/pensive";
 /// A portable syntax sample for editor mocks and tests, outside the sidebar timeline.
 pub const SYNTAX_SAMPLE: &str = "review/Greeting.java";
+/// A Rust sample that [`FakeLanguageServers`] reports problems, hints and hovers in, also outside
+/// the timeline.
+pub const LANGUAGE_SAMPLE: &str = "review/greeting.rs";
 pub const HARBOR: ProjectId = ProjectId(1);
 pub const LANTERN: ProjectId = ProjectId(2);
 pub const GLYPH_UI: ProjectId = ProjectId(3);

@@ -6,7 +6,7 @@ Pensive is a Cargo workspace. A crate can only use the crates it lists as depend
 
 | Crate | Job | Depends on |
 |---|---|---|
-| `pensive` | The app. Opens the window and gives each model its backend, which differ between the desktop and the browser. | `ui`, `model`, `git` and `config` on the desktop, `settings`, `theme`, `assets` |
+| `pensive` | The app. Opens the window and gives each model its backend, which differ between the desktop and the browser. | `ui`, `model`, `git`, `config` and `lsp` on the desktop, `settings`, `theme`, `assets` |
 | `ui` | Views: screens and panels that read models and own their view state. | `assets`, `components`, `model`, `settings`, `theme` |
 | `components` | Stateless building blocks that render from props and the theme. | `theme` |
 | `model` | Application state, and the traits that I/O backends implement. | `text`, `language` |
@@ -14,12 +14,13 @@ Pensive is a Cargo workspace. A crate can only use the crates it lists as depend
 | `language` | Language catalog, provider selection and syntax tokens. Java syntax is portable, and desktop builds also include Tree-sitter grammars. | `text` |
 | `git` | The Git backend, which runs the `git` command line. | `model` |
 | `config` | The config folder backend, which reads, writes and watches the settings and theme files. | `model` |
+| `lsp` | The language server backend, which starts rust-analyzer and tsgo over the Language Server Protocol, from pinned releases it installs in a cache folder of its own. | `model`, `text` |
 | `settings` | Declared settings, and the store that holds the settings file's text and the values in it. It does no I/O. | |
 | `theme` | Color, type and spacing roles, with user themes and the appearance settings. | `settings` |
 | `mock` | Named mock states for views, rendered without a window. | `theme`, `assets` |
 | `assets` | Files bundled into the app, such as icons, served to GPUI by path. | |
 
-Every crate except `git`, `config`, `text` and `language` also depends on `gpui`.
+Every crate except `git`, `config`, `lsp`, `text` and `language` also depends on `gpui`.
 
 `model::Document` alone owns mutable file text, undo, saving/conflicts and diff scheduling.
 It publishes cheap `text::TextSnapshot` values from its existing Rope, with separate source
@@ -49,9 +50,19 @@ use this representation. Painting, hit testing, selection and input-method geome
 the same byte mapping. A click inside anchored text resolves to its anchor, and the
 caret at that offset sits before the text.
 
+A language server analyzes the uncommitted files open in one worktree. `Projects` makes each
+server the semantic provider for its languages in the registry, and starts it for a worktree
+the first time a document there selects it. A server that fails to start or stops isn't tried
+again until Pensive restarts. `Document` opens its new side in the session while the file is
+on disk, sends each revision as the server's copy, and keeps what comes back: diagnostics,
+each viewport's inlay hints and hovers. Every result is stamped with the snapshot its byte
+offsets are in, follows edits made since, and is dropped once those edits are no longer kept.
+What's shown follows typing until the server's next answer. The `lsp` crate converts the
+protocol's UTF-16 positions against the exact snapshot each request or version was for.
+
 ## Rules
 
-- Views can trigger I/O but never perform it. Git, the filesystem, the clock, the network, environment variables and randomness go through a model. That way any view can render from mock data. Clippy enforces this: the root `clippy.toml` disallows the standard library's file, environment, process and clock calls, and `git`, `config` and `pensive` each have their own `clippy.toml` that drops those rules.
+- Views can trigger I/O but never perform it. Git, the filesystem, the clock, the network, environment variables and randomness go through a model. That way any view can render from mock data. Clippy enforces this: the root `clippy.toml` disallows the standard library's file, environment, process and clock calls, and `git`, `config`, `lsp` and `pensive` each have their own `clippy.toml` that drops those rules.
 - Each crate declares the settings it reads, and code reads and changes a setting through its declaration.
 - Components never see models. They render from the props they're given.
 - Backends implement traits defined in `model`. `ui` never depends on a backend crate, so only `pensive` sees both sides. Each backend's tests, the fakes' included, run the checks in `model::fixtures::contract`, so a fake keeps the promises its trait makes.
@@ -77,6 +88,6 @@ crates.io stops at gpui 0.2.2, which can't render headless. We pin `gpui` and `g
 
 ## The browser build
 
-`pensive` also builds for `wasm32-unknown-unknown`, where `gpui_web` draws the window to a canvas. A browser has no `git` command or config folder, so `git` and `config` are desktop-only dependencies. In their place the app opens the sample projects and keeps settings in memory. It runs single-threaded, because threads in wasm need a nightly toolchain, so `gpui_platform`'s default features are off.
+`pensive` also builds for `wasm32-unknown-unknown`, where `gpui_web` draws the window to a canvas. A browser has no `git` command, config folder or language servers, so `git`, `config` and `lsp` are desktop-only dependencies. In their place the app opens the sample projects, keeps settings in memory and analyzes files with `model::fixtures::FakeLanguageServers`. It runs single-threaded, because threads in wasm need a nightly toolchain, so `gpui_platform`'s default features are off.
 
 The browser build is always a demo build, for trying Pensive and recording it, and never a release artifact. GPUI's test support doesn't build for wasm, so `mock` can't render mocks there, and each card in the mock browser says "Rendering" where the desktop shows a thumbnail.
