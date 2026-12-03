@@ -4,7 +4,9 @@
 //! It knows a little Rust: `todo!` is a warning, names in [`UNRESOLVED`] are errors, a `let`
 //! bound to a literal or a few common calls gets a type, an argument to a function declared in
 //! the file gets its parameter's name, and a function or constant declared in the file has a
-//! hover with its signature and doc comment, and is where a name of it is defined.
+//! hover with its signature and doc comment, and is where a name of it is defined. Every word
+//! that names a function declared in the file, its first parameter or a `let` binding is
+//! colored as one.
 
 use std::{
     collections::HashSet,
@@ -13,7 +15,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use futures::{
     FutureExt,
     channel::{mpsc, oneshot},
@@ -24,7 +26,7 @@ use text::TextSnapshot;
 use crate::{
     Definition, Diagnostic, DiagnosticSeverity, FileEvent, FixtureGap, Hover, InlayHint,
     InlayHintKind, LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile,
-    Stamped, Started, Starting,
+    Stamped, Started, Starting, TokenRole, TokenSpan,
 };
 
 /// Its one server's provider ID.
@@ -155,6 +157,22 @@ impl SessionFile for FakeFile {
             .collect();
         Reply::ready(Ok(self.stamped(hints)))
     }
+
+    fn semantic_tokens(&self, range: Range<usize>) -> Reply<Vec<TokenSpan>> {
+        let rope = self.text.rope();
+        let (Ok(first), Ok(last)) = (
+            rope.try_byte_to_line(range.start),
+            rope.try_byte_to_line(range.end),
+        ) else {
+            return Reply::ready(Err(anyhow!("the range isn't in the text")));
+        };
+        let spans = semantic_tokens(&rope.to_string())
+            .into_iter()
+            .filter(|(bytes, _)| (first..=last).contains(&rope.byte_to_line(bytes.start)))
+            .filter_map(|(bytes, role)| TokenSpan::new(&self.text, bytes, role).ok())
+            .collect();
+        Reply::ready(Ok(self.stamped(spans)))
+    }
 }
 
 fn is_ident(byte: u8) -> bool {
@@ -265,6 +283,36 @@ fn inlay_hints(text: &str) -> Vec<InlayHint> {
     hints
 }
 
+/// Each word naming a function declared in the file, its first parameter or a `let` binding, in
+/// order. A function is declared where `fn` comes before it, and called everywhere else.
+fn semantic_tokens(text: &str) -> Vec<(Range<usize>, TokenRole)> {
+    let mut found = Vec::new();
+    let mut name = |word: &str, role: TokenRole| {
+        found.extend(occurrences(text, word).map(|at| {
+            let role = match role {
+                TokenRole::Function if !text[..at].ends_with("fn ") => TokenRole::FunctionCall,
+                role => role,
+            };
+            (at..at + word.len(), role)
+        }));
+    };
+    for (function, param) in functions(text) {
+        name(function, TokenRole::Function);
+        name(param, TokenRole::Parameter);
+    }
+    for (at, _) in text.match_indices("let ") {
+        let rest = &text[at + 4..];
+        let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+        let length = rest.bytes().take_while(|&byte| is_ident(byte)).count();
+        if length > 0 {
+            name(&rest[..length], TokenRole::Variable);
+        }
+    }
+    found.sort_by_key(|(bytes, _)| bytes.start);
+    found.dedup_by_key(|(bytes, _)| bytes.start);
+    found
+}
+
 /// The word at `offset`, and where the function or constant it names is declared in `text`.
 fn declaration(text: &str, offset: usize) -> Option<(Range<usize>, usize)> {
     let bytes = text.as_bytes();
@@ -352,7 +400,7 @@ mod tests {
     const SAMPLE: &str = "/// Greets someone.\nfn greet(name: &str) -> String {\n    let line = format!(\"Hi {name}\");\n    todo!()\n}\n\nfn main() {\n    greet(nme);\n}\n";
 
     #[test]
-    fn it_reads_problems_hints_and_hovers_from_the_text() {
+    fn it_reads_problems_hints_hovers_and_tokens_from_the_text() {
         let found = diagnostics(SAMPLE);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].severity, DiagnosticSeverity::Warning);
@@ -372,6 +420,21 @@ mod tests {
         );
         assert_eq!(&SAMPLE[hover.range.unwrap()], "greet");
         assert_eq!(super::hover(SAMPLE, SAMPLE.find("line").unwrap()), None);
+
+        let tokens: Vec<_> = semantic_tokens(SAMPLE)
+            .into_iter()
+            .map(|(bytes, role)| (&SAMPLE[bytes], role))
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                ("greet", TokenRole::Function),
+                ("name", TokenRole::Parameter),
+                ("line", TokenRole::Variable),
+                ("name", TokenRole::Parameter),
+                ("greet", TokenRole::FunctionCall),
+            ]
+        );
 
         let path = Path::new("src/main.rs");
         let found = super::definition(path, SAMPLE, call).unwrap();

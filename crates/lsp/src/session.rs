@@ -21,7 +21,7 @@ use anyhow::{Result, anyhow, bail};
 use futures::channel::{mpsc, oneshot};
 use model::{
     Definition, Diagnostic, FileEvent, Hover, InlayHint, LanguageSession, Reply, SessionFile,
-    Stamped, Started,
+    Stamped, Started, TokenSpan,
 };
 use serde_json::{Value, json};
 use text::{Rope, TextSnapshot};
@@ -34,6 +34,8 @@ const INITIALIZE: u64 = 1;
 /// The server's answer to a request that edits overtook, or that it gave up on.
 const CONTENT_MODIFIED: i64 = -32801;
 const SERVER_CANCELLED: i64 = -32802;
+const TOKENS_IN_RANGE: &str = "textDocument/semanticTokens/range";
+const TOKENS_IN_FILE: &str = "textDocument/semanticTokens/full";
 
 pub(crate) struct Session {
     inner: Arc<Inner>,
@@ -86,6 +88,7 @@ enum Request {
     Hover(TextSnapshot, Answer<Option<Hover>>),
     Definition(TextSnapshot, Answer<Option<Definition>>),
     InlayHints(TextSnapshot, Answer<Vec<InlayHint>>),
+    SemanticTokens(TextSnapshot, std::ops::Range<usize>, Answer<Vec<TokenSpan>>),
     Diagnostics { file: String, text: TextSnapshot },
 }
 
@@ -356,6 +359,21 @@ impl SessionFile for File {
             Request::InlayHints,
         )
     }
+
+    fn semantic_tokens(&self, range: std::ops::Range<usize>) -> Reply<Vec<TokenSpan>> {
+        if !self.supports("semanticTokensProvider") {
+            return Reply::ready(Err(anyhow!("the server has no semantic tokens")));
+        }
+        let asked = range.clone();
+        self.request(
+            TOKENS_IN_RANGE,
+            |text, uri| {
+                let lines = protocol::lines_value(text.rope(), &asked)?;
+                Some(json!({"textDocument": {"uri": uri}, "range": lines}))
+            },
+            |text, answer| Request::SemanticTokens(text, range, answer),
+        )
+    }
 }
 
 /// Answers a request about `text` with `value`, or with why the server failed it.
@@ -405,12 +423,26 @@ impl Inner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Sends `message` once the server is ready for it.
+    /// Sends `message` once the server is ready for it, as [`prepared`] for the server. A request
+    /// for a feature the server lacks is dropped, which answers its reply with an error.
     fn send(&self, state: &mut State, message: Value) {
-        if state.ready {
-            self.writer.send(message).ok();
-        } else {
+        if !state.ready {
             state.backlog.push(message);
+            return;
+        }
+        let id = message["id"].as_u64();
+        match prepared(&state.capabilities, message) {
+            Some(message) => {
+                self.writer.send(message).ok();
+            }
+            None => {
+                if let Some(Request::Diagnostics { file, .. }) =
+                    id.and_then(|id| state.requests.remove(&id))
+                    && let Some(open) = state.files.get_mut(&file)
+                {
+                    open.pull = None;
+                }
+            }
         }
     }
 
@@ -445,10 +477,7 @@ impl Inner {
         }
         let id = state.next_id;
         state.next_id += 1;
-        let mut params = json!({"textDocument": {"uri": uri}});
-        if let Some(identifier) = state.capabilities["diagnosticProvider"].get("identifier") {
-            params["identifier"] = identifier.clone();
-        }
+        let params = json!({"textDocument": {"uri": uri}});
         state.requests.insert(
             id,
             Request::Diagnostics {
@@ -487,7 +516,7 @@ impl Inner {
                 let name = uri::decode(self.root_uri.rsplit('/').next().unwrap_or_default());
                 json!([{"uri": self.root_uri, "name": name}])
             }
-            "workspace/inlayHint/refresh" => {
+            "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => {
                 self.broadcast(state, FileEvent::Refresh);
                 Value::Null
             }
@@ -502,8 +531,7 @@ impl Inner {
             | "window/showMessageRequest"
             | "client/registerCapability"
             | "client/unregisterCapability"
-            | "workspace/codeLens/refresh"
-            | "workspace/semanticTokens/refresh" => Value::Null,
+            | "workspace/codeLens/refresh" => Value::Null,
             _ => {
                 let error = json!({"code": -32601, "message": "method not supported"});
                 self.writer
@@ -597,6 +625,12 @@ impl Inner {
                     protocol::inlay_hints(text.rope(), result)
                 });
             }
+            Request::SemanticTokens(text, range, answer) => {
+                let legend = &state.capabilities["semanticTokensProvider"]["legend"];
+                answer_with(answer, &text, failure, || {
+                    protocol::semantic_tokens(&text, legend, result, &range)
+                });
+            }
             Request::Diagnostics { file, text } => {
                 if let Some(open) = state.files.get_mut(&file)
                     && open.pull == Some(id)
@@ -648,34 +682,8 @@ impl Inner {
             .send(notification("initialized", json!({})))
             .ok();
         // Asked for before the server said which features it has.
-        let backlog = std::mem::take(&mut state.backlog);
-        let identifier = state.capabilities["diagnosticProvider"].get("identifier");
-        for mut message in backlog {
-            if message["method"] == "textDocument/diagnostic"
-                && let Some(identifier) = identifier
-            {
-                message["params"]["identifier"] = identifier.clone();
-            }
-            let feature = match message["method"].as_str() {
-                Some("textDocument/diagnostic") => Some("diagnosticProvider"),
-                Some("textDocument/hover") => Some("hoverProvider"),
-                Some("textDocument/definition") => Some("definitionProvider"),
-                Some("textDocument/inlayHint") => Some("inlayHintProvider"),
-                _ => None,
-            };
-            if let Some(feature) = feature
-                && !provides(&state.capabilities[feature])
-                && let Some(id) = message["id"].as_u64()
-            {
-                // Dropping the request answers its reply with an error.
-                if let Some(Request::Diagnostics { file, .. }) = state.requests.remove(&id)
-                    && let Some(open) = state.files.get_mut(&file)
-                {
-                    open.pull = None;
-                }
-                continue;
-            }
-            self.writer.send(message).ok();
+        for message in std::mem::take(&mut state.backlog) {
+            self.send(state, message);
         }
     }
 
@@ -725,6 +733,40 @@ fn deliver(state: &mut State, key: &str, text: TextSnapshot, diagnostics: Vec<Di
 /// Whether a server capability is there, as `true` or as its options.
 fn provides(capability: &Value) -> bool {
     capability == &Value::Bool(true) || capability.is_object()
+}
+
+/// `message` in the form a server with `capabilities` takes, or nothing when it's a request for
+/// a feature the server lacks.
+fn prepared(capabilities: &Value, mut message: Value) -> Option<Value> {
+    let feature = match message["method"].as_str() {
+        Some("textDocument/diagnostic") => {
+            if let Some(identifier) = capabilities["diagnosticProvider"].get("identifier") {
+                message["params"]["identifier"] = identifier.clone();
+            }
+            "diagnosticProvider"
+        }
+        Some("textDocument/hover") => "hoverProvider",
+        Some("textDocument/definition") => "definitionProvider",
+        Some("textDocument/inlayHint") => "inlayHintProvider",
+        // A range is less to send and decode than the whole file. A server that only offers the
+        // file is asked for that, and the answer is read for the range.
+        Some(TOKENS_IN_RANGE) => {
+            let provider = &capabilities["semanticTokensProvider"];
+            if provides(&provider["range"]) {
+                return Some(message);
+            }
+            if !provides(&provider["full"]) {
+                return None;
+            }
+            message["method"] = TOKENS_IN_FILE.into();
+            if let Some(params) = message["params"].as_object_mut() {
+                params.remove("range");
+            }
+            return Some(message);
+        }
+        _ => return Some(message),
+    };
+    provides(&capabilities[feature]).then_some(message)
 }
 
 fn notification(method: &str, params: Value) -> Value {

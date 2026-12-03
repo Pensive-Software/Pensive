@@ -20,6 +20,7 @@ use futures::{
     channel::{mpsc, oneshot},
     future::BoxFuture,
 };
+use language::TokenSpan;
 use text::{SourceStamp, TextSnapshot};
 
 /// A server a backend can start, and the languages it analyzes.
@@ -86,6 +87,10 @@ pub trait SessionFile: Send {
 
     /// The hints the server shows in the bytes in `range`, in order.
     fn inlay_hints(&self, range: Range<usize>) -> Reply<Vec<InlayHint>>;
+
+    /// The server's colors for the names and words in the lines `range` touches, in order and
+    /// without overlaps. Tokens it can't give a role leave nothing, so the syntax colors stay.
+    fn semantic_tokens(&self, range: Range<usize>) -> Reply<Vec<TokenSpan>>;
 }
 
 /// What a session reports about one open file.
@@ -94,7 +99,7 @@ pub enum FileEvent {
     /// Every problem the server knows of in the file, replacing the ones before.
     Diagnostics(Stamped<Vec<Diagnostic>>),
     /// The server's analysis changed without an edit, such as once a project finishes loading,
-    /// so hints asked for before are out of date.
+    /// so hints and tokens asked for before are out of date.
     Refresh,
     /// The server stopped, with why.
     Stopped(String),

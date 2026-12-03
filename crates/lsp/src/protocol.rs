@@ -3,9 +3,11 @@
 
 use std::ops::Range;
 
-use model::{Diagnostic, DiagnosticSeverity, Hover, InlayHint, InlayHintKind};
+use model::{
+    Diagnostic, DiagnosticSeverity, Hover, InlayHint, InlayHintKind, TokenRole, TokenSpan,
+};
 use serde_json::{Value, json};
-use text::Rope;
+use text::{Rope, TextSnapshot};
 
 pub(crate) fn initialize(id: u64, root_uri: &str, name: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
@@ -25,6 +27,7 @@ pub(crate) fn initialize(id: u64, root_uri: &str, name: &str) -> Value {
                 "workspaceFolders": true,
                 "diagnostics": {"refreshSupport": true},
                 "inlayHint": {"refreshSupport": true},
+                "semanticTokens": {"refreshSupport": true},
             },
             "textDocument": {
                 "synchronization": {"didSave": true},
@@ -33,6 +36,18 @@ pub(crate) fn initialize(id: u64, root_uri: &str, name: &str) -> Value {
                 "hover": {"contentFormat": ["markdown", "plaintext"]},
                 "definition": {"linkSupport": true},
                 "inlayHint": {"dynamicRegistration": false},
+                "semanticTokens": {
+                    "dynamicRegistration": false,
+                    "requests": {"range": true, "full": true},
+                    "tokenTypes": TOKEN_TYPES,
+                    "tokenModifiers": TOKEN_MODIFIERS,
+                    "formats": ["relative"],
+                    "overlappingTokenSupport": false,
+                    "multilineTokenSupport": false,
+                    // Tree-sitter colors keywords, literals and punctuation already, so a server
+                    // can leave out the tokens it would find from the syntax alone.
+                    "augmentsSyntaxTokens": true,
+                },
             },
         },
     }})
@@ -74,6 +89,18 @@ pub(crate) fn range_value(rope: &Rope, range: &Range<usize>) -> Option<Value> {
     Some(json!({"start": position(rope, range.start)?, "end": position(rope, range.end)?}))
 }
 
+/// The whole lines the bytes in `range` touch.
+pub(crate) fn lines_value(rope: &Rope, range: &Range<usize>) -> Option<Value> {
+    let first = rope.try_byte_to_line(range.start).ok()?;
+    let next = rope.try_byte_to_line(range.end).ok()? + 1;
+    let end = if next < rope.len_lines() {
+        rope.line_to_byte(next)
+    } else {
+        rope.len_bytes()
+    };
+    range_value(rope, &(rope.line_to_byte(first)..end))
+}
+
 /// The byte at `position`. A character past the end of its line means the line's end, as the
 /// protocol says, and a line past the end of the text means its end.
 pub(crate) fn offset(rope: &Rope, position: &Value) -> Option<usize> {
@@ -82,7 +109,13 @@ pub(crate) fn offset(rope: &Rope, position: &Value) -> Option<usize> {
     if line >= rope.len_lines() {
         return Some(rope.len_bytes());
     }
-    let start = rope.line_to_byte(line);
+    let units = utf16_line(rope, line)?;
+    text::utf16_to_byte(rope, units.start.saturating_add(character).min(units.end)).ok()
+}
+
+/// The UTF-16 units of `line`, without its line ending.
+fn utf16_line(rope: &Rope, line: usize) -> Option<Range<usize>> {
+    let start = rope.try_line_to_byte(line).ok()?;
     let mut end = if line + 1 < rope.len_lines() {
         rope.line_to_byte(line + 1)
     } else {
@@ -93,9 +126,7 @@ pub(crate) fn offset(rope: &Rope, position: &Value) -> Option<usize> {
             end -= 1;
         }
     }
-    let first = text::byte_to_utf16(rope, start).ok()?;
-    let last = text::byte_to_utf16(rope, end).ok()?;
-    text::utf16_to_byte(rope, first.saturating_add(character).min(last)).ok()
+    Some(text::byte_to_utf16(rope, start).ok()?..text::byte_to_utf16(rope, end).ok()?)
 }
 
 pub(crate) fn range(rope: &Rope, value: &Value) -> Option<Range<usize>> {
@@ -212,6 +243,179 @@ pub(crate) fn inlay_hints(rope: &Rope, result: &Value) -> Vec<InlayHint> {
         .collect();
     hints.sort_by_key(|hint| hint.offset);
     hints
+}
+
+/// The protocol's token types that [`token_role`] gives a role, listed for servers like tsgo that
+/// send only the types and modifiers a client lists. rust-analyzer sends all of its own, such as
+/// `const` and `builtinType`, in the legend it answers `initialize` with.
+const TOKEN_TYPES: [&str; 20] = [
+    "namespace",
+    "type",
+    "class",
+    "enum",
+    "interface",
+    "struct",
+    "typeParameter",
+    "parameter",
+    "variable",
+    "property",
+    "enumMember",
+    "function",
+    "method",
+    "macro",
+    "keyword",
+    "comment",
+    "string",
+    "number",
+    "operator",
+    "decorator",
+];
+
+/// The modifiers that change a token's role.
+const TOKEN_MODIFIERS: [&str; 3] = ["declaration", "static", "abstract"];
+
+/// What a server's token type means here, given whether the token `has` each modifier, when it
+/// means something tree-sitter can't already tell. A name tree-sitter knows from the syntax
+/// alone, such as a macro's or `Self`, takes the role tree-sitter gives it. One it guesses, such
+/// as an enum variant from its capital, takes the server's.
+fn token_role(kind: &str, has: impl Fn(&str) -> bool) -> Option<TokenRole> {
+    Some(match kind {
+        "variable" => TokenRole::Variable,
+        "parameter" => TokenRole::Parameter,
+        "property" => TokenRole::Property,
+        "function" | "method" if has("static") => TokenRole::StaticMethod,
+        "method" if has("abstract") => TokenRole::AbstractMethod,
+        "function" if has("declaration") => TokenRole::Function,
+        "function" => TokenRole::FunctionCall,
+        "method" if has("declaration") => TokenRole::Method,
+        "method" => TokenRole::MethodCall,
+        "macro" => TokenRole::Function,
+        "class" if has("abstract") => TokenRole::AbstractClass,
+        "class" | "struct" | "union" | "type" | "typeAlias" | "namespace" | "selfTypeKeyword" => {
+            TokenRole::Type
+        }
+        "interface" => TokenRole::Interface,
+        "enum" => TokenRole::Enum,
+        "typeParameter" | "constParameter" => TokenRole::TypeParameter,
+        "enumMember" | "const" | "static" => TokenRole::Constant,
+        "decorator" | "attribute" | "builtinAttribute" | "derive" | "deriveHelper"
+        | "attributeBracket" | "toolModule" => TokenRole::Annotation,
+        "keyword" | "builtinType" | "boolean" | "selfKeyword" => TokenRole::Keyword,
+        "string" | "character" => TokenRole::String,
+        "number" => TokenRole::Number,
+        "comment" => TokenRole::Comment,
+        "operator" | "arithmetic" | "bitwise" | "comparison" | "logical" | "negation" => {
+            TokenRole::Operator
+        }
+        _ => return None,
+    })
+}
+
+/// A server's names for its token types and modifiers, by their index in its tokens.
+struct Legend<'a> {
+    types: Vec<&'a str>,
+    modifiers: Vec<&'a str>,
+}
+
+impl<'a> Legend<'a> {
+    fn new(legend: &'a Value) -> Self {
+        let names = |key: &str| -> Vec<&'a str> {
+            legend[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|name| name.as_str().unwrap_or_default())
+                .collect()
+        };
+        Self {
+            types: names("tokenTypes"),
+            modifiers: names("tokenModifiers"),
+        }
+    }
+
+    /// The role of a token of type `kind` with the modifiers whose bits are set in `modifiers`.
+    fn role(&self, kind: u64, modifiers: u64) -> Option<TokenRole> {
+        let kind = self.types.get(usize::try_from(kind).ok()?)?;
+        token_role(kind, |name| {
+            self.modifiers
+                .iter()
+                .position(|known| *known == name)
+                .and_then(|bit| modifiers.checked_shr(u32::try_from(bit).ok()?))
+                .is_some_and(|shifted| shifted & 1 == 1)
+        })
+    }
+}
+
+/// The spans in a semantic tokens answer on the lines `range` touches, in `text`, read with the
+/// server's `legend`. Tokens with no role, or that don't fit their line or follow the one before,
+/// are left out.
+pub(crate) fn semantic_tokens(
+    text: &TextSnapshot,
+    legend: &Value,
+    result: &Value,
+    range: &Range<usize>,
+) -> Vec<TokenSpan> {
+    let rope = text.rope();
+    let (Ok(first), Ok(last)) = (
+        rope.try_byte_to_line(range.start),
+        rope.try_byte_to_line(range.end),
+    ) else {
+        return Vec::new();
+    };
+    let legend = Legend::new(legend);
+    let data: Vec<u64> = result["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|number| number.as_u64().unwrap_or(u64::MAX))
+        .collect();
+    let mut spans: Vec<TokenSpan> = Vec::new();
+    let (mut line, mut character) = (0u64, 0u64);
+    for &[line_delta, character_delta, length, kind, modifiers] in data.as_chunks::<5>().0 {
+        // Each token's line counts from the one before's, and so does its start on that line.
+        character = if line_delta == 0 {
+            character.saturating_add(character_delta)
+        } else {
+            character_delta
+        };
+        line = line.saturating_add(line_delta);
+        let Ok(at) = usize::try_from(line) else {
+            break;
+        };
+        if at > last {
+            break;
+        }
+        if at < first || length == 0 {
+            continue;
+        }
+        let Some(role) = legend.role(kind, modifiers) else {
+            continue;
+        };
+        let Some(bytes) = token_bytes(rope, at, character, length) else {
+            continue;
+        };
+        if spans
+            .last()
+            .is_some_and(|before| before.bytes().end > bytes.start)
+        {
+            continue;
+        }
+        if let Ok(span) = TokenSpan::new(text, bytes, role) {
+            spans.push(span);
+        }
+    }
+    spans
+}
+
+/// The bytes of `length` UTF-16 units from `character` on `line`, when they're all on it.
+fn token_bytes(rope: &Rope, line: usize, character: u64, length: u64) -> Option<Range<usize>> {
+    let units = utf16_line(rope, line)?;
+    let start = units.start.checked_add(usize::try_from(character).ok()?)?;
+    let end = start.checked_add(usize::try_from(length).ok()?)?;
+    if end > units.end {
+        return None;
+    }
+    Some(text::utf16_to_byte(rope, start).ok()?..text::utf16_to_byte(rope, end).ok()?)
 }
 
 const MAX_LABEL_CHARS: usize = 48;
@@ -385,6 +589,64 @@ mod tests {
         assert_eq!(hints[1].label, "id: ");
         assert_eq!(hints[1].kind, InlayHintKind::Parameter);
         assert_eq!(hints[1].tooltip, None);
+    }
+
+    #[test]
+    fn tokens_count_utf16_from_the_token_before_and_keep_to_the_lines_asked_for() {
+        let text = TextSnapshot::new(
+            text::SourceStamp {
+                source: text::SourceId::default(),
+                revision: 0,
+            },
+            &Rope::from_str("let 🦀x = 1;\nfn go() { go() }\nlast\n"),
+        );
+        let legend =
+            json!({"tokenTypes": ["variable", "function"], "tokenModifiers": ["declaration"]});
+        let result = json!({"data": [
+            // Inside the crab's surrogate pair.
+            0, 5, 1, 0, 0,
+            0, 1, 1, 0, 1,
+            // Over the token before.
+            0, 0, 1, 0, 0,
+            1, 3, 2, 1, 1,
+            0, 7, 2, 1, 0,
+            // A type the legend doesn't have.
+            0, 4, 1, 9, 0,
+            // Past the end of its line.
+            1, 0, 9, 0, 0,
+        ]});
+        let words = |range: Range<usize>| -> Vec<_> {
+            let source = text.rope().to_string();
+            semantic_tokens(&text, &legend, &result, &range)
+                .into_iter()
+                .map(|span| (source[span.bytes()].to_owned(), span.role()))
+                .collect()
+        };
+        let all = words(0..text.rope().len_bytes());
+        assert_eq!(
+            all,
+            [
+                ("x".to_owned(), TokenRole::Variable),
+                ("go".to_owned(), TokenRole::Function),
+                ("go".to_owned(), TokenRole::FunctionCall),
+            ]
+        );
+        let second_line = "let 🦀x = 1;\n".len();
+        assert_eq!(words(second_line..second_line), all[1..]);
+    }
+
+    #[test]
+    fn every_type_listed_for_a_server_and_rust_analyzers_own_for_constants_have_roles() {
+        for kind in TOKEN_TYPES {
+            assert!(token_role(kind, |_| false).is_some(), "{kind}");
+        }
+        for kind in ["const", "static"] {
+            assert_eq!(
+                token_role(kind, |_| false),
+                Some(TokenRole::Constant),
+                "{kind}"
+            );
+        }
     }
 
     #[test]
