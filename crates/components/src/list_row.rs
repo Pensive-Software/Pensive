@@ -4,7 +4,9 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, ElementId, SharedString, Window, deferred, div, prelude::*};
+use gpui::{
+    AnyElement, App, ElementId, HoverListenerMode, SharedString, Window, deferred, div, prelude::*,
+};
 use theme::{ActiveTheme, ColorRole, Density, Dp, HAIRLINE, Typeset, dp};
 
 use crate::{Callback, Icon, IconName, callback};
@@ -306,7 +308,10 @@ impl RenderOnce for ListRow {
                 })
             })
             .when_some(self.on_hover, |row, handler| {
-                row.on_hover(move |hovered, window, cx| handler(*hovered, window, cx))
+                // GPUI otherwise counts a key press as the pointer leaving, which would close a
+                // tooltip the moment its own shortcut is pressed.
+                row.hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                    .on_hover(move |hovered, window, cx| handler(*hovered, window, cx))
             })
     }
 }

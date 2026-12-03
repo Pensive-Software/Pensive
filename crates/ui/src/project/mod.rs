@@ -941,6 +941,33 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn ctrl_shift_c_copies_the_hovered_path_and_says_so(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = project_window(cx).await;
+        view.update_in(cx, |view, window, cx| window.focus(&view.focus_handle, cx));
+        let rem = cx.update(|window, _| window.rem_size());
+        let at = |x: f32, y: f32| point(theme::dp(x).to_pixels(rem), theme::dp(y).to_pixels(rem));
+        // Walks the pointer down the panel until it rests on a file.
+        let hovered = (0..100).find_map(|step| {
+            cx.simulate_mouse_move(at(120., step as f32 * 8.), None, Modifiers::none());
+            view.read_with(cx, |view, _| view.hovered.clone())
+        });
+        let path = hovered.expect("the sample lists uncommitted files").path;
+        cx.executor().advance_clock(TOOLTIP_DELAY);
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes(&crate::test_support::secondary("shift-c"));
+        cx.run_until_parked();
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(path.display().to_string()));
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.copied.is_some(),
+                "the tooltip says the path was copied"
+            );
+        });
+    }
+
+    #[gpui::test]
     async fn ctrl_enter_commits_whats_staged_and_clears_the_message(cx: &mut TestAppContext) {
         let (view, projects, _, cx) = project_window(cx).await;
         let staged = changes(&projects, cx).staged_count();
