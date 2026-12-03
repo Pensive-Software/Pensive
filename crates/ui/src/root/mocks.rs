@@ -1,16 +1,15 @@
 //! The root view's mocks: the first window waiting at launch, the landing screen, a project, and
-//! the command palette over them.
+//! the command palette and the trust dialog over them.
 
 use std::sync::Arc;
 
 use gpui::{AnyView, App, AppContext as _, Context, Window};
 use mock::Mock;
 use model::{
-    ProjectId, Projects,
+    ProjectId, Projects, TrustedRepositories,
     fixtures::{FakeGit, HARBOR, PENSIVE},
 };
-
-use theme::Theme;
+use theme::{DensityPreset, Theme};
 
 use super::{Launch, Pensive};
 use crate::{
@@ -50,6 +49,20 @@ fn launching(launch: Launch, window: &mut Window, cx: &mut App) -> AnyView {
     .into()
 }
 
+/// A window on the pensive sample with no repository trusted, after Not now if `not_now`.
+fn untrusted(not_now: bool, window: &mut Window, cx: &mut App) -> AnyView {
+    let view = mock_window::pensive(Some(PENSIVE), window, cx);
+    view.update(cx, |pensive, cx| {
+        pensive.projects.update(cx, |projects, cx| {
+            projects.set_trusted_repositories(TrustedRepositories::default(), cx)
+        });
+        if not_now {
+            pensive.not_now = Some(PENSIVE);
+        }
+    });
+    view.into()
+}
+
 pub(crate) fn mocks() -> Vec<Mock> {
     vec![
         mock_window::mock("root", "empty", |window, cx| {
@@ -86,6 +99,12 @@ pub(crate) fn mocks() -> Vec<Mock> {
             cx.set_global(Theme::pensive_paper());
             window(Some(PENSIVE), None, untouched, w, cx)
         }),
+        mock_window::mock("root", "trust_asking", |w, cx| untrusted(false, w, cx)),
+        mock_window::fixed("root", "trust_asking_dense", |w, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            untrusted(false, w, cx)
+        }),
+        mock_window::mock("root", "trust_not_now", |w, cx| untrusted(true, w, cx)),
         mock_window::mock("root", "run_not_wired", |w, cx| {
             let view = mock_window::pensive(Some(PENSIVE), w, cx);
             view.update(cx, |pensive, cx| {

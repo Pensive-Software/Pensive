@@ -35,6 +35,8 @@ pub struct TitleBar {
     controls: bool,
     on_project: Option<Callback<()>>,
     on_branch: Option<Callback<()>>,
+    restricted: bool,
+    on_restricted: Option<Callback<()>>,
     activity: Option<AnyElement>,
     run: Option<AnyElement>,
     settings_open: bool,
@@ -60,6 +62,8 @@ impl TitleBar {
             controls: false,
             on_project: None,
             on_branch: None,
+            restricted: false,
+            on_restricted: None,
             activity: None,
             run: None,
             settings_open: false,
@@ -98,6 +102,18 @@ impl TitleBar {
 
     pub fn on_branch(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_branch = Some(callback(handler));
+        self
+    }
+
+    /// Says after the crumbs that the project's repository isn't trusted, so its language
+    /// servers and Run are off.
+    pub fn restricted(mut self, restricted: bool) -> Self {
+        self.restricted = restricted;
+        self
+    }
+
+    pub fn on_restricted(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_restricted = Some(callback(handler));
         self
     }
 
@@ -194,13 +210,46 @@ impl RenderOnce for TitleBar {
                             crumb.on_click(move |_, window, cx| handler((), window, cx))
                         })
                 });
-            Breadcrumb::new(
-                std::iter::once(name.into_any_element())
-                    .chain(branch.map(IntoElement::into_any_element))
-                    .chain(settings.take()),
-            )
-            .chevron_size(IconSize::Medium)
-            .into_any_element()
+            let restricted = self.restricted.then(|| {
+                div()
+                    .id("restricted")
+                    .debug_selector(|| "restricted".into())
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .h(dp(26.))
+                    .px_2()
+                    .ml_1p5()
+                    .rounded(density.radius_md)
+                    .bg(colors.surface_raised)
+                    .hover(|pill| pill.bg(colors.surface_selected))
+                    .typeset(density.small)
+                    .text_color(colors.text_muted)
+                    .child(
+                        Icon::new(IconName::ShieldOff)
+                            .size(IconSize::Small)
+                            .color(colors.text_muted),
+                    )
+                    .child("Restricted")
+                    .when_some(self.on_restricted, |pill, handler| {
+                        pill.on_click(move |_, window, cx| handler((), window, cx))
+                    })
+            });
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .child(
+                    Breadcrumb::new(
+                        std::iter::once(name.into_any_element())
+                            .chain(branch.map(IntoElement::into_any_element))
+                            .chain(settings.take()),
+                    )
+                    .chevron_size(IconSize::Medium),
+                )
+                .children(restricted)
+                .into_any_element()
         });
         // With no project, Settings stands alone.
         let location = self.location.or(location).or(settings);
@@ -394,6 +443,19 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     )],
                 )
                 .section(
+                    "Restricted",
+                    [(
+                        "The repository isn't trusted",
+                        bar(TitleBar::new(Some(TitleBarProject {
+                            initial: "P".into(),
+                            name: "pensive".into(),
+                            branch: Some("feat/command-palette".into()),
+                        }))
+                        .controls(true)
+                        .restricted(true)),
+                    )],
+                )
+                .section(
                     "Settings open",
                     [(
                         "Settings in place of the branch",
@@ -449,6 +511,6 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 )
                 .into_any_element()
         })
-        .size(1088., 760.),
+        .size(1088., 900.),
     ]
 }
