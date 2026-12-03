@@ -10,16 +10,18 @@ use std::{
     time::Duration,
 };
 
-use components::{RunAction, RunButton, RunChoice, Spinner, TitleBar, TitleBarProject};
+use components::{
+    RunAction, RunButton, RunChoice, Spinner, TitleBar, TitleBarProject, TrustDialog,
+};
 use gpui::{
-    Animation, AnimationExt, App, Bounds, Context, DisplayId, Entity, FocusHandle, Focusable,
-    MouseButton, PathPromptOptions, Pixels, SharedString, Size, Subscription, Task,
+    Animation, AnimationExt, AnyElement, App, Bounds, Context, DisplayId, Entity, FocusHandle,
+    Focusable, MouseButton, PathPromptOptions, Pixels, SharedString, Size, Subscription, Task,
     TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, actions, div,
     prelude::*, px, size, svg,
 };
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
-use model::{Checkout, Notice, Notices, Origin, ProjectId, Projects};
+use model::{Checkout, Desktop, Notice, Notices, Origin, ProjectId, Projects};
 use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 
@@ -48,13 +50,18 @@ actions!(
         SwitchBranch,
         ZoomIn,
         ZoomOut,
-        ResetZoom
+        ResetZoom,
+        NotNow
     ]
 );
 
 /// Set on the window while the palette is open over a project, so Escape closes it wherever
 /// focus is.
 const PALETTE_OVERLAY: &str = "PaletteOverlay";
+
+/// Set on the dialog that asks whether to trust the project's repository, so Escape answers Not
+/// now.
+const TRUST_PROMPT: &str = "TrustPrompt";
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -67,6 +74,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary--", ZoomOut, None, cx),
         key_binding("secondary-0", ResetZoom, None, cx),
         key_binding("escape", ClosePalette, Some(PALETTE_OVERLAY), cx),
+        key_binding("escape", NotNow, Some(TRUST_PROMPT), cx),
     ]);
 }
 
@@ -85,6 +93,11 @@ pub struct Pensive {
     run_choice: usize,
     /// What the Run button had to say when last clicked, until the task clears it.
     run_notice: Option<(Notice, Task<()>)>,
+    /// The untrusted project shown, once its trust dialog was answered Not now. The dialog asks
+    /// again when the window next opens it.
+    not_now: Option<ProjectId>,
+    /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
+    trust_focus: FocusHandle,
     /// Set while the window shows the mock browser, or a mock opened from it.
     #[cfg(feature = "mocks")]
     mocks: Option<MockMode>,
@@ -173,6 +186,11 @@ impl Pensive {
         let notices = cx.new(NoticeOverlay::new);
         cx.observe(&notices, |_, _, cx| cx.notify()).detach();
         let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
+        // The list of trusted repositories can arrive after the project shows.
+        cx.observe_in(&projects, window, |pensive, _, window, cx| {
+            pensive.focus_trust_dialog(window, cx)
+        })
+        .detach();
         Self {
             projects,
             project: None,
@@ -183,6 +201,8 @@ impl Pensive {
             notices,
             run_choice: 0,
             run_notice: None,
+            not_now: None,
+            trust_focus: cx.focus_handle(),
             #[cfg(feature = "mocks")]
             mocks: None,
             launch: None,
@@ -337,6 +357,7 @@ impl Pensive {
             let new_project = self.project_id() != Some(project);
             if new_project {
                 self.run_choice = 0;
+                self.not_now = None;
             }
             self.projects.update(cx, |projects, cx| {
                 if new_project {
@@ -350,7 +371,90 @@ impl Pensive {
         if let Some((_, view)) = &self.project {
             window.focus(&view.focus_handle(cx), cx);
         }
+        self.focus_trust_dialog(window, cx);
         cx.notify();
+    }
+
+    /// The project the trust dialog asks about: the one shown, when its repository isn't
+    /// trusted and the dialog wasn't answered Not now. It waits while Settings or a mock covers
+    /// the project.
+    fn asking_trust(&self, cx: &App) -> Option<ProjectId> {
+        #[cfg(feature = "mocks")]
+        if self.mocks.is_some() {
+            return None;
+        }
+        let project = self.project_id().filter(|_| self.settings.is_none())?;
+        let untrusted = self.projects.read(cx).trusts(project) == Some(false);
+        (untrusted && self.not_now != Some(project)).then_some(project)
+    }
+
+    /// Moves focus to the trust dialog while it asks, so nothing typed reaches the project.
+    fn focus_trust_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking_trust(cx).is_some() && !self.trust_focus.contains_focused(window, cx) {
+            window.focus(&self.trust_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Opens the trust dialog again after Not now, as the Restricted crumb and Run do, closing
+    /// Settings to show it.
+    fn ask_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.not_now = None;
+        self.focus_trust_dialog(window, cx);
+        cx.notify();
+    }
+
+    /// Trusts the shown project's repository, or leaves it restricted until the window next
+    /// opens it.
+    fn answer_trust(&mut self, trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.asking_trust(cx) else {
+            return;
+        };
+        if trusted {
+            self.projects
+                .update(cx, |projects, cx| projects.set_trust(project, true, cx));
+        } else {
+            self.not_now = Some(project);
+        }
+        self.focus_content(window, cx);
+        cx.notify();
+    }
+
+    /// The trust dialog over the project, on the palette's scrim. A click on the scrim doesn't
+    /// answer it.
+    fn trust_dialog(&self, project: ProjectId, cx: &Context<Self>) -> AnyElement {
+        let path = self
+            .projects
+            .read(cx)
+            .project(project)
+            .map(|project| Desktop::global(cx).shown(&project.repository.root))
+            .unwrap_or_default();
+        div()
+            .id("trust-scrim")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(scrim(cx))
+            .key_context(TRUST_PROMPT)
+            .track_focus(&self.trust_focus)
+            .on_action(cx.listener(|pensive, _: &NotNow, window, cx| {
+                pensive.answer_trust(false, window, cx)
+            }))
+            .child(
+                TrustDialog::new("trust-dialog", path)
+                    .not_now_keys(shortcut(&NotNow, cx))
+                    .on_trust(view_callback(cx, |this: &mut Self, window, cx| {
+                        this.answer_trust(true, window, cx)
+                    }))
+                    .on_not_now(view_callback(cx, |this: &mut Self, window, cx| {
+                        this.answer_trust(false, window, cx)
+                    })),
+            )
+            .into_any_element()
     }
 
     /// Asks for a folder, then shows the worktree it's in. A folder outside any repository leaves
@@ -411,6 +515,9 @@ impl Pensive {
 
     /// Focuses what the window shows: Settings, the project, or the landing screen's palette.
     fn focus_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking_trust(cx).is_some() {
+            return self.focus_trust_dialog(window, cx);
+        }
         match (&self.settings, &self.project) {
             (Some((view, _)), _) => window.focus(&view.focus_handle(cx), cx),
             (None, Some((_, view))) => window.focus(&view.focus_handle(cx), cx),
@@ -626,7 +733,14 @@ impl Pensive {
         let Some(project) = self.project_id().filter(|_| has_project) else {
             return title_bar;
         };
-        let title_bar = title_bar.run(self.run_button(project, cx));
+        let restricted = self.projects.read(cx).trusts(project) == Some(false)
+            && self.asking_trust(cx).is_none();
+        let title_bar = title_bar
+            .run(self.run_button(project, cx))
+            .restricted(restricted)
+            .on_restricted(view_callback(cx, |this: &mut Self, window, cx| {
+                this.ask_trust(window, cx)
+            }));
         if settings_open {
             let back = view_callback(cx, |this: &mut Self, window, cx| {
                 this.close_settings(window, cx)
@@ -638,8 +752,9 @@ impl Pensive {
             .on_branch(open(Some(Keyword::Branch)))
     }
 
-    /// The Run button for `project`'s saved configurations. Nothing runs them yet, so running
-    /// answers with a notice.
+    /// The Run button for `project`'s saved configurations. In a repository that isn't trusted,
+    /// running asks for trust. Nothing runs them yet, so otherwise running answers with a
+    /// notice.
     fn run_button(&self, project: ProjectId, cx: &Context<Self>) -> RunButton {
         let choices: Vec<RunChoice> = self
             .projects
@@ -660,7 +775,11 @@ impl Pensive {
             )
             .on_action(view_callback_with(
                 cx,
-                |this: &mut Self, action: RunAction, _, cx| {
+                move |this: &mut Self, action: RunAction, window, cx| {
+                    let runs = matches!(action, RunAction::Run | RunAction::Restart);
+                    if runs && this.projects.read(cx).trusts(project) == Some(false) {
+                        return this.ask_trust(window, cx);
+                    }
                     let notice = match action {
                         RunAction::Choose(index) => {
                             this.run_choice = index;
@@ -891,6 +1010,9 @@ impl Render for Pensive {
                     .into_any_element()
             }
         };
+        let trust_dialog = self
+            .asking_trust(cx)
+            .map(|project| self.trust_dialog(project, cx));
         let theme = cx.theme();
         let root = div()
             .id("pensive")
@@ -945,6 +1067,7 @@ impl Render for Pensive {
                         .child(self.palette_slot()),
                 )
             });
+        let root = root.children(trust_dialog);
         #[cfg(feature = "mocks")]
         let root = root.on_action(cx.listener(|pensive, _: &ViewMocks, window, cx| {
             if pensive.is_window_root(window, cx) {
@@ -1051,6 +1174,64 @@ mod tests {
         assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
         assert_eq!(drawn_name(&mut pensive), "Pensive Dark");
         assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
+    }
+
+    fn asking_trust(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
+        view.read_with(cx, |pensive, cx| pensive.asking_trust(cx).is_some())
+    }
+
+    /// The sample project shown, with the list of trusted repositories emptied after it opened,
+    /// as when the list arrives late.
+    fn untrusted_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
+        let (view, cx) = pensive_window(cx);
+        assert!(!asking_trust(&view, cx), "the samples are trusted");
+        view.update(cx, |pensive, cx| {
+            pensive.projects.update(cx, |projects, cx| {
+                projects.set_trusted_repositories(model::TrustedRepositories::default(), cx)
+            })
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn an_untrusted_project_asks_with_the_keyboard_and_the_crumb_asks_again(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = untrusted_window(cx);
+        assert!(asking_trust(&view, cx));
+        let focused =
+            cx.update(|window, cx| view.read(cx).trust_focus.contains_focused(window, cx));
+        assert!(focused, "typing would reach the project behind the dialog");
+
+        cx.simulate_keystrokes("escape");
+        assert!(!asking_trust(&view, cx));
+        let restricted = cx.debug_bounds("restricted").unwrap();
+        click(cx, restricted.center());
+        assert!(asking_trust(&view, cx));
+    }
+
+    #[gpui::test]
+    fn trust_repository_trusts_it_and_the_dialog_closes(cx: &mut TestAppContext) {
+        let (view, cx) = untrusted_window(cx);
+        let trust = cx.debug_bounds("trust-repository").unwrap();
+        click(cx, trust.center());
+        assert!(!asking_trust(&view, cx));
+        let trusted = view.read_with(cx, |pensive, cx| {
+            pensive.projects.read(cx).trusts(model::fixtures::PENSIVE)
+        });
+        assert_eq!(trusted, Some(true));
+        assert!(cx.debug_bounds("restricted").is_none());
+    }
+
+    #[gpui::test]
+    fn run_asks_for_trust_after_not_now(cx: &mut TestAppContext) {
+        let (view, cx) = untrusted_window(cx);
+        cx.simulate_keystrokes("escape");
+        let run = cx.debug_bounds("run").unwrap();
+        click(cx, run.center());
+        assert!(asking_trust(&view, cx));
+        view.read_with(cx, |pensive, _| assert!(pensive.run_notice.is_none()));
     }
 
     #[gpui::test]

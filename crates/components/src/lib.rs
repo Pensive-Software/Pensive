@@ -46,6 +46,7 @@ mod toggle;
 mod tone;
 mod tooltip;
 mod transition;
+mod trust_dialog;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -95,6 +96,7 @@ pub use toast::Toast;
 pub use toggle::Toggle;
 pub use tone::Tone;
 pub use tooltip::Tooltip;
+pub use trust_dialog::TrustDialog;
 
 /// How a component reports a change: called with the new value. An `Rc`, so a component can
 /// share one callback among its children.
@@ -170,6 +172,7 @@ pub fn mocks() -> Vec<mock::Mock> {
         setting_row::mocks(),
         settings_heading::mocks(),
         next_card::mocks(),
+        trust_dialog::mocks(),
     ]
     .into_iter()
     .flatten()

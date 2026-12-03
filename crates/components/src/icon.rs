@@ -65,6 +65,7 @@ pub enum IconName {
     Search,
     SearchX,
     Settings,
+    ShieldOff,
     Square,
     TriangleAlert,
     WindowClose,
