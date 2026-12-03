@@ -23,7 +23,9 @@ use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window, actions, div, prelude::*,
 };
-use model::{Changes, FileChange, FileKey, Notice, Origin, ProjectId, Projects, Source, Staging};
+use model::{
+    Changes, Checkout, FileChange, FileKey, Notice, Origin, ProjectId, Projects, Source, Staging,
+};
 use strum::VariantArray;
 
 use self::{changes_panel::Timeline, files_panel::FileTree};
@@ -152,7 +154,7 @@ impl Control {
 pub struct ProjectView {
     projects: Entity<Projects>,
     project: ProjectId,
-    /// The worktree shown: for now, always the project's main one.
+    /// The worktree shown, the project's main one or a linked one.
     worktree: PathBuf,
     layout: FileLayout,
     uncommitted_open: bool,
@@ -194,10 +196,12 @@ pub struct ProjectView {
 }
 
 impl ProjectView {
-    /// The view on `project`'s main worktree. Its changes are read the first time it's shown.
+    /// The view on `project`'s worktree at `worktree`. Its changes are read the first time it's
+    /// shown.
     pub fn new(
         projects: Entity<Projects>,
         project: ProjectId,
+        worktree: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -206,11 +210,6 @@ impl ProjectView {
             input.set_placeholder("Commit message", cx);
             input
         });
-        let worktree = projects
-            .read(cx)
-            .project(project)
-            .map(|project| project.repository.root.clone())
-            .unwrap_or_default();
         // One more than shows, to tell whether there are more to expand.
         projects.update(cx, |projects, cx| {
             projects.set_earlier(worktree.clone(), EARLIER_FOLDED + 1, cx)
@@ -288,6 +287,10 @@ impl ProjectView {
         };
         view.select_first(cx);
         view
+    }
+
+    pub(crate) fn worktree(&self) -> &Path {
+        &self.worktree
     }
 
     fn select_first(&mut self, cx: &mut Context<Self>) {
@@ -701,6 +704,28 @@ impl ProjectView {
         }
     }
 
+    /// Checks out a branch, then shows its changes from the top. Git's refusal shows in the
+    /// notices.
+    pub(crate) fn check_out(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
+        let (project, worktree) = (self.project, self.worktree.clone());
+        let change = self.projects.update(cx, |projects, cx| {
+            projects.check_out(project, &worktree, checkout, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            if change.await.is_ok() {
+                this.update(cx, |this, cx| {
+                    this.open_commit = None;
+                    this.selected = None;
+                    this.select_first(cx);
+                    this.show_selected(cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// Shows the Changes panel with the commit message focused, as the palette's Commit does.
     pub(crate) fn focus_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_panel(Panel::Changes, cx);
@@ -832,8 +857,9 @@ mod tests {
         let projects = cx.new(|_| Projects::new(git.clone()));
         let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
         let project = open.await.unwrap();
-        let (view, cx) = cx
-            .add_window_view(|window, cx| ProjectView::new(projects.clone(), project, window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ProjectView::new(projects.clone(), project, PENSIVE_ROOT.into(), window, cx)
+        });
         cx.run_until_parked();
         (view, projects, git, cx)
     }

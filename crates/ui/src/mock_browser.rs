@@ -14,8 +14,8 @@ use settings::Settings;
 use theme::{ActiveTheme, Density, IconSize, Theme, Typeset, dp};
 
 use crate::{
-    key_binding, smooth_scroll::SmoothScroll, text_editing, text_input::TextInput,
-    view_callback_with, window_frame::draws_window_controls,
+    key_binding, shortcut::shortcut, smooth_scroll::SmoothScroll, text_editing,
+    text_input::TextInput, view_callback_with, window_frame::draws_window_controls,
 };
 
 actions!(
@@ -388,14 +388,16 @@ impl Render for MockBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let density = cx.density().clone();
-        let hint = |keys: &'static str, label: &'static str| {
+        let hint = |keys: Option<SharedString>, label: &'static str| {
             div()
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .child(Kbd::new(keys))
+                .children(keys.map(Kbd::new))
                 .child(label)
         };
+        // The arrows name a pair of bindings, so they stay as drawn.
+        let arrows = |keys: &'static str| Some(SharedString::from(keys));
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &NextSubject, _, cx| this.step_subject(1, cx)))
@@ -435,10 +437,10 @@ impl Render for MockBrowser {
                     .border_color(colors.border_subtle)
                     .typeset(density.small)
                     .text_color(colors.text_faint)
-                    .child(hint("Enter", "Open"))
-                    .child(hint("↑↓", "Subject"))
-                    .child(hint("←→", "Mock"))
-                    .child(hint("Esc", "Back to where you were")),
+                    .child(hint(shortcut(&OpenMock, cx), "Open"))
+                    .child(hint(arrows("↑↓"), "Subject"))
+                    .child(hint(arrows("←→"), "Mock"))
+                    .child(hint(shortcut(&Back, cx), "Back to where you were")),
             )
     }
 }

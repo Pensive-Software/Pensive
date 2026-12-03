@@ -24,7 +24,11 @@ pub(crate) fn render_headless<V: Render>(
         HeadlessAppContext::with_platform(text_system(), Arc::new(assets::Assets), move || {
             Ok(renderer.take())
         });
-    cx.update(theme::init);
+    // Animations follow the real clock, so a moving one would draw differently on every run.
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_reduce_motion(true);
+    });
     let window = cx.open_window(size, build_root)?;
     cx.run_until_parked();
     // The app draws again on the next frame, and some views finish setting up there once their

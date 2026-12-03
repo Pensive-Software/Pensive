@@ -4,15 +4,15 @@ use std::ops::Range;
 
 use components::{IconName, KeyHint, Leading, PaletteEntry, TrailingText};
 use gpui::SharedString;
-use model::{Project, Work, WorkKind};
+use model::{Checkout, Project, Work, WorkKind};
 use settings::ControlState;
 
 use crate::{age::age, fuzzy::Fuzzy, setting_control::setting_control};
 
 use super::{
-    Action, Keyword,
+    Action, Confirm, ConfirmSecondary, Keyword,
     commands::Command,
-    results::{Item, Query, SettingRow},
+    results::{Item, Query, SettingRow, kbd},
 };
 
 /// Something the query can match, turned into a row once its matches are known.
@@ -54,12 +54,10 @@ impl Candidate<'_> {
                 work_item(query, work, path, matches)
             }
             Self::Command(command) => {
-                let mut entry = PaletteEntry::new(command.name)
+                let entry = PaletteEntry::new(command.name)
                     .icon(command.icon)
                     .matches(matches);
-                if let Some(kbd) = command.kbd {
-                    entry = entry.kbd(kbd);
-                }
+                let entry = kbd(entry, command.kbd);
                 Item {
                     entry,
                     action: command.action,
@@ -67,7 +65,7 @@ impl Candidate<'_> {
                     narrow: None,
                 }
             }
-            Self::Setting(row) => setting_item(row, matches),
+            Self::Setting(row) => setting_item(query, row, matches),
         }
     }
 }
@@ -98,11 +96,14 @@ pub(super) fn rank<'a>(
         .collect()
 }
 
-fn open_hints(verb: &str) -> [KeyHint; 2] {
+fn open_hints(query: &Query, verb: &str) -> Vec<KeyHint> {
     [
-        KeyHint::new("Enter", verb.to_string()),
-        KeyHint::new("Ctrl Enter", "New window"),
+        query.hint(&Confirm, verb.to_string()),
+        query.hint(&ConfirmSecondary, "New window"),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 pub(super) fn project_item(query: &Query, project: &Project, matches: Vec<Range<usize>>) -> Item {
@@ -116,7 +117,7 @@ pub(super) fn project_item(query: &Query, project: &Project, matches: Vec<Range<
         .matches(matches)
         .detail(project.repository.root.display().to_string())
         .when(when)
-        .hints(open_hints("Open"));
+        .hints(open_hints(query, "Open"));
     if let Some(branch) = query.projects.current_branch(project.id) {
         entry = entry.trailing(
             TrailingText::new(branch.clone())
@@ -128,10 +129,12 @@ pub(super) fn project_item(query: &Query, project: &Project, matches: Vec<Range<
         entry,
         action: Action::Open {
             project: project.id,
+            worktree: None,
             new_window: false,
         },
         secondary: Action::Open {
             project: project.id,
+            worktree: None,
             new_window: true,
         },
         narrow: Some(Keyword::Project(Some(project.id))),
@@ -139,27 +142,28 @@ pub(super) fn project_item(query: &Query, project: &Project, matches: Vec<Range<
 }
 
 /// A setting with its control. Clicking the control changes the setting too.
-fn setting_item(row: &SettingRow, matches: Vec<Range<usize>>) -> Item {
+fn setting_item(query: &Query, row: &SettingRow, matches: Vec<Range<usize>>) -> Item {
     let setting = row.setting;
     let id = setting.key();
-    let control = setting_control(setting, &row.state);
+    let control = setting_control(setting, &row.state, row.shown, row.scope);
     let hint = match &row.state {
-        ControlState::Toggle(_) => KeyHint::new("Enter", "Toggle"),
-        _ => KeyHint::new("←→", "Change"),
+        ControlState::Toggle(_) => query.hint(&Confirm, "Toggle"),
+        // The arrows name a pair of bindings, so they stay as drawn.
+        _ => Some(KeyHint::new("←→", "Change")),
     };
     Item {
         entry: PaletteEntry::new(setting.name())
             .description(setting.description())
             .matches(matches)
             .control(control)
-            .hints([hint]),
+            .hints(hint),
         action: Action::Step(id),
         secondary: Action::None,
         narrow: None,
     }
 }
 
-/// Switching to work opens its project. Checking out the branch waits on the Git backend.
+/// Switching to a branch checks it out, and switching to a worktree shows it.
 fn work_item(
     query: &Query,
     work: Work,
@@ -175,18 +179,31 @@ fn work_item(
         .code()
         .matches(matches)
         .when(age(query.projects.now(), work.last_change))
-        .hints(open_hints("Switch"));
+        .hints(open_hints(query, "Switch"));
     if let Some(detail) = detail {
         entry = entry.detail(detail);
     }
-    Item {
-        entry,
-        action: Action::Open {
+    let worktree = match &work.kind {
+        WorkKind::Linked(path) => Some(path.clone()),
+        WorkKind::Main | WorkKind::Branch => None,
+    };
+    let action = match work.kind {
+        WorkKind::Branch => Action::CheckOut {
             project: work.project,
+            checkout: Checkout::Existing(work.name),
+        },
+        WorkKind::Main | WorkKind::Linked(_) => Action::Open {
+            project: work.project,
+            worktree: worktree.clone(),
             new_window: false,
         },
+    };
+    Item {
+        entry,
+        action,
         secondary: Action::Open {
             project: work.project,
+            worktree,
             new_window: true,
         },
         narrow: None,

@@ -1,7 +1,10 @@
-//! Lists a worktree's files with `git ls-files`: what Git tracks or would add, and what
-//! `.gitignore` leaves out.
+//! Lists a worktree's files with `git ls-files`, what Git tracks or would add and what `.gitignore`
+//! leaves out, and reads the `.toml` files in one of its folders.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
 use model::WorktreeFiles;
@@ -25,6 +28,26 @@ const IGNORED: &[&str] = &[
     "--exclude-standard",
     "--directory",
 ];
+
+pub(crate) fn toml_files(folder: &Path) -> Result<Vec<(String, String)>> {
+    let entries = match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry
+                .file_name()
+                .to_str()?
+                .strip_suffix(".toml")?
+                .to_owned();
+            Some((name, fs::read_to_string(entry.path()).ok()?))
+        })
+        .collect();
+    files.sort();
+    Ok(files)
+}
 
 pub(crate) fn files(cli: &GitCli, worktree: &Path) -> Result<WorktreeFiles> {
     let mut files: Vec<PathBuf> = entries(&cli.git(worktree, LISTED)?)

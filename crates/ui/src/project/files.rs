@@ -5,7 +5,7 @@ use gpui::{AnyElement, App, Context, ElementId, Window, div, prelude::*};
 use model::{FileChange, FileStatus, Staging, SymbolKind};
 use theme::{ActiveTheme, ColorRole, IconSize};
 
-use crate::{view_callback, view_callback_with};
+use crate::{shortcut::shortcut, view_callback, view_callback_with};
 
 use super::{
     FileKey, FileLayout, ProjectView, Source,
@@ -166,7 +166,11 @@ impl ProjectView {
         } else if self.copied.is_some() {
             row.below(Tooltip::new("Copied path").tone(Tone::Success))
         } else {
-            row.below(Tooltip::new(path_label(file, cx)).shortcut("Copy", "Ctrl Shift C"))
+            let copy = shortcut(&super::CopyPath, cx);
+            row.below(
+                Tooltip::new(path_label(file, cx))
+                    .when_some(copy, |tooltip, keys| tooltip.shortcut("Copy", keys)),
+            )
         }
     }
 

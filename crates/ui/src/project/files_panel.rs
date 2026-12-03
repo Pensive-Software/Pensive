@@ -25,7 +25,9 @@ use super::{
     },
     tree::{Row, RowKind},
 };
-use crate::{PANEL, smooth_scroll::SmoothScroll, view_callback, view_callback_with};
+use crate::{
+    PANEL, shortcut::shortcut, smooth_scroll::SmoothScroll, view_callback, view_callback_with,
+};
 
 /// The Files panel's rows, laid out again only when what they show changes, and drawn only
 /// while they're on screen, so a worktree with tens of thousands of files stays quick.
@@ -233,7 +235,7 @@ impl ProjectView {
                     .color(colors.text_faint),
             )
             .child(div().flex_1().min_w_0().child(self.file_filter.clone()))
-            .child(Kbd::new("Ctrl P"))
+            .children(shortcut(&super::FilterFiles, cx).map(Kbd::new))
     }
 
     /// Draws the tree's rows in `range`, which the list asks for only while they're on screen.

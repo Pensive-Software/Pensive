@@ -17,6 +17,7 @@ mod rail_gear;
 mod root;
 mod setting_control;
 mod settings;
+mod shortcut;
 mod smooth_scroll;
 #[cfg(test)]
 mod test_support;
@@ -46,6 +47,11 @@ const NOTICE_FOR: Duration = Duration::from_secs(3);
 /// Binds every view's keys and declares the views' settings.
 pub fn init(cx: &mut App) {
     declare_settings(cx);
+    bind_keys(cx);
+}
+
+/// Binds every view's keys, which the shortcut labels are read from.
+fn bind_keys(cx: &mut App) {
     text_editing::bind_keys(cx);
     editor::bind_keys(cx);
     palette::bind_keys(cx);
@@ -125,6 +131,8 @@ pub fn mocks() -> Vec<mock::Mock> {
     ]
     .into_iter()
     .flatten()
+    // A headless render starts without the app's keys, and labels name only bound keys.
+    .map(|mock| mock.with_setup(bind_keys))
     .collect()
 }
 
