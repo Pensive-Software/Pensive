@@ -1,7 +1,7 @@
 //! The language servers started for each worktree, and the documents each one analyzes.
 //!
-//! A server starts the first time a document in its language opens, so a review of files no
-//! server covers never starts one. One that fails to start, or stops, isn't tried again until
+//! A server starts the first time a document in its language opens in a trusted repository, so
+//! a review of files no server covers never starts one. One that fails to start, or stops, isn't tried again until
 //! Pensive restarts, so a broken server can't flood the notices.
 
 use std::{
@@ -88,13 +88,16 @@ impl Projects {
     }
 
     /// Opens `document` in its worktree's server for its language, starting the server first
-    /// when none is running.
+    /// when none is running. Nothing starts in a repository that isn't trusted.
     pub(super) fn attach_language_server(
         &mut self,
         worktree: &Path,
         document: &Entity<Document>,
         cx: &mut Context<Self>,
     ) {
+        if !self.trusts_worktree(worktree) {
+            return;
+        }
         let Some(servers) = &mut self.language_servers else {
             return;
         };
@@ -116,6 +119,33 @@ impl Projects {
             Some(Slot::Failed) => {}
             // Never started, or stopped without telling yet.
             Some(Slot::Running(_)) | None => self.start_language_server(key, document, cx),
+        }
+    }
+
+    /// Stops the servers of worktrees that are no longer trusted, closing the documents open in
+    /// them first. A server stopped on purpose posts no notice.
+    pub(super) fn stop_untrusted_language_servers(&mut self, cx: &mut Context<Self>) {
+        let Some(servers) = &self.language_servers else {
+            return;
+        };
+        let stopping: Vec<_> = servers
+            .sessions
+            .keys()
+            .filter(|(worktree, _)| !self.trusts_worktree(worktree))
+            .cloned()
+            .collect();
+        let documents: Vec<_> = self
+            .open_documents()
+            .filter(|(worktree, _, _)| !self.trusts_worktree(worktree))
+            .map(|(_, _, document)| document.clone())
+            .collect();
+        for document in documents {
+            document.update(cx, |document, cx| document.detach_language_server(cx));
+        }
+        if let Some(servers) = &mut self.language_servers {
+            for key in stopping {
+                servers.sessions.remove(&key);
+            }
         }
     }
 
@@ -231,7 +261,9 @@ mod tests {
     use super::*;
     use crate::{
         FileEvent, FileKey, SessionFile, Source, Starting,
-        fixtures::{FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT},
+        fixtures::{
+            self, FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT,
+        },
     };
 
     /// The fake's server, which starts when a test lets it and stops when told.
@@ -292,6 +324,7 @@ mod tests {
         let servers = Arc::new(Controlled::default());
         let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
         projects.update(cx, |projects, cx| {
+            projects.insert_trusted(fixtures::trusted());
             projects.set_language_servers(servers.clone(), cx)
         });
         let open = async |path: &str, cx: &mut TestAppContext| {

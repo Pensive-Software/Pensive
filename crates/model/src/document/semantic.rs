@@ -250,7 +250,7 @@ impl Document {
     }
 
     /// Closes the document in its server, and forgets what the server said about it.
-    pub(super) fn detach_language_server(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn detach_language_server(&mut self, cx: &mut Context<Self>) {
         let semantic = &mut self.semantic;
         if semantic.attached.take().is_none() {
             return;
@@ -477,13 +477,15 @@ mod tests {
     use crate::{
         DiagnosticSeverity, FileKey, InlayHintKind, Projects, TokenRole,
         fixtures::{
-            FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE,
+            self, FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT,
+            SYNTAX_SAMPLE,
         },
     };
 
     async fn open(source: Source, path: &str, cx: &mut TestAppContext) -> Entity<Document> {
         let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
         projects.update(cx, |projects, cx| {
+            projects.insert_trusted(fixtures::trusted());
             projects.set_language_servers(Arc::new(FakeLanguageServers), cx)
         });
         let key = FileKey {

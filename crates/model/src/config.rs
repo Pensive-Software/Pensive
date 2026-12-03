@@ -22,6 +22,11 @@ pub trait ConfigBackend: Send + Sync + Debug {
     fn read_themes(&self) -> Result<Vec<(String, String)>>;
     /// The folder the theme files are in, to show and open. `None` when they aren't on disk.
     fn themes_folder(&self) -> Option<PathBuf>;
+    /// The text of `trusted.toml`, the repositories Pensive may run code from. Empty when there's
+    /// no file.
+    fn read_trusted(&self) -> Result<String>;
+    /// Replaces `trusted.toml` with `text`.
+    fn write_trusted(&self, text: &str) -> Result<()>;
     /// Each project's settings file, as its name without `.toml` and its text.
     fn read_projects(&self) -> Result<Vec<(String, String)>>;
     /// Replaces the project settings file called `name`, without `.toml`, creating it when it's
@@ -42,6 +47,8 @@ pub enum ConfigEvent {
     ThemesRead,
     /// `projects` holds new files from disk.
     ProjectsRead,
+    /// `trusted` holds new text from disk.
+    TrustedRead,
 }
 
 /// The settings and theme files as last read from the config folder or written to it.
@@ -50,6 +57,8 @@ pub struct ConfigFiles {
     pub themes: Vec<(String, String)>,
     /// Each project's settings file, by name.
     pub projects: Vec<(String, String)>,
+    /// The text of `trusted.toml`, once read.
+    pub trusted: Option<String>,
     /// Where `themes` are on disk, when they are.
     pub themes_folder: Option<PathBuf>,
     backend: Backend<dyn ConfigBackend>,
@@ -73,6 +82,7 @@ impl ConfigFiles {
             settings: String::new(),
             themes: Vec::new(),
             projects: Vec::new(),
+            trusted: None,
             themes_folder: backend.themes_folder(),
             backend: Backend::new(backend, Origin::Config),
             unsaved: None,
@@ -172,12 +182,18 @@ impl ConfigFiles {
             |backend| backend.read_projects(),
             cx,
         );
+        let trusted = self.backend.call(
+            "Couldn't read the trusted repositories",
+            |backend| backend.read_trusted(),
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let (settings, themes) = (settings.await.ok(), themes.await.ok());
-            let projects = projects.await.ok();
+            let (projects, trusted) = (projects.await.ok(), trusted.await.ok());
             this.update(cx, |this, cx| {
                 this.read(settings, themes, cx);
                 this.read_projects(projects, cx);
+                this.read_trusted(trusted, cx);
             })
             .ok();
         })
@@ -213,6 +229,29 @@ impl ConfigFiles {
             self.projects = projects;
             cx.emit(ConfigEvent::ProjectsRead);
         }
+    }
+
+    /// Keeps the trusted repositories read, unless the read failed.
+    fn read_trusted(&mut self, trusted: Option<String>, cx: &mut Context<Self>) {
+        if trusted.is_some() && trusted != self.trusted {
+            self.trusted = trusted;
+            cx.emit(ConfigEvent::TrustedRead);
+        }
+    }
+
+    /// Writes `text` as `trusted.toml`, off the UI thread.
+    pub fn save_trusted(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.trusted.as_ref() == Some(&text) {
+            return;
+        }
+        self.trusted = Some(text.clone());
+        self.backend
+            .call(
+                "Couldn't save trusted.toml",
+                move |backend| backend.write_trusted(&text),
+                cx,
+            )
+            .detach();
     }
 
     /// Writes the project settings file called `name`, off the UI thread.
@@ -357,6 +396,7 @@ mod tests {
                     ConfigEvent::SettingsRead => "settings read".into(),
                     ConfigEvent::ThemesRead => "themes read".into(),
                     ConfigEvent::ProjectsRead => "projects read".into(),
+                    ConfigEvent::TrustedRead => "trusted read".into(),
                 })
             })
             .detach();
@@ -374,13 +414,18 @@ mod tests {
             assert_eq!(files.settings, "density = \"dense\"");
             assert_eq!(files.themes.len(), 1);
         });
-        assert_eq!(*events.borrow(), ["settings read", "themes read"]);
+        // An empty `trusted.toml` is news too: until it's read, nothing is known to be trusted.
+        assert_eq!(
+            *events.borrow(),
+            ["settings read", "themes read", "trusted read"]
+        );
     }
 
     #[gpui::test]
     fn saving_writes_the_settings(cx: &mut TestAppContext) {
         let fake = Arc::new(FakeConfig::new("", &[]));
         let (files, events) = load(&fake, cx);
+        events.borrow_mut().clear();
         files.update(cx, |files, cx| {
             files.save_settings("density = \"dense\"".into(), cx)
         });
@@ -409,6 +454,7 @@ mod tests {
     fn an_added_theme_is_read_back(cx: &mut TestAppContext) {
         let fake = Arc::new(FakeConfig::new("", &[]));
         let (files, events) = load(&fake, cx);
+        events.borrow_mut().clear();
         let added = files.update(cx, |files, cx| {
             files.add_theme("nord".into(), "extends = \"pensive-dark\"\n".into(), cx)
         });

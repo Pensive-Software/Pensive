@@ -21,7 +21,8 @@ use std::{
 };
 
 use crate::{
-    Branch, GitBackend, Identity, Load, ProjectId, Projects, Repository, Worktree, WorktreeFiles,
+    Branch, GitBackend, Identity, Load, ProjectId, Projects, Repository, TrustedRepositories,
+    Worktree, WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -117,11 +118,21 @@ pub fn failing_projects(read: FailingRead) -> Projects {
     projects_on(FakeGit::failing(read))
 }
 
+/// Every sample repository, which the sample projects trust so their servers start.
+pub fn trusted() -> TrustedRepositories {
+    TrustedRepositories::new(
+        repositories()
+            .into_iter()
+            .map(|(repository, _)| repository.root),
+    )
+}
+
 fn projects_on(git: FakeGit) -> Projects {
     let mut projects = Projects::new(Arc::new(git));
     for (repository, opened) in repositories() {
         projects.add(repository, opened);
     }
+    projects.insert_trusted(trusted());
     projects.as_of = Some(as_of());
     projects
 }

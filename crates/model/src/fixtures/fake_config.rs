@@ -11,6 +11,7 @@ pub struct FakeConfig {
     settings: Mutex<String>,
     themes: Mutex<Vec<(String, String)>>,
     projects: Mutex<Vec<(String, String)>>,
+    trusted: Mutex<String>,
 }
 
 impl FakeConfig {
@@ -24,12 +25,23 @@ impl FakeConfig {
                     .collect(),
             ),
             projects: Mutex::default(),
+            trusted: Mutex::default(),
         }
     }
 
     /// Adds a project settings file, the way saving it in an editor would.
     pub fn edit_project(&self, name: &str, text: &str) {
         self.write_project(name, text).unwrap();
+    }
+
+    /// `trusted.toml` as it is now.
+    pub fn trusted(&self) -> String {
+        self.trusted.lock().unwrap().clone()
+    }
+
+    /// Changes `trusted.toml` the way saving it in an editor would.
+    pub fn edit_trusted(&self, text: &str) {
+        *self.trusted.lock().unwrap() = text.into();
     }
 
     /// `settings.toml` as it is now.
@@ -55,6 +67,15 @@ impl ConfigBackend for FakeConfig {
 
     fn settings_file(&self) -> Result<Option<PathBuf>> {
         Ok(None)
+    }
+
+    fn read_trusted(&self) -> Result<String> {
+        Ok(self.trusted())
+    }
+
+    fn write_trusted(&self, text: &str) -> Result<()> {
+        self.edit_trusted(text);
+        Ok(())
     }
 
     fn read_themes(&self) -> Result<Vec<(String, String)>> {

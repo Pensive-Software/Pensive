@@ -648,7 +648,9 @@ mod tests {
     };
     use model::{
         DocumentSide, FileKey, GitBackend, Projects, Source, TokenRole, Version,
-        fixtures::{FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE},
+        fixtures::{
+            self, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE,
+        },
     };
 
     use super::*;
@@ -667,6 +669,7 @@ mod tests {
         let git = Arc::new(FakeGit::default());
         let projects = cx.new(|cx| {
             let mut projects = Projects::new(git.clone());
+            projects.set_trusted_repositories(fixtures::trusted(), cx);
             projects.set_language_servers(Arc::new(FakeLanguageServers), cx);
             projects
         });

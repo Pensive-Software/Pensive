@@ -73,11 +73,19 @@ pub fn startup() -> Startup {
         projects: model::fixtures::projects(),
         paths: Vec::new(),
         recent: None,
-        config: Some(Arc::new(model::fixtures::FakeConfig::default())),
+        config: Some(Arc::new(sample_config())),
         language_servers: Arc::new(model::fixtures::FakeLanguageServers),
         settings: Box::new(|_| {}),
         check: Box::new(Vec::new),
     }
+}
+
+/// Empty settings, trusting the sample repositories so their servers start.
+#[cfg(feature = "demo")]
+fn sample_config() -> model::fixtures::FakeConfig {
+    let config = model::fixtures::FakeConfig::default();
+    config.edit_trusted(&model::fixtures::trusted().to_text());
+    config
 }
 
 #[cfg(all(test, not(any(target_family = "wasm", feature = "demo"))))]
