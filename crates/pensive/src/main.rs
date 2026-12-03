@@ -66,6 +66,7 @@ fn main() {
             })
             .detach();
 
+            ui::follow_base_branches(projects.clone(), cx);
             projects.update(cx, |projects, cx| {
                 projects.set_language_servers(language_servers, cx)
             });

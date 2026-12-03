@@ -288,7 +288,10 @@ impl PaletteView {
             .try_global::<Settings>()
             .into_iter()
             .flat_map(|settings| {
-                settings.declared().map(move |(page, setting)| SettingRow {
+                let declared = settings.declared();
+                let applies =
+                    declared.filter(move |(_, setting)| settings.applies(*setting, shown));
+                applies.map(move |(page, setting)| SettingRow {
                     section: page.category.name(),
                     setting,
                     state: setting.state(cx),

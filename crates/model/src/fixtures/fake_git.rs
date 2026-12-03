@@ -212,6 +212,7 @@ impl GitBackend for FakeGit {
                 .and_then(|checkout| checkout.branch.as_deref());
             changes.base = (checked_out != Some(name)).then(|| Base {
                 branch: name.into(),
+                named: true,
             });
         }
         changes.earlier.truncate(earlier);

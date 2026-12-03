@@ -35,6 +35,7 @@ pub use demo_window::open_demo_window;
 #[cfg(feature = "mocks")]
 pub use mock_browser::MockThumbnails;
 pub use palette::{Keyword, PaletteEvent, PaletteView, Tab};
+pub use project::base_branch::follow_base_branches;
 pub use root::{Pensive, open_window};
 
 /// A view's panel beside the rail, such as the project's changes or Settings' pages. Every view
@@ -69,6 +70,7 @@ fn declare_settings(cx: &mut App) {
     notices::declare_settings(cx);
     editor::declare_settings(cx);
     project::files_options::declare_settings(cx);
+    project::base_branch::declare_settings(cx);
     smooth_scroll::declare_settings(cx);
 }
 

@@ -1,6 +1,7 @@
 //! The open project: the rail of panels, the branch timeline in the Changes panel, and the
 //! selected file's diff beside them.
 
+pub(crate) mod base_branch;
 mod changes_panel;
 mod file_tree;
 mod files;
