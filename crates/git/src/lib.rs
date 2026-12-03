@@ -95,8 +95,8 @@ impl GitBackend for GitCli {
         Ok(())
     }
 
-    fn changes(&self, worktree: &Path, earlier: usize) -> Result<Changes> {
-        changes::changes(self, worktree, earlier)
+    fn changes(&self, worktree: &Path, earlier: usize, base: Option<&str>) -> Result<Changes> {
+        changes::changes(self, worktree, earlier, base)
     }
 
     fn versions(
@@ -287,7 +287,14 @@ mod tests {
         }
 
         fn changes(&self) -> Changes {
-            GitCli::from_env().changes(&self.path(), 0).unwrap()
+            GitCli::from_env().changes(&self.path(), 0, None).unwrap()
+        }
+
+        /// The changes against the base branch `base`.
+        fn changes_from(&self, base: &str) -> Changes {
+            GitCli::from_env()
+                .changes(&self.path(), 0, Some(base))
+                .unwrap()
         }
 
         fn versions(&self, key: &FileKey, renamed_from: Option<&Path>) -> FileVersions {
@@ -550,7 +557,9 @@ mod tests {
         repo.commit_all_empty("on main since");
         repo.run(&["checkout", "-q", "feat"]);
         let earlier = |count| -> Vec<String> {
-            let changes = GitCli::from_env().changes(&repo.path(), count).unwrap();
+            let changes = GitCli::from_env()
+                .changes(&repo.path(), count, None)
+                .unwrap();
             let titles = changes
                 .earlier
                 .iter()
@@ -559,6 +568,88 @@ mod tests {
         };
         assert_eq!(earlier(2), ["third", "second"]);
         assert_eq!(earlier(usize::MAX), ["third", "second", "first"]);
+    }
+
+    #[test]
+    fn a_named_base_takes_the_place_of_the_guess() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        repo.run(&["checkout", "-q", "-b", "dev"]);
+        repo.commit_all_empty("on dev");
+        repo.run(&["checkout", "-q", "-b", "feat"]);
+        repo.commit_all_empty("on feat");
+        let read = |base| {
+            let changes = GitCli::from_env().changes(&repo.path(), 0, base).unwrap();
+            let titles: Vec<_> = changes
+                .commits
+                .iter()
+                .map(|it| it.title.to_string())
+                .collect();
+            (changes.base.unwrap().branch.to_string(), titles)
+        };
+        assert_eq!(
+            read(None),
+            ("main".into(), vec!["on feat".into(), "on dev".into()])
+        );
+        assert_eq!(read(Some("dev")), ("dev".into(), vec!["on feat".into()]));
+    }
+
+    #[test]
+    fn a_named_base_only_the_remote_has_counts() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        repo.commit_all_empty("on origin/dev");
+        repo.run(&["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+        repo.run(&["checkout", "-q", "-b", "feat"]);
+        repo.commit_all_empty("on feat");
+        let changes = repo.changes_from("dev");
+        assert_eq!(changes.unknown_base, None);
+        assert_eq!(changes.base.unwrap().branch, "dev");
+        assert_eq!(changes.commits.len(), 1);
+    }
+
+    #[test]
+    fn a_forks_named_base_can_be_on_origin() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        repo.commit_all_empty("on origin/dev");
+        repo.run(&["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+        repo.run(&["checkout", "-q", "-b", "feat"]);
+        repo.commit_all_empty("on feat");
+        repo.run(&["config", "remote.fork.url", "https://example.com/fork.git"]);
+        repo.run(&[
+            "config",
+            "remote.fork.fetch",
+            "+refs/heads/*:refs/remotes/fork/*",
+        ]);
+        repo.run(&["config", "branch.feat.remote", "fork"]);
+        repo.run(&["config", "branch.feat.merge", "refs/heads/feat"]);
+        repo.run(&["update-ref", "refs/remotes/fork/feat", "HEAD"]);
+        let changes = repo.changes_from("dev");
+        assert_eq!(changes.upstream.unwrap().remote, "fork");
+        assert_eq!(changes.unknown_base, None);
+        assert_eq!(changes.commits.len(), 1);
+    }
+
+    #[test]
+    fn a_named_base_that_resolves_to_a_file_is_unknown() {
+        let repo = Repo::new();
+        repo.write("a.rs", "a\n");
+        repo.commit_all("on main");
+        repo.run(&["checkout", "-q", "-b", "feat"]);
+        let changes = repo.changes_from("main:a.rs");
+        assert_eq!(changes.unknown_base.as_deref(), Some("main:a.rs"));
+        assert_eq!(changes.base.unwrap().branch, "main");
+    }
+
+    #[test]
+    fn the_named_base_itself_has_no_base() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        repo.run(&["checkout", "-q", "-b", "dev"]);
+        let changes = repo.changes_from("dev");
+        assert!(changes.base.is_none());
+        assert_eq!(changes.unknown_base, None);
     }
 
     #[test]

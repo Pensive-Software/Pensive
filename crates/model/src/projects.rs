@@ -15,8 +15,8 @@ use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscri
 
 use crate::{
     Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Notice,
-    Notices, Origin, PROJECT_FILE, Repository, RunConfig, Source, Version, WorktreeFiles, clock,
-    document::Contents, queue::Queue, run_configs,
+    Notices, Origin, PROJECT_FILE, ProjectFile, Repository, RunConfig, Severity, Source, Version,
+    WorktreeFiles, clock, document::Contents, queue::Queue,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -335,12 +335,13 @@ impl Projects {
         );
         cx.spawn(async move |this, cx| {
             let configs = match read.await? {
-                Version::Text(text) => run_configs(&text).inspect_err(|error| {
+                Version::Text(text) => ProjectFile::parse(&text).inspect_err(|error| {
                     let notice = Notice::failed(title, Origin::Config, error);
                     cx.update(|cx| Notices::post(notice, cx));
                 })?,
-                Version::Missing | Version::Binary => Vec::new(),
-            };
+                Version::Missing | Version::Binary => ProjectFile::default(),
+            }
+            .run;
             this.update(cx, |this, cx| {
                 this.insert_run_configs(project, configs);
                 cx.notify();
@@ -359,22 +360,41 @@ impl Projects {
     }
 
     /// Reads the changes in the worktree at `worktree` off the UI thread, replacing what's
-    /// cached. Open uncommitted files are read again too, since they may have changed. A commit's
-    /// files never change. Reads can finish in any order, so one that finishes after a newer one
-    /// started is dropped.
+    /// cached, against the base branch its project file names. Open uncommitted files are read
+    /// again too, since they may have changed. A commit's files never change. Reads can finish in
+    /// any order, so one that finishes after a newer one started is dropped.
     pub fn read_changes(&mut self, worktree: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
         let number = self.start_read(&worktree);
         let path = worktree.clone();
         let earlier = self.earlier.get(&worktree).copied().unwrap_or(0);
         let read = self.git.call(
             "Couldn't read changes",
-            move |git| git.changes(&path, earlier),
+            move |git| {
+                let named = ProjectFile::base_branch_in(git, &path);
+                let base = named.as_ref().ok().cloned().flatten();
+                let changes = git.changes(&path, earlier, base.as_deref())?;
+                Ok((changes, named.err()))
+            },
             cx,
         );
         cx.spawn(async move |this, cx| {
-            let changes = read.await?;
+            let (changes, unread) = read.await?;
+            if let Some(error) = unread {
+                let title = format!("Couldn't read the base branch in {PROJECT_FILE}");
+                let mut notice = Notice::failed(title, Origin::Config, &error);
+                // The changes were still read, against a guess.
+                notice.severity = Severity::Warning;
+                cx.update(|cx| Notices::post(notice, cx));
+            }
             this.update(cx, |this, cx| {
+                // Every read finds it again, so only a change warns.
+                let before = this.changes(&worktree).map(|it| it.unknown_base.clone());
+                let notice = unknown_base_notice(&changes)
+                    .filter(|_| before.as_ref() != Some(&changes.unknown_base));
                 if this.finish_read(&worktree, number, changes) {
+                    if let Some(notice) = notice {
+                        Notices::post(notice, cx);
+                    }
                     this.refresh_documents(&worktree, cx);
                     cx.notify();
                 }
@@ -831,6 +851,21 @@ impl Projects {
     }
 }
 
+/// A warning that the base branch the project names isn't in the repository, so `changes` were
+/// read against a guess.
+fn unknown_base_notice(changes: &Changes) -> Option<Notice> {
+    let name = changes.unknown_base.as_ref()?;
+    Some(Notice {
+        severity: Severity::Warning,
+        origin: Origin::Config,
+        title: format!("Base branch {name} isn't in this repository").into(),
+        detail: changes
+            .base
+            .as_ref()
+            .map(|base| format!("Changes are compared with {} instead", base.branch).into()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -1173,5 +1208,75 @@ mod tests {
         let all = earlier(usize::MAX, cx).unwrap();
         assert!(all > 2);
         assert_eq!(earlier(2, cx), Some(all));
+    }
+
+    #[gpui::test]
+    async fn changes_are_read_against_the_base_the_project_file_names_and_warns_once_when_it_lacks_it(
+        cx: &mut TestAppContext,
+    ) {
+        let git = Arc::new(FakeGit::default());
+        let projects = cx.new(|_| Projects::new(git.clone()));
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let open = projects.update(cx, |projects, cx| projects.open(root.clone(), cx));
+        open.await.unwrap();
+        let read = |base: &str, cx: &mut TestAppContext| {
+            let file = format!("base_branch = \"{base}\"\n");
+            git.write_file(&root, Path::new(PROJECT_FILE), &file)
+                .unwrap();
+            projects.update(cx, |projects, cx| {
+                projects.read_changes(root.clone(), cx).detach();
+            });
+            cx.run_until_parked();
+            projects.read_with(cx, |projects, _| {
+                let base = projects.changes(&root).unwrap().base.clone();
+                base.map(|base| base.branch.to_string())
+            })
+        };
+        let warnings = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let notices = Notices::global(cx);
+                let held = notices.read(cx).held();
+                held.iter().map(|held| held.count).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            read("feat/command-palette", cx),
+            None,
+            "checked out, so it's the base"
+        );
+        assert!(warnings(cx).is_empty());
+        assert_eq!(read("no-such-branch", cx).as_deref(), Some("master"));
+        read("no-such-branch", cx);
+        assert_eq!(
+            warnings(cx),
+            [1],
+            "a read that finds it again doesn't warn again"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_project_file_that_doesnt_parse_warns_and_changes_still_read(
+        cx: &mut TestAppContext,
+    ) {
+        let git = Arc::new(FakeGit::default());
+        let projects = cx.new(|_| Projects::new(git.clone()));
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        git.write_file(&root, Path::new(PROJECT_FILE), "base_branch = dev\n")
+            .unwrap();
+        let read = projects.update(cx, |projects, cx| projects.read_changes(root.clone(), cx));
+        read.await.unwrap();
+        projects.read_with(cx, |projects, _| {
+            let base = projects.changes(&root).unwrap().base.as_ref().unwrap();
+            assert_eq!(base.branch, "master");
+        });
+        cx.update(|cx| {
+            let notices = Notices::global(cx);
+            let held = notices.read(cx).held();
+            let held: Vec<_> = held
+                .iter()
+                .map(|held| (held.notice.severity, held.notice.origin))
+                .collect();
+            assert_eq!(held, [(Severity::Warning, Origin::Config)]);
+        });
     }
 }

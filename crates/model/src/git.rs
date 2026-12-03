@@ -20,8 +20,9 @@ pub trait GitBackend: Send + Sync + Debug {
 
     /// Reads the uncommitted changes and the branch's commits in the worktree at `worktree`, with
     /// each file's line counts but not its lines, then up to `earlier` of the base's commits from
-    /// where the branch started.
-    fn changes(&self, worktree: &Path, earlier: usize) -> Result<Changes>;
+    /// where the branch started. The base is the branch named `base` when the repository has it,
+    /// and otherwise a guess.
+    fn changes(&self, worktree: &Path, earlier: usize, base: Option<&str>) -> Result<Changes>;
 
     /// Reads both versions of the file `key` names. The old version is read at `renamed_from`
     /// when that's given, and at `key.path` otherwise, where a renamed file has none.

@@ -166,6 +166,9 @@ pub struct Upstream {
 #[derive(Clone, Debug, Default)]
 pub struct Changes {
     pub base: Option<Base>,
+    /// The base branch the project names, when the repository has no branch by that name, so
+    /// `base` is a guess instead.
+    pub unknown_base: Option<SharedString>,
     pub upstream: Option<Upstream>,
     pub uncommitted: Vec<FileChange>,
     /// The branch's own commits since its base, newest first.

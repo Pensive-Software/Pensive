@@ -49,15 +49,15 @@ pub fn projects() -> Projects {
     for (repository, _) in repositories() {
         let root = repository.root;
         let changes = samples
-            .changes(&root, usize::MAX)
+            .changes(&root, usize::MAX, None)
             .expect("a sample repository");
         projects.want_earlier(root.clone(), usize::MAX);
         let files = samples.files(&root).expect("a sample repository");
         projects.insert_changes(root.clone(), changes);
         projects.insert_files(root, files);
     }
-    let configs = crate::run_configs(fake_git::SAMPLE_PROJECT_FILE).expect("the sample parses");
-    projects.insert_run_configs(PENSIVE, configs);
+    let file = crate::ProjectFile::parse(fake_git::SAMPLE_PROJECT_FILE).expect("the sample parses");
+    projects.insert_run_configs(PENSIVE, file.run);
     projects
 }
 

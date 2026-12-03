@@ -133,6 +133,7 @@ impl WorktreeSamples {
         };
         Changes {
             base: self.base,
+            unknown_base: None,
             upstream: self.upstream,
             uncommitted: changes(self.uncommitted),
             commits: commits(self.commits),
