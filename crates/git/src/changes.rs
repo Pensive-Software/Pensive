@@ -22,7 +22,12 @@ const MAX_COMMITS: usize = 100;
 /// An untracked file larger than this counts no lines, rather than being read to count them.
 const MAX_COUNTED_BYTES: u64 = 4 * 1024 * 1024;
 
-pub(crate) fn changes(cli: &GitCli, worktree: &Path, earlier: usize) -> Result<Changes> {
+pub(crate) fn changes(
+    cli: &GitCli,
+    worktree: &Path,
+    earlier: usize,
+    named_base: Option<&str>,
+) -> Result<Changes> {
     let head = text(
         cli.git(worktree, &["rev-parse", "-q", "--verify", "HEAD"])
             .ok(),
@@ -43,7 +48,14 @@ pub(crate) fn changes(cli: &GitCli, worktree: &Path, earlier: usize) -> Result<C
         Some(branch) => tracking(cli, worktree, branch)?,
         None => None,
     };
-    let base = base(cli, worktree, branch.as_deref(), tracking.as_ref())?;
+    let remote = tracking
+        .as_ref()
+        .map_or("origin", |tracking| tracking.remote.as_str());
+    let named = named_base.and_then(|name| base_refs(cli, worktree, remote, name));
+    let unknown_base = named_base.filter(|_| named.is_none()).map(Into::into);
+    let base = named
+        .or_else(|| guessed_base(cli, worktree, remote))
+        .filter(|(name, _)| branch.as_deref() != Some(name.as_str()));
     let unpushed: Option<HashSet<String>> = match &tracking {
         Some(tracking) => {
             let exclude = format!("^{}", tracking.reference);
@@ -84,6 +96,7 @@ pub(crate) fn changes(cli: &GitCli, worktree: &Path, earlier: usize) -> Result<C
             remote: tracking.remote.into(),
             behind: tracking.behind,
         }),
+        unknown_base,
         uncommitted,
         commits,
         earlier,
@@ -192,43 +205,52 @@ fn tracking(cli: &GitCli, worktree: &Path, branch: &str) -> Result<Option<Tracki
     }))
 }
 
-/// The branch this one started from, as its name and the refs whose commits aren't this branch's,
-/// or `None` on that branch itself. It's the remote's default branch, or failing that `main` or
-/// `master`. Both its local and remote refs count, since either may be behind the other.
-fn base(
-    cli: &GitCli,
-    worktree: &Path,
-    branch: Option<&str>,
-    tracking: Option<&Tracking>,
-) -> Result<Option<(String, Vec<String>)>> {
-    let remote = tracking.map_or("origin", |tracking| tracking.remote.as_str());
+/// The branch this one most likely started from, as [`base_refs`] gives it: the remote's default
+/// branch, or failing that `main` or `master`.
+fn guessed_base(cli: &GitCli, worktree: &Path, remote: &str) -> Option<(String, Vec<String>)> {
     let remote_head = format!("refs/remotes/{remote}/HEAD");
     let default = text(
         cli.git(worktree, &["symbolic-ref", "-q", &remote_head])
             .ok(),
     )
     .and_then(|target| {
-        let name = target
-            .strip_prefix(&format!("refs/remotes/{remote}/"))?
-            .to_owned();
-        Some((name, target))
-    })
-    .or_else(|| {
-        ["main", "master"].into_iter().find_map(|name| {
-            let local = resolve(cli, worktree, &format!("refs/heads/{name}"))?;
-            Some((name.to_owned(), local))
-        })
+        Some(
+            target
+                .strip_prefix(&format!("refs/remotes/{remote}/"))?
+                .to_owned(),
+        )
     });
-    let Some((name, remote_ref)) = default else {
-        return Ok(None);
-    };
-    if branch == Some(name.as_str()) {
-        return Ok(None);
+    let fallbacks = ["main", "master"].map(String::from);
+    let fallbacks = fallbacks
+        .into_iter()
+        .filter(|name| Some(name) != default.as_ref());
+    default
+        .clone()
+        .into_iter()
+        .chain(fallbacks)
+        .find_map(|name| base_refs(cli, worktree, remote, &name))
+}
+
+/// The base branch `name`, as its name and the refs whose commits aren't this branch's, when the
+/// repository has it. Its refs on `remote` and on `origin` count, for a fork whose upstream is
+/// `origin`, and so does the local one, since any may be behind the others.
+fn base_refs(
+    cli: &GitCli,
+    worktree: &Path,
+    remote: &str,
+    name: &str,
+) -> Option<(String, Vec<String>)> {
+    let mut references = vec![format!("refs/remotes/{remote}/{name}")];
+    if remote != "origin" {
+        references.push(format!("refs/remotes/origin/{name}"));
     }
-    let mut references = vec![remote_ref];
-    references.extend(resolve(cli, worktree, &format!("refs/heads/{name}")));
-    references.dedup();
-    Ok(Some((name, references)))
+    references.push(format!("refs/heads/{name}"));
+    // A name such as `main:README` resolves too, to a file, so only a commit counts.
+    references.retain(|reference| {
+        let commit = format!("{reference}^{{commit}}");
+        resolve(cli, worktree, &commit).is_some()
+    });
+    (!references.is_empty()).then(|| (name.to_owned(), references))
 }
 
 /// `reference` if it exists.

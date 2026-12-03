@@ -12,9 +12,9 @@ use gpui::SharedString;
 
 use super::changes;
 use crate::{
-    Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions,
-    FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source, Upstream, Version,
-    WorktreeFiles,
+    Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus,
+    FileVersions, FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source,
+    Upstream, Version, WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -117,7 +117,7 @@ impl FakeGit {
 
     /// Refuses, as Git does, to change branch while a merge is left to finish.
     fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
-        let changes = self.changes(worktree, 0)?;
+        let changes = self.changes(worktree, 0, None)?;
         let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
         if changes.uncommitted.iter().any(conflicted) {
             bail!("a merge is left to finish");
@@ -185,13 +185,35 @@ impl GitBackend for FakeGit {
     }
 
     /// The sample changes in a main worktree, as committed, staged, pushed and pulled since, and
-    /// none in a linked worktree.
-    fn changes(&self, worktree: &Path, earlier: usize) -> Result<Changes> {
-        self.repository(worktree)?;
+    /// none in a linked worktree. A named base the repository has a branch for only changes the
+    /// base's name, since each sample has one history.
+    fn changes(&self, worktree: &Path, earlier: usize, base: Option<&str>) -> Result<Changes> {
+        let repository = self.repository(worktree)?;
+        let known = base.filter(|name| {
+            let branches = repository.branches.iter();
+            branches
+                .map(|branch| &branch.name)
+                .any(|branch| branch == name)
+        });
+        let unknown_base = base.filter(|_| known.is_none()).map(Into::into);
         let samples = changes::changes_in(worktree).filter(|_| self.sample_changes);
         let Some(mut changes) = samples else {
-            return Ok(Changes::default());
+            return Ok(Changes {
+                unknown_base,
+                ..Changes::default()
+            });
         };
+        changes.unknown_base = unknown_base;
+        if let Some(name) = known {
+            let checked_out = repository
+                .worktrees
+                .iter()
+                .find(|checkout| checkout.path == worktree)
+                .and_then(|checkout| checkout.branch.as_deref());
+            changes.base = (checked_out != Some(name)).then(|| Base {
+                branch: name.into(),
+            });
+        }
         changes.earlier.truncate(earlier);
         if let Some(made) = self.commits.lock().expect("not poisoned").get(worktree) {
             let made = made.iter().map(|made| made.commit.clone());
@@ -259,18 +281,26 @@ impl GitBackend for FakeGit {
 
     /// A saved file, or else the sample's new version, or else missing.
     fn read_file(&self, worktree: &Path, path: &Path) -> Result<Version> {
+        let entry = (worktree.to_path_buf(), path.to_path_buf());
+        let saved = self
+            .saved
+            .lock()
+            .expect("not poisoned")
+            .get(&entry)
+            .cloned();
         if path == Path::new(PROJECT_FILE) {
             self.repository(worktree)?;
-            return Ok(if worktree == Path::new(super::PENSIVE_ROOT) {
-                Version::Text(SAMPLE_PROJECT_FILE.into())
-            } else {
-                Version::Missing
+            return Ok(match saved {
+                Some(text) => Version::Text(text),
+                None if worktree == Path::new(super::PENSIVE_ROOT) => {
+                    Version::Text(SAMPLE_PROJECT_FILE.into())
+                }
+                None => Version::Missing,
             });
         }
         Self::sample_root(worktree, path)?;
-        let entry = (worktree.to_path_buf(), path.to_path_buf());
-        if let Some(text) = self.saved.lock().expect("not poisoned").get(&entry) {
-            return Ok(Version::Text(text.clone()));
+        if let Some(text) = saved {
+            return Ok(Version::Text(text));
         }
         if worktree == Path::new(super::PENSIVE_ROOT) && path == Path::new(SAMPLE_THEME_FILE) {
             return Ok(Version::Text(SAMPLE_PROJECT_THEME.into()));
@@ -324,7 +354,7 @@ impl GitBackend for FakeGit {
     /// Moves what's staged into a new commit, newest of the branch's. A partly staged file stays
     /// uncommitted with its unstaged part, though its old version is still the samples'.
     fn commit(&self, worktree: &Path, message: &str) -> Result<()> {
-        let changes = self.changes(worktree, 0)?;
+        let changes = self.changes(worktree, 0, None)?;
         let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
         if changes.uncommitted.iter().any(conflicted) {
             bail!("a conflict is left to resolve");
@@ -403,7 +433,7 @@ impl GitBackend for FakeGit {
     }
 
     fn pull(&self, worktree: &Path) -> Result<()> {
-        let changes = self.changes(worktree, 0)?;
+        let changes = self.changes(worktree, 0, None)?;
         let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
         if changes.uncommitted.iter().any(conflicted) {
             bail!("a merge is left to finish");
@@ -419,7 +449,7 @@ impl GitBackend for FakeGit {
     }
 
     fn push(&self, worktree: &Path) -> Result<()> {
-        let changes = self.changes(worktree, 0)?;
+        let changes = self.changes(worktree, 0, None)?;
         self.pushed
             .lock()
             .expect("not poisoned")
@@ -504,7 +534,7 @@ mod tests {
     fn every_sample_project_has_changes_with_versions() {
         let git = FakeGit::default();
         for root in roots() {
-            let changes = git.changes(&root, 0).unwrap();
+            let changes = git.changes(&root, 0, None).unwrap();
             let name = root.display();
             assert!(!changes.uncommitted.is_empty(), "{name} has no files");
             assert!(!changes.commits.is_empty(), "{name} has no commits");
@@ -530,7 +560,7 @@ mod tests {
     #[test]
     fn the_mid_merge_sample_has_a_rename_and_a_conflict() {
         let changes = FakeGit::default()
-            .changes(Path::new(HARBOR_ROOT), 0)
+            .changes(Path::new(HARBOR_ROOT), 0, None)
             .unwrap();
         let has = |status| {
             changes

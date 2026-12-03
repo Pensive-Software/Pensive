@@ -14,9 +14,9 @@ mod git_problem;
 mod language_server;
 mod notice;
 mod notices;
+mod project_file;
 mod projects;
 mod queue;
-mod run;
 mod worktree_files;
 
 pub use backend::Backend;
@@ -40,9 +40,9 @@ pub use language_server::{
 };
 pub use notice::{FixtureGap, Notice, Origin, Severity};
 pub use notices::{Held, Notices};
+pub use project_file::{PROJECT_FILE, ProjectFile, RunConfig};
 pub use projects::{
     Branch, PROJECT_THEMES, Project, ProjectId, Projects, ProjectsEvent, Work, WorkKind, Worktree,
 };
-pub use run::{PROJECT_FILE, RunConfig, run_configs};
 pub use text::Rope;
 pub use worktree_files::WorktreeFiles;
