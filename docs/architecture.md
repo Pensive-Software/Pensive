@@ -57,12 +57,12 @@ server the semantic provider for its languages in the registry, and starts it fo
 the first time a document there selects it. A server that fails to start or stops isn't tried
 again until Pensive restarts. `Document` opens its new side in the session while the file is
 on disk, sends each revision as the server's copy, and keeps what comes back: diagnostics,
-each viewport's inlay hints and hovers. Every result is stamped with the snapshot its byte
-offsets are in, follows edits made since, and is dropped once those edits are no longer kept.
-What's shown follows typing until the server's next answer. The `lsp` crate converts the
-protocol's UTF-16 positions against the exact snapshot each request or version was for. A
-definition in another file converts against Pensive's copy when that file is open there, or
-else the file on disk, and one outside the worktree isn't reported.
+each viewport's inlay hints and semantic tokens, and hovers. Every result is stamped with the
+snapshot its byte offsets are in, follows edits made since, and is dropped once those edits
+are no longer kept. What's shown follows typing until the server's next answer. The `lsp`
+crate converts the protocol's UTF-16 positions against the exact snapshot each request or
+version was for. A definition in another file converts against Pensive's copy when that file
+is open there, or else the file on disk, and one outside the worktree isn't reported.
 
 ## Rules
 
