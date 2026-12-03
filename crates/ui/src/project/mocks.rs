@@ -196,6 +196,16 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 cx,
             )
         }),
+        mock_window::mock("files_panel", "collapsed", |window, cx| {
+            framed(
+                |view, _, cx| {
+                    view.show_panel(Panel::Files, cx);
+                    view.fold_all(cx);
+                },
+                window,
+                cx,
+            )
+        }),
         mock_window::mock("files_panel", "mono", |window, cx| {
             ICONS.set(FileIcons::Mono, cx);
             framed(|view, _, cx| view.show_panel(Panel::Files, cx), window, cx)
