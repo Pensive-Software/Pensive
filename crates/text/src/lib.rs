@@ -236,11 +236,17 @@ impl TextChange {
         })
     }
 
-    /// A range in the text at `before`, in the text at `after`, grown over any edit it touched.
-    pub fn map_range(&self, range: &Range<usize>) -> Range<usize> {
+    /// `offset`, in the text at `before`, in the text at `after`. An offset an edit replaced
+    /// or inserted at moves to the end `bias` names.
+    pub fn map(&self, offset: usize, bias: Bias) -> usize {
         self.edits
             .iter()
-            .fold(range.clone(), |range, edit| edit.map_range(&range))
+            .fold(offset, |offset, edit| edit.map(offset, bias))
+    }
+
+    /// A range in the text at `before`, in the text at `after`, grown over any edit it touched.
+    pub fn map_range(&self, range: &Range<usize>) -> Range<usize> {
+        self.map(range.start, Bias::Before)..self.map(range.end, Bias::After)
     }
 }
 

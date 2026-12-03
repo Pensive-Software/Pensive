@@ -42,7 +42,9 @@ The editor submits visible source ranges to `Document` after the list lays out. 
 viewport has its own query budget and published spans. Queries run on GPUI's background
 executor and share one parser per side. Providers reuse a completed full-file parse when
 the source, provider selection and edit history match. The document notifies editors
-when results arrive and releases a viewport's work when its editor detaches.
+when results arrive and releases a viewport's work when its editor detaches. An edit moves
+the spans already shown along with the text, so typing keeps its colors until the edited
+text's arrive.
 
 The editor composes each visible source row into a `DisplayLine`. Each styled part
 either covers source bytes or displays text at a single source offset. Both diff sides

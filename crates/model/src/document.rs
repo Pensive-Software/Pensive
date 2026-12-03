@@ -423,7 +423,7 @@ impl Document {
             edits,
         };
         self.record_syntax_change(&change);
-        self.invalidate_syntax(DocumentSide::New);
+        self.follow_syntax(&change);
         self.semantic_changed(&change, cx);
         cx.emit(DocumentEvent::Changed(change));
         self.rediff(cx);
@@ -958,6 +958,40 @@ mod tests {
                 document.syntax_tokens(DocumentSide::New, 0..7),
                 Some([].as_slice())
             );
+        });
+    }
+
+    #[gpui::test]
+    fn viewport_spans_follow_an_edit_until_the_new_ones_arrive(cx: &mut TestAppContext) {
+        let (document, _) = sample("fn main() {}\n", cx);
+        let viewport = SyntaxViewport::default();
+        let side = DocumentSide::New;
+        let request = |document: &mut Document, cx: &mut Context<Document>| {
+            let whole = 0..document.text().len_bytes();
+            document
+                .request_viewport_syntax(&viewport, side, vec![whole], cx)
+                .unwrap()
+        };
+        let keywords = |document: &Document| -> Vec<Range<usize>> {
+            let spans = document.syntax_spans(&viewport, side).iter();
+            spans
+                .filter(|span| span.role() == crate::TokenRole::Keyword)
+                .map(crate::TokenSpan::bytes)
+                .collect()
+        };
+        document.update(cx, |document, cx| request(document, cx));
+        cx.run_until_parked();
+
+        document.update(cx, |document, cx| {
+            document.edit(0..0, "pub ", cx);
+            assert_eq!(keywords(document), vec![4..6]);
+            let whole = 0..document.text().len_bytes();
+            assert!(document.syntax_viewport_needs(&viewport, side, &[whole]));
+            request(document, cx);
+        });
+        cx.run_until_parked();
+        document.read_with(cx, |document, _| {
+            assert_eq!(keywords(document), [0..3, 4..6]);
         });
     }
 

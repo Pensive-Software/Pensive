@@ -991,8 +991,9 @@ mod tests {
                 "     */\r\n    private static int live = 7;\r\n    /*\r\n",
                 cx,
             );
+            // The colors stay while the edited text is parsed again.
             assert!(
-                document
+                !document
                     .syntax_spans(&viewport, DocumentSide::New)
                     .is_empty()
             );
