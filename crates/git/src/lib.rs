@@ -592,6 +592,8 @@ mod tests {
             ("main".into(), vec!["on feat".into(), "on dev".into()])
         );
         assert_eq!(read(Some("dev")), ("dev".into(), vec!["on feat".into()]));
+        assert!(repo.changes_from("dev").base.unwrap().named);
+        assert!(!repo.changes().base.unwrap().named);
     }
 
     #[test]

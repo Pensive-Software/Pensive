@@ -2,7 +2,7 @@
 //! declared setting.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -17,6 +17,8 @@ pub struct Settings {
     declared: Vec<(Page, &'static dyn AnySetting)>,
     /// Keys that a second setting tried to declare.
     clashes: BTreeSet<&'static str>,
+    /// Keys of settings that only a project's file can set.
+    per_project: HashSet<&'static str>,
     /// The user's settings file, which applies everywhere.
     user: File,
     /// Each project's settings file, over the user's, by the project's id.
@@ -74,6 +76,31 @@ impl Settings {
                 Some(_) => {}
             }
         }
+    }
+
+    /// Declares `settings` as [`Settings::declare`] does, as ones that only a project's file can
+    /// set, such as a fact about a repository. They're only listed while a project's settings
+    /// show, and the user's file reports them.
+    pub fn declare_per_project(
+        page: Page,
+        settings: impl IntoIterator<Item = &'static dyn AnySetting>,
+        cx: &mut App,
+    ) {
+        let settings: Vec<_> = settings.into_iter().collect();
+        Self::declare(page, settings.iter().copied(), cx);
+        let store = cx.global_mut::<Settings>();
+        for setting in settings {
+            // A clash leaves the key with the setting declared first.
+            let known = store.find(setting.key());
+            if known.is_some_and(|known| std::ptr::addr_eq(known, setting)) {
+                store.per_project.insert(setting.key());
+            }
+        }
+    }
+
+    /// Whether `setting` can be set in `scope`.
+    pub fn applies(&self, setting: &dyn AnySetting, scope: Scope) -> bool {
+        scope != Scope::Everywhere || !self.per_project.contains(setting.key())
     }
 
     /// Lists `action` at the foot of the menu of the select whose key is `key`.
@@ -174,6 +201,13 @@ impl Settings {
                 }
                 let mut values = HashMap::new();
                 self.read_table(table, "", &mut values, &mut problems, cx);
+                if !project {
+                    for key in &self.per_project {
+                        if values.remove(key).is_some() {
+                            problems.push(format!("`{key}` can only be set for a project"));
+                        }
+                    }
+                }
                 file.values = values;
             }
             Err(error) => problems.push(error.to_string()),
@@ -188,10 +222,11 @@ impl Settings {
     }
 
     /// The scope whose file gives `key` its value as `scope` reads it: a project's, when its own
-    /// file sets it, else everywhere. An edit there changes the value `scope` shows.
+    /// file sets it or only a project's can, else everywhere. An edit there changes the value `scope` shows.
     pub fn owner(&self, scope: Scope, key: &str) -> Scope {
         match self.own_value(scope, key) {
             Some(_) => scope,
+            None if self.per_project.contains(key) => scope,
             None => Scope::Everywhere,
         }
     }
@@ -510,6 +545,35 @@ mod tests {
                 Settings::load("", cx),
                 ["Two settings are declared with the key `shared`"]
             );
+        });
+    }
+
+    #[gpui::test]
+    fn a_per_project_setting_only_applies_in_a_project(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            Settings::declare_per_project(PALETTE, [&SHOW_TABS as &dyn AnySetting], cx);
+            let problems = Settings::load("[palette]\nshow_tabs = false\n", cx);
+            assert_eq!(
+                problems,
+                ["`palette.show_tabs` can only be set for a project"]
+            );
+            assert!(SHOW_TABS.get_in(Scope::Everywhere, cx));
+            Settings::load_project(1, "[palette]\nshow_tabs = false\n", cx);
+            assert!(!SHOW_TABS.get_in(Scope::Project(1), cx));
+            let store = cx.global::<Settings>();
+            assert!(!store.applies(&SHOW_TABS, Scope::Everywhere));
+            assert!(store.applies(&SHOW_TABS, Scope::Project(1)));
+            let key = SHOW_TABS.key;
+            assert_eq!(store.owner(Scope::Project(2), key), Scope::Project(2));
+        });
+    }
+
+    #[gpui::test]
+    fn a_per_project_setting_that_clashes_leaves_the_first_alone(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            Settings::declare(PALETTE, [&FIRST as &dyn AnySetting], cx);
+            Settings::declare_per_project(PALETTE, [&SECOND as &dyn AnySetting], cx);
+            assert!(cx.global::<Settings>().applies(&FIRST, Scope::Everywhere));
         });
     }
 

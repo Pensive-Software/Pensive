@@ -53,6 +53,7 @@ pub(crate) fn changes(
         .map_or("origin", |tracking| tracking.remote.as_str());
     let named = named_base.and_then(|name| base_refs(cli, worktree, remote, name));
     let unknown_base = named_base.filter(|_| named.is_none()).map(Into::into);
+    let was_named = named.is_some();
     let base = named
         .or_else(|| guessed_base(cli, worktree, remote))
         .filter(|(name, _)| branch.as_deref() != Some(name.as_str()));
@@ -91,6 +92,7 @@ pub(crate) fn changes(
     Ok(Changes {
         base: base.map(|(branch, _)| Base {
             branch: branch.into(),
+            named: was_named,
         }),
         upstream: tracking.map(|tracking| Upstream {
             remote: tracking.remote.into(),

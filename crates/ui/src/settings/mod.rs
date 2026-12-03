@@ -236,9 +236,21 @@ impl SettingsView {
         (self.scope == Scope::Project(*id)).then(|| name.clone())
     }
 
-    /// Shows and changes the settings of `scope`.
+    /// Shows and changes the settings of `scope`, staying in the category being read, or going
+    /// to the top when `scope` has no settings there.
     fn show_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        let reading = outline(self.scope, cx)
+            .get(self.current.category)
+            .map(|category| category.name);
         self.scope = scope;
+        let category = outline(scope, cx)
+            .iter()
+            .position(|category| Some(category.name) == reading);
+        match category {
+            Some(category) if category == self.current.category => {}
+            Some(category) => self.jump_to(Spot { category, page: 0 }, None, cx),
+            None => self.jump_to(Spot::START, None, cx),
+        }
         cx.notify();
     }
 
@@ -444,7 +456,7 @@ impl SettingsView {
         category: &settings::Category,
         cx: &mut Context<Self>,
     ) {
-        let Some(category) = outline(cx)
+        let Some(category) = outline(self.scope, cx)
             .iter()
             .position(|known| known.name == category.name())
         else {
@@ -793,7 +805,7 @@ impl Render for SettingsView {
         // window's.
         let window_scope = Scope::reading(cx);
         self.scope.read(cx);
-        let outline = outline(cx);
+        let outline = outline(self.scope, cx);
         self.track(window, cx);
         self.show_pending(window, cx);
         let query = self.query(cx);
@@ -894,6 +906,40 @@ mod tests {
         assert_eq!(drawn(cx), project);
     }
 
+    #[gpui::test]
+    fn leaving_a_projects_git_settings_for_everywhere_goes_to_the_top(cx: &mut TestAppContext) {
+        let (view, cx) = settings_window(cx);
+        let project = Scope::Project(model::fixtures::PENSIVE.0);
+        let git = view.update(cx, |view, cx| {
+            view.show_scope(project, cx);
+            let outline = outline(project, cx);
+            let name = crate::project::base_branch::CATEGORY.name();
+            let git = outline.iter().position(|it| it.name == name).unwrap();
+            view.jump_to_category(&crate::project::base_branch::CATEGORY, cx);
+            git
+        });
+        assert_eq!(current(&view, cx).category, git);
+        view.update(cx, |view, cx| view.show_scope(Scope::Everywhere, cx));
+        assert_eq!(current(&view, cx), Spot::START);
+    }
+
+    #[gpui::test]
+    fn switching_scope_stays_in_a_category_both_list(cx: &mut TestAppContext) {
+        let (view, cx) = settings_window(cx);
+        let project = Scope::Project(model::fixtures::PENSIVE.0);
+        let notices = |scope, cx: &mut VisualTestContext| {
+            let name = crate::notices::CATEGORY.name();
+            let outline = cx.update(|_, cx| outline(scope, cx));
+            outline.iter().position(|it| it.name == name).unwrap()
+        };
+        view.update(cx, |view, cx| {
+            view.jump_to_category(&crate::notices::CATEGORY, cx)
+        });
+        view.update(cx, |view, cx| view.show_scope(project, cx));
+        assert_eq!(current(&view, cx).category, notices(project, cx));
+        assert_ne!(notices(project, cx), notices(Scope::Everywhere, cx));
+    }
+
     fn offset(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Pixels {
         view.read_with(cx, |view, _| view.scroll.handle().offset().y)
     }
@@ -931,7 +977,7 @@ mod tests {
         settle(cx);
         let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
         let palette = view.update(cx, |_, cx| {
-            outline(cx)
+            outline(Scope::Everywhere, cx)
                 .iter()
                 .position(|category| category.name == crate::palette::CATEGORY.name())
                 .unwrap()
@@ -949,7 +995,7 @@ mod tests {
     fn clicking_any_page_scrolls_it_to_the_top(cx: &mut TestAppContext) {
         let (view, cx) = settings_window(cx);
         let pages: Vec<usize> = view.update(cx, |_, cx| {
-            outline(cx)
+            outline(Scope::Everywhere, cx)
                 .iter()
                 .map(|category| category.pages.len())
                 .collect()
@@ -980,7 +1026,9 @@ mod tests {
     #[gpui::test]
     fn the_wheel_stops_at_the_end_of_a_category(cx: &mut TestAppContext) {
         let (view, cx) = settings_window(cx);
-        let last = view.update(cx, |_, cx| outline(cx)[0].pages.len() - 1);
+        let last = view.update(cx, |_, cx| {
+            outline(Scope::Everywhere, cx)[0].pages.len() - 1
+        });
         scroll(ScrollDelta::Pixels(point(px(0.), px(-10_000.))), cx);
         settle(cx);
         assert_eq!(
@@ -1000,7 +1048,10 @@ mod tests {
         settle(cx);
         let (reading, last) = view.update(cx, |view, cx| {
             let page = view.current.page;
-            (view.reading, outline(cx)[0].pages[page].settings.len() - 1)
+            (
+                view.reading,
+                outline(Scope::Everywhere, cx)[0].pages[page].settings.len() - 1,
+            )
         });
         assert_eq!(reading, last);
     }

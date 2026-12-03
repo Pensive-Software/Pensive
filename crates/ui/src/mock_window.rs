@@ -16,6 +16,7 @@ pub(crate) fn pensive(
 ) -> Entity<Pensive> {
     crate::declare_settings(cx);
     let projects = cx.new(|_| fixtures::projects());
+    crate::project::base_branch::list_branches_unless_listed(projects.clone(), cx);
     cx.new(|cx| Pensive::new(projects, project, window, cx))
 }
 

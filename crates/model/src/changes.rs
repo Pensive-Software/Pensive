@@ -152,6 +152,8 @@ pub fn short_sha(sha: &str) -> &str {
 #[derive(Clone, Debug)]
 pub struct Base {
     pub branch: SharedString,
+    /// Whether the project named it, rather than Pensive guessing it.
+    pub named: bool,
 }
 
 /// The remote branch this one tracks.

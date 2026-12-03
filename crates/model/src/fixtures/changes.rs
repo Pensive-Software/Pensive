@@ -201,6 +201,7 @@ fn samples_in(worktree: &Path) -> Option<WorktreeSamples> {
 fn base(branch: &str) -> Option<Base> {
     Some(Base {
         branch: SharedString::from(branch.to_string()),
+        named: false,
     })
 }
 

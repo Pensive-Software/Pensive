@@ -121,6 +121,8 @@ pub struct Projects {
     files: HashMap<PathBuf, Arc<WorktreeFiles>>,
     /// Each project's run configurations, once read.
     run_configs: HashMap<ProjectId, Vec<RunConfig>>,
+    /// The base branch the user picked for each project, over the one its project file names.
+    chosen_bases: HashMap<ProjectId, SharedString>,
     /// The themes each project shares in `PROJECT_THEMES`, as each file's name without `.toml`
     /// and its text.
     themes: HashMap<ProjectId, Vec<(String, String)>>,
@@ -146,6 +148,7 @@ impl Projects {
             earlier: HashMap::new(),
             files: HashMap::new(),
             run_configs: HashMap::new(),
+            chosen_bases: HashMap::new(),
             themes: HashMap::new(),
             _saves: Vec::new(),
         }
@@ -359,18 +362,63 @@ impl Projects {
         self.changes.get(worktree)
     }
 
+    /// Reads `project`'s changes against `base` from now on, over the base branch its project
+    /// file names, or against that again for `None`. Changes already read, or being read, are
+    /// read again.
+    pub fn set_base_branch(
+        &mut self,
+        project: ProjectId,
+        base: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let before = match base.filter(|base| !base.is_empty()) {
+            Some(base) => self.chosen_bases.insert(project, base),
+            None => self.chosen_bases.remove(&project),
+        };
+        if before.as_ref() == self.chosen_bases.get(&project) {
+            return;
+        }
+        let worktrees = self.project(project).into_iter().flat_map(|project| {
+            let worktrees = project.repository.worktrees.iter();
+            worktrees.map(|worktree| worktree.path.clone())
+        });
+        // A read still running would finish against the old base.
+        let read: Vec<_> = worktrees
+            .filter(|path| self.changes.contains_key(path) || self.reads.contains_key(path))
+            .collect();
+        for worktree in read {
+            self.read_changes(worktree, cx).detach();
+        }
+    }
+
+    /// The project with a worktree at `worktree`.
+    fn project_at(&self, worktree: &Path) -> Option<ProjectId> {
+        let project = self.projects.iter().find(|project| {
+            let worktrees = &project.repository.worktrees;
+            worktrees.iter().any(|it| it.path == worktree)
+        });
+        project.map(|project| project.id)
+    }
+
     /// Reads the changes in the worktree at `worktree` off the UI thread, replacing what's
-    /// cached, against the base branch its project file names. Open uncommitted files are read
+    /// cached, against the base branch picked for its project, else the one its project file
+    /// names. Open uncommitted files are read
     /// again too, since they may have changed. A commit's files never change. Reads can finish in
     /// any order, so one that finishes after a newer one started is dropped.
     pub fn read_changes(&mut self, worktree: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
         let number = self.start_read(&worktree);
         let path = worktree.clone();
         let earlier = self.earlier.get(&worktree).copied().unwrap_or(0);
+        let chosen = self
+            .project_at(&worktree)
+            .and_then(|project| self.chosen_bases.get(&project).cloned());
         let read = self.git.call(
             "Couldn't read changes",
             move |git| {
-                let named = ProjectFile::base_branch_in(git, &path);
+                let named = match chosen {
+                    Some(chosen) => Ok(Some(chosen.to_string())),
+                    None => ProjectFile::base_branch_in(git, &path),
+                };
                 let base = named.as_ref().ok().cloned().flatten();
                 let changes = git.changes(&path, earlier, base.as_deref())?;
                 Ok((changes, named.err()))
@@ -1277,6 +1325,23 @@ mod tests {
                 .map(|held| (held.notice.severity, held.notice.origin))
                 .collect();
             assert_eq!(held, [(Severity::Warning, Origin::Config)]);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_base_picked_while_the_first_read_runs_is_read_against(cx: &mut TestAppContext) {
+        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let open = projects.update(cx, |projects, cx| projects.open(root.clone(), cx));
+        let project = open.await.unwrap();
+        projects.update(cx, |projects, cx| {
+            projects.read_changes(root.clone(), cx).detach();
+            // Checked out in the root, so it has no base of its own.
+            projects.set_base_branch(project, Some("feat/command-palette".into()), cx);
+        });
+        cx.run_until_parked();
+        projects.read_with(cx, |projects, _| {
+            assert!(projects.changes(&root).unwrap().base.is_none());
         });
     }
 }

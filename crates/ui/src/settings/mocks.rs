@@ -17,6 +17,11 @@ const PALETTE: usize = 1;
 const EDITOR: usize = 2;
 /// The Files category, whose first page has the most settings.
 const FILES: usize = 3;
+/// The Git category, which only a project's settings list.
+const GIT: Spot = Spot {
+    category: 4,
+    page: 0,
+};
 /// Appearance's Size page.
 const SIZE: Spot = Spot {
     category: 0,
@@ -200,6 +205,28 @@ pub(crate) fn mocks() -> Vec<Mock> {
             Settings::load_project(PENSIVE.0, "theme = \"project/team-dusk\"\n", cx);
             theme::apply(cx);
             window(in_project, w, cx)
+        }),
+        mock_window::mock("settings", "project_base_branch", |w, cx| {
+            window(
+                |view, cx| {
+                    in_project(view, cx);
+                    view.jump_to(GIT, None, cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("settings", "project_base_branch_picked", |w, cx| {
+            window(
+                |view, cx| {
+                    // After the window declares it, so the file's value is kept.
+                    Settings::load_project(PENSIVE.0, "base_branch = \"master\"\n", cx);
+                    in_project(view, cx);
+                    view.jump_to(GIT, None, cx);
+                },
+                w,
+                cx,
+            )
         }),
         mock_window::fixed("settings", "dense", |w, cx| {
             cx.set_global(DensityPreset::Dense.density());
