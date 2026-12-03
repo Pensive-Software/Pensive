@@ -79,9 +79,8 @@ impl Projects {
     /// Opens every open document that wants a server in it.
     pub(super) fn attach_language_servers(&mut self, cx: &mut Context<Self>) {
         let documents: Vec<_> = self
-            .documents
-            .iter()
-            .map(|((worktree, _), document)| (worktree.clone(), document.clone()))
+            .open_documents()
+            .map(|(worktree, _, document)| (worktree.to_path_buf(), document.clone()))
             .collect();
         for (worktree, document) in documents {
             self.attach_language_server(&worktree, &document, cx);

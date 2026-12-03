@@ -68,6 +68,17 @@ pub struct FakeGit {
     pulled: Mutex<HashSet<PathBuf>>,
     /// Project ids kept in each repository's Git config, by its root.
     project_ids: Mutex<HashMap<PathBuf, String>>,
+    /// The read that fails, as Git does in a broken repository, if any.
+    failing: Mutex<Option<FailingRead>>,
+}
+
+/// A read that [`FakeGit`] can fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailingRead {
+    /// Every worktree's changes.
+    Changes,
+    /// Both versions of every file.
+    Versions,
 }
 
 /// A commit made in a main worktree, with each of its files' versions as committed.
@@ -94,6 +105,7 @@ impl Default for FakeGit {
             pushed: Mutex::default(),
             pulled: Mutex::default(),
             project_ids: Mutex::default(),
+            failing: Mutex::default(),
         }
     }
 }
@@ -105,6 +117,31 @@ impl FakeGit {
             sample_changes: false,
             ..Self::default()
         }
+    }
+
+    /// The sample repositories, where `read` fails until [`Self::fail`] says otherwise.
+    pub fn failing(read: FailingRead) -> Self {
+        Self {
+            failing: Mutex::new(Some(read)),
+            ..Self::default()
+        }
+    }
+
+    /// Fails `read` from now on, or no read with `None`.
+    pub fn fail(&self, read: Option<FailingRead>) {
+        *self.failing.lock().expect("not poisoned") = read;
+    }
+
+    /// Fails as Git does when `read` is the one failing.
+    fn refuse(&self, read: FailingRead, worktree: &Path, command: &str) -> Result<()> {
+        if *self.failing.lock().expect("not poisoned") == Some(read) {
+            bail!(
+                "`git {command}` failed in {}: fatal: unable to read tree \
+                 4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                worktree.display()
+            );
+        }
+        Ok(())
     }
 
     fn sample_root(worktree: &Path, path: &Path) -> Result<()> {
@@ -189,6 +226,7 @@ impl GitBackend for FakeGit {
     /// base's name, since each sample has one history.
     fn changes(&self, worktree: &Path, earlier: usize, base: Option<&str>) -> Result<Changes> {
         let repository = self.repository(worktree)?;
+        self.refuse(FailingRead::Changes, worktree, "status --porcelain=v2 -z")?;
         let known = base.filter(|name| {
             let branches = repository.branches.iter();
             branches
@@ -254,6 +292,8 @@ impl GitBackend for FakeGit {
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions> {
         Self::sample_root(worktree, &key.path)?;
+        let show = format!("show HEAD:{}", key.path.display());
+        self.refuse(FailingRead::Versions, worktree, &show)?;
         if let Source::Commit(sha) = &key.source {
             let old_path = renamed_from.unwrap_or(&key.path);
             if let Some(versions) = self.made_versions(worktree, sha, &key.path, old_path) {

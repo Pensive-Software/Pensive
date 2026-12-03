@@ -3,7 +3,7 @@
 mod language_servers;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -14,9 +14,9 @@ use futures::channel::oneshot;
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
 use crate::{
-    Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Notice,
-    Notices, Origin, PROJECT_FILE, ProjectFile, Repository, RunConfig, Severity, Source, Version,
-    WorktreeFiles, clock, document::Contents, queue::Queue,
+    Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Load,
+    Notice, Notices, Origin, PROJECT_FILE, ProjectFile, Repository, RunConfig, Severity, Source,
+    Version, WorktreeFiles, clock, document::Contents, queue::Queue,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,6 +79,14 @@ pub enum WorkKind {
     Branch,
 }
 
+/// A file [`Projects::open_document`] has read.
+#[derive(Clone)]
+pub enum Opened {
+    Document(Entity<Document>),
+    /// It has a binary version, so no lines to show.
+    Binary,
+}
+
 pub enum ProjectsEvent {
     /// The themes the project shares were read, and changed.
     ThemesRead(ProjectId),
@@ -95,15 +103,11 @@ pub struct Projects {
     /// The time ages are measured from, fixed in fixtures so mocks don't change. The clock
     /// otherwise.
     pub as_of: Option<SystemTime>,
-    /// Each worktree's changes, by its path, once they've been read.
-    changes: HashMap<PathBuf, Arc<Changes>>,
+    /// Each worktree's changes, by its path, once a read has started.
+    changes: HashMap<PathBuf, Load<Arc<Changes>>>,
     /// Files that have been shown, by worktree and file. They stay open, so edits that aren't
-    /// saved survive switching files.
-    documents: HashMap<(PathBuf, FileKey), Entity<Document>>,
-    /// Documents being opened, so a second request waits for the first.
-    opening: HashSet<(PathBuf, FileKey)>,
-    /// Files with a binary version, which have no lines to show.
-    binary: HashSet<(PathBuf, FileKey)>,
+    /// saved survive switching files, and one being opened makes a second request wait for it.
+    documents: HashMap<(PathBuf, FileKey), Load<Opened>>,
     /// The languages [`Self::set_languages`] was given.
     configured_languages: Arc<language::Registry>,
     /// Those with each language server installed, which documents resolve with.
@@ -137,8 +141,6 @@ impl Projects {
             as_of: None,
             changes: HashMap::new(),
             documents: HashMap::new(),
-            opening: HashSet::new(),
-            binary: HashSet::new(),
             configured_languages: Arc::new(language::Registry::default()),
             languages: Arc::new(language::Registry::default()),
             language_servers: None,
@@ -359,6 +361,11 @@ impl Projects {
     /// The changes in the worktree at `worktree`, once read. They're shared, so a view can keep
     /// them without copying every file and commit.
     pub fn changes(&self, worktree: &Path) -> Option<&Arc<Changes>> {
+        self.changes.get(worktree).and_then(Load::ready)
+    }
+
+    /// How reading the changes in the worktree at `worktree` went, or none before a read starts.
+    pub fn changes_load(&self, worktree: &Path) -> Option<&Load<Arc<Changes>>> {
         self.changes.get(worktree)
     }
 
@@ -402,11 +409,17 @@ impl Projects {
 
     /// Reads the changes in the worktree at `worktree` off the UI thread, replacing what's
     /// cached, against the base branch picked for its project, else the one its project file
-    /// names. Open uncommitted files are read
-    /// again too, since they may have changed. A commit's files never change. Reads can finish in
-    /// any order, so one that finishes after a newer one started is dropped.
+    /// names. Until the first read succeeds they're loading, and a failure keeps why. After that,
+    /// the last changes read stay while another read runs, and when it fails, since its notice
+    /// says so. Open uncommitted files are read again too, since they may have changed. A commit's
+    /// files never change. Reads can finish in any order, so one that finishes after a newer one
+    /// started is dropped.
     pub fn read_changes(&mut self, worktree: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
         let number = self.start_read(&worktree);
+        if self.changes(&worktree).is_none() {
+            self.changes.insert(worktree.clone(), Load::Loading);
+            cx.notify();
+        }
         let path = worktree.clone();
         let earlier = self.earlier.get(&worktree).copied().unwrap_or(0);
         let chosen = self
@@ -426,27 +439,37 @@ impl Projects {
             cx,
         );
         cx.spawn(async move |this, cx| {
-            let (changes, unread) = read.await?;
-            if let Some(error) = unread {
-                let title = format!("Couldn't read the base branch in {PROJECT_FILE}");
-                let mut notice = Notice::failed(title, Origin::Config, &error);
-                // The changes were still read, against a guess.
-                notice.severity = Severity::Warning;
-                cx.update(|cx| Notices::post(notice, cx));
-            }
+            let (read, result) = match read.await {
+                Ok((changes, unread)) => {
+                    if let Some(error) = unread {
+                        let title = format!("Couldn't read the base branch in {PROJECT_FILE}");
+                        let mut notice = Notice::failed(title, Origin::Config, &error);
+                        // The changes were still read, against a guess.
+                        notice.severity = Severity::Warning;
+                        cx.update(|cx| Notices::post(notice, cx));
+                    }
+                    (Load::Ready(changes), Ok(()))
+                }
+                Err(error) => (Load::failed(&error), Err(error)),
+            };
             this.update(cx, |this, cx| {
                 // Every read finds it again, so only a change warns.
-                let before = this.changes(&worktree).map(|it| it.unknown_base.clone());
-                let notice = unknown_base_notice(&changes)
-                    .filter(|_| before.as_ref() != Some(&changes.unknown_base));
-                if this.finish_read(&worktree, number, changes) {
+                let notice = read.ready().and_then(|changes| {
+                    let before = this.changes(&worktree).map(|it| it.unknown_base.clone());
+                    unknown_base_notice(changes)
+                        .filter(|_| before.as_ref() != Some(&changes.unknown_base))
+                });
+                if this.finish_read(&worktree, number, read) {
                     if let Some(notice) = notice {
                         Notices::post(notice, cx);
                     }
-                    this.refresh_documents(&worktree, cx);
+                    if result.is_ok() {
+                        this.refresh_documents(&worktree, cx);
+                    }
                     cx.notify();
                 }
-            })
+            })?;
+            result
         })
     }
 
@@ -454,7 +477,7 @@ impl Projects {
     /// where the branch started, from now on. They're read again only when that's more than
     /// before: with fewer, the extra ones stay until the next read.
     pub fn set_earlier(&mut self, worktree: PathBuf, count: usize, cx: &mut Context<Self>) {
-        if self.want_earlier(worktree.clone(), count) && self.changes.contains_key(&worktree) {
+        if self.want_earlier(worktree.clone(), count) && self.changes(&worktree).is_some() {
             // A failure leaves the earlier commits as they were, and is reported.
             self.read_changes(worktree, cx).detach();
         }
@@ -474,33 +497,50 @@ impl Projects {
         *started
     }
 
-    /// Caches `changes` from read `number`, unless a newer read started since. Returns whether it
-    /// did.
-    fn finish_read(&mut self, worktree: &Path, number: u64, changes: Changes) -> bool {
-        if self.reads.get(worktree) != Some(&number) {
+    /// Caches what read `number` found, unless a newer read started since, or it failed after
+    /// changes were read. Returns whether it did.
+    fn finish_read(&mut self, worktree: &Path, number: u64, read: Load<Changes>) -> bool {
+        let replaced = self.reads.get(worktree) != Some(&number);
+        let failed_again = matches!(read, Load::Failed(_)) && self.changes(worktree).is_some();
+        if replaced || failed_again {
             return false;
         }
-        self.insert_changes(worktree.to_path_buf(), changes);
+        self.insert_changes(worktree.to_path_buf(), read);
         true
     }
 
-    pub(crate) fn insert_changes(&mut self, worktree: PathBuf, changes: Changes) {
-        self.changes.insert(worktree, Arc::new(changes));
+    pub(crate) fn insert_changes(&mut self, worktree: PathBuf, changes: Load<Changes>) {
+        self.changes.insert(worktree, changes.map(Arc::new));
     }
 
-    /// The file `key` names, once [`Self::open_document`] has read it.
+    /// The file `key` names, once [`Self::open_document`] has read it as a document.
     pub fn document(&self, worktree: &Path, key: &FileKey) -> Option<&Entity<Document>> {
+        match self.opened(worktree, key)? {
+            Load::Ready(Opened::Document(document)) => Some(document),
+            _ => None,
+        }
+    }
+
+    /// How opening the file `key` names went, or none before [`Self::open_document`] is asked.
+    pub fn opened(&self, worktree: &Path, key: &FileKey) -> Option<&Load<Opened>> {
         self.documents.get(&(worktree.to_path_buf(), key.clone()))
     }
 
-    /// Whether the file `key` names turned out to be binary when it was opened.
-    pub fn is_binary(&self, worktree: &Path, key: &FileKey) -> bool {
-        self.binary.contains(&(worktree.to_path_buf(), key.clone()))
+    /// The documents open, with the worktree each is in.
+    fn open_documents(&self) -> impl Iterator<Item = (&Path, &FileKey, &Entity<Document>)> {
+        self.documents
+            .iter()
+            .filter_map(|((worktree, key), opened)| match opened {
+                Load::Ready(Opened::Document(document)) => {
+                    Some((worktree.as_path(), key, document))
+                }
+                _ => None,
+            })
     }
 
     /// Reads both versions of the file `key` names, off the UI thread, as a document: editable
-    /// when it's uncommitted, read-only in a commit. Does nothing when it's open, being opened or
-    /// binary.
+    /// when it's uncommitted, read-only in a commit. Does nothing when it's open or being opened,
+    /// and tries again when opening it failed.
     pub fn open_document(
         &mut self,
         worktree: PathBuf,
@@ -508,12 +548,14 @@ impl Projects {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let entry = (worktree, key);
-        if self.documents.contains_key(&entry)
-            || self.binary.contains(&entry)
-            || !self.opening.insert(entry.clone())
-        {
+        if matches!(
+            self.documents.get(&entry),
+            Some(Load::Loading | Load::Ready(_))
+        ) {
             return Task::ready(Ok(()));
         }
+        self.documents.insert(entry.clone(), Load::Loading);
+        cx.notify();
         let read = self.read_versions(&entry.0, &entry.1, cx);
         cx.spawn(async move |this, cx| {
             let contents = match read.await {
@@ -524,11 +566,17 @@ impl Projects {
                 Err(error) => Err(error),
             };
             this.update(cx, |this, cx| {
-                this.opening.remove(&entry);
+                cx.notify();
+                let contents = match contents {
+                    Ok(contents) => contents,
+                    Err(error) => {
+                        this.documents.insert(entry, Load::failed(&error));
+                        return Err(error);
+                    }
+                };
                 let (worktree, key) = entry.clone();
-                let Some(contents) = contents? else {
-                    this.binary.insert(entry);
-                    cx.notify();
+                let Some(contents) = contents else {
+                    this.documents.insert(entry, Load::Ready(Opened::Binary));
                     return Ok(());
                 };
                 let git = this.git.clone();
@@ -543,9 +591,9 @@ impl Projects {
                     DocumentEvent::Changed(_) => {}
                 });
                 this._saves.push(saved);
-                this.documents.insert(entry, document.clone());
+                let opened = Load::Ready(Opened::Document(document.clone()));
+                this.documents.insert(entry, opened);
                 this.attach_language_server(&worktree, &document, cx);
-                cx.notify();
                 Ok(())
             })?
         })
@@ -556,7 +604,7 @@ impl Projects {
     pub fn set_languages(&mut self, languages: Arc<language::Registry>, cx: &mut Context<Self>) {
         self.languages = self.with_language_servers(&languages);
         self.configured_languages = languages;
-        for document in self.documents.values() {
+        for (_, _, document) in self.open_documents() {
             document.update(cx, |document, cx| {
                 document.set_languages(self.languages.clone(), cx)
             });
@@ -588,10 +636,9 @@ impl Projects {
     /// Reads each open uncommitted file in `worktree` again, for its document to follow the disk.
     fn refresh_documents(&mut self, worktree: &Path, cx: &mut Context<Self>) {
         let open: Vec<_> = self
-            .documents
-            .iter()
-            .filter(|((path, key), _)| path == worktree && key.source == Source::Uncommitted)
-            .map(|((_, key), document)| {
+            .open_documents()
+            .filter(|(path, key, _)| *path == worktree && key.source == Source::Uncommitted)
+            .map(|(_, key, document)| {
                 let stamp = document.update(cx, |document, _| document.start_refresh());
                 (key.clone(), document.downgrade(), stamp)
             })
@@ -649,7 +696,7 @@ impl Projects {
         staged: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(changes) = self.changes.get_mut(worktree) else {
+        let Some(Load::Ready(changes)) = self.changes.get_mut(worktree) else {
             return;
         };
         let changes = Arc::make_mut(changes);
@@ -923,7 +970,7 @@ mod tests {
     use super::*;
     use crate::{
         Identity, Notices, Staging,
-        fixtures::{self, FakeGit},
+        fixtures::{self, FailingRead, FakeGit},
     };
 
     #[test]
@@ -1124,15 +1171,93 @@ mod tests {
     fn a_read_that_finishes_after_a_newer_one_started_is_dropped() {
         let mut projects = Projects::new(Arc::new(FakeGit::default()));
         let root = Path::new(fixtures::PENSIVE_ROOT);
+        let oldest = projects.start_read(root);
         let older = projects.start_read(root);
         let newer = projects.start_read(root);
         let mut staged = fixtures::changes();
         staged.set_all_staged(true);
 
-        assert!(projects.finish_read(root, newer, staged));
-        assert!(!projects.finish_read(root, older, fixtures::changes()));
+        let failed = Load::Failed("fatal: unable to read tree".into());
+        assert!(!projects.finish_read(root, oldest, failed));
+        assert!(projects.changes_load(root).is_none());
+        assert!(projects.finish_read(root, newer, Load::Ready(staged)));
+        let unstaged = Load::Ready(fixtures::changes());
+        assert!(!projects.finish_read(root, older, unstaged));
         let cached = projects.changes(root).unwrap();
         assert_eq!(cached.staging(), Staging::Staged);
+    }
+
+    #[test]
+    fn a_read_that_fails_after_changes_were_read_keeps_them() {
+        let mut projects = Projects::new(Arc::new(FakeGit::default()));
+        let root = Path::new(fixtures::PENSIVE_ROOT);
+        let first = projects.start_read(root);
+        assert!(projects.finish_read(root, first, Load::Ready(fixtures::changes())));
+
+        let again = projects.start_read(root);
+        let failed = Load::Failed("fatal: index file corrupt".into());
+        assert!(!projects.finish_read(root, again, failed));
+        assert!(matches!(projects.changes_load(root), Some(Load::Ready(_))));
+    }
+
+    #[gpui::test]
+    async fn a_failed_read_says_why_and_reading_again_loads(cx: &mut TestAppContext) {
+        let git = Arc::new(FakeGit::failing(FailingRead::Changes));
+        let projects = cx.new(|_| Projects::new(git.clone()));
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let read = |cx: &mut TestAppContext| {
+            projects.update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
+        };
+        let load = |cx: &mut TestAppContext| {
+            projects.read_with(cx, |projects, _| projects.changes_load(&root).cloned())
+        };
+
+        let first = read(cx);
+        assert!(matches!(load(cx), Some(Load::Loading)));
+        assert!(first.await.is_err());
+        let Some(Load::Failed(why)) = load(cx) else {
+            panic!("the failed read isn't kept");
+        };
+        assert!(why.contains("unable to read tree"), "{why}");
+
+        git.fail(None);
+        let again = read(cx);
+        assert!(matches!(load(cx), Some(Load::Loading)));
+        again.await.unwrap();
+        assert!(matches!(load(cx), Some(Load::Ready(_))));
+    }
+
+    #[gpui::test]
+    async fn a_file_that_failed_to_open_opens_when_asked_again(cx: &mut TestAppContext) {
+        let git = Arc::new(FakeGit::failing(FailingRead::Versions));
+        let projects = cx.new(|_| Projects::new(git.clone()));
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let key = FileKey {
+            source: Source::Uncommitted,
+            path: "crates/theme/src/colors.rs".into(),
+        };
+        let open = |cx: &mut TestAppContext| {
+            projects.update(cx, |projects, cx| {
+                projects.open_document(root.clone(), key.clone(), cx)
+            })
+        };
+        let opened = |cx: &mut TestAppContext| {
+            projects.read_with(cx, |projects, _| match projects.opened(&root, &key) {
+                Some(Load::Loading) => "loading",
+                Some(Load::Ready(Opened::Document(_))) => "document",
+                Some(Load::Ready(Opened::Binary)) => "binary",
+                Some(Load::Failed(_)) => "failed",
+                None => "never asked",
+            })
+        };
+
+        assert!(open(cx).await.is_err());
+        assert_eq!(opened(cx), "failed");
+        git.fail(None);
+        let again = open(cx);
+        assert_eq!(opened(cx), "loading");
+        again.await.unwrap();
+        assert_eq!(opened(cx), "document");
     }
 
     #[gpui::test]
