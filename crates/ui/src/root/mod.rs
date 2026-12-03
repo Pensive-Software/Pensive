@@ -243,7 +243,17 @@ impl Pensive {
         self.settings = None;
         if self.shown_worktree(cx) != Some((project, &worktree)) {
             let projects = self.projects.clone();
-            let view = cx.new(|cx| ProjectView::new(projects, project, worktree, window, cx));
+            let width = self
+                .project
+                .as_ref()
+                .map(|(_, view)| view.read(cx).panel_width());
+            let view = cx.new(|cx| {
+                let mut view = ProjectView::new(projects, project, worktree, window, cx);
+                if let Some(width) = width {
+                    view.set_panel_width(width);
+                }
+                view
+            });
             self.project_gear = Some(cx.subscribe_in(&view, window, Self::use_gear));
             if self.project_id() != Some(project) {
                 self.run_choice = 0;

@@ -47,8 +47,17 @@ impl Dp {
         rem_size * (self.0 / REM)
     }
 
+    /// The length of `pixels` on screen, for a pointer's movement.
+    pub fn from_pixels(pixels: Pixels, rem_size: Pixels) -> Self {
+        Self(pixels / rem_size * REM)
+    }
+
     pub fn max(self, other: Self) -> Self {
         Self(self.0.max(other.0))
+    }
+
+    pub fn min(self, other: Self) -> Self {
+        Self(self.0.min(other.0))
     }
 }
 

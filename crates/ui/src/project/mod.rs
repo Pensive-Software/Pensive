@@ -10,6 +10,7 @@ mod files_panel;
 mod main_view;
 #[cfg(feature = "mocks")]
 mod mocks;
+mod side_panel;
 mod tree;
 
 use std::{
@@ -29,10 +30,11 @@ use model::{
     Staging,
 };
 use strum::VariantArray;
+use theme::Dp;
 
 use self::{changes_panel::Timeline, files_panel::FileTree};
 use crate::{
-    NOTICE_FOR, clear_after,
+    NOTICE_FOR, PANEL, clear_after,
     editor::Editor,
     key_binding, notices,
     rail_gear::{GearClicked, rail_gear},
@@ -182,6 +184,8 @@ pub struct ProjectView {
     running: HashMap<Control, Task<()>>,
     /// What the panel beside the rail shows.
     panel: Panel,
+    /// How wide its edge was dragged, before it's kept within the window.
+    panel_width: Dp,
     rail_hovered: Option<usize>,
     gear_hovered: bool,
     /// The Files panel's open folders, by their paths.
@@ -277,6 +281,7 @@ impl ProjectView {
             notice: None,
             running: HashMap::new(),
             panel: Panel::Changes,
+            panel_width: PANEL,
             rail_hovered: None,
             gear_hovered: false,
             files_open: HashSet::new(),
@@ -824,11 +829,14 @@ impl Render for ProjectView {
             .flex_1()
             .min_h_0()
             .child(self.rail(cx))
-            .child(match self.panel {
-                Panel::Files => self.render_files_panel(window, cx).into_any_element(),
-                _ => self
-                    .render_changes_panel(&changes, window, cx)
-                    .into_any_element(),
+            .child({
+                let panel = match self.panel {
+                    Panel::Files => self.render_files_panel(window, cx).into_any_element(),
+                    _ => self
+                        .render_changes_panel(&changes, window, cx)
+                        .into_any_element(),
+                };
+                self.side_panel(panel, window, cx)
             })
             .child(self.render_main_view(cx))
     }
@@ -836,7 +844,10 @@ impl Render for ProjectView {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{
+        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext,
+        VisualTestContext, point,
+    };
     use model::{
         GitBackend,
         fixtures::{self, FailingRead, FakeGit, PENSIVE, PENSIVE_ROOT},
@@ -1002,6 +1013,43 @@ mod tests {
             projects.changes_load(Path::new(PENSIVE_ROOT)).cloned()
         });
         assert!(matches!(load, Some(Load::Loading)), "a second read started");
+    }
+
+    #[gpui::test]
+    async fn dragging_the_panel_edge_resizes_it_and_a_double_click_resets_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, _, _, cx) = project_window(cx).await;
+        let width = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.panel_width());
+        let rem = cx.update(|window, _| window.rem_size());
+        let edge = cx.debug_bounds("panel-edge").unwrap();
+        let start = edge.center();
+        let farther = |by: f32| start + point(theme::dp(by).to_pixels(rem), Pixels::ZERO);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        // The first move past GPUI's threshold starts the drag, and the next moves the edge.
+        cx.simulate_mouse_move(farther(10.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(farther(40.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(farther(40.), MouseButton::Left, Modifiers::none());
+        let moved = farther(40.).x - edge.right();
+        assert_eq!(width(cx), PANEL + Dp::from_pixels(moved, rem));
+
+        let edge = cx.debug_bounds("panel-edge").unwrap().center();
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position: edge,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: edge,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count,
+            });
+        }
+        assert_eq!(width(cx), PANEL);
     }
 
     #[gpui::test]
