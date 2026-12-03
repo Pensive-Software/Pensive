@@ -1,5 +1,5 @@
 //! The Files panel: the project's tree under a header with new file, select the open file and
-//! collapse all, and a filter field.
+//! collapse or expand all, and a filter field.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -18,7 +18,7 @@ use theme::{ActiveTheme, ColorRole, IconSize, Typeset, dp};
 
 use super::{
     Control, ProjectView,
-    file_tree::{TreeOptions, ancestors, rows},
+    file_tree::{TreeOptions, ancestors, folders, rows},
     files_options::{
         DOTFILES, FOLD, FOLLOW, FileIcons, GIT_STATUS, GUIDES, GitStatus, Guides, ICONS, IGNORED,
         OPEN_WITH, OpenWith, SORT,
@@ -150,7 +150,7 @@ impl ProjectView {
         }
     }
 
-    /// The worktree's name, then new file, select the open file and collapse all.
+    /// The worktree's name, then new file, select the open file and collapse or expand all.
     fn files_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let density = cx.density();
@@ -159,8 +159,15 @@ impl ProjectView {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let button = |id: &'static str, icon: IconName| {
-            IconButton::new(id, icon).color(|colors| colors.text_faint)
+        let button = |id: &'static str, icon: IconName, tooltip: &'static str| {
+            IconButton::new(id, icon)
+                .color(|colors| colors.text_faint)
+                .tooltip(tooltip)
+        };
+        let (fold_icon, fold_tooltip) = if self.files_open.is_empty() {
+            (IconName::ChevronsUpDown, "Expand all")
+        } else {
+            (IconName::ChevronsDownUp, "Collapse all")
         };
         div()
             .flex()
@@ -181,24 +188,23 @@ impl ProjectView {
                     .text_color(colors.text_strong)
                     .child(name),
             )
-            .child(self.with_notice(
-                Control::NewFile,
-                button("new-file", IconName::Plus).on_click(self.on_use(Control::NewFile, cx)),
-            ))
             .child(
-                button("locate", IconName::LocateFixed)
-                    .on_click(view_callback(cx, |this: &mut Self, _, cx| {
-                        this.locate_open_file(cx)
-                    })),
+                self.with_notice(
+                    Control::NewFile,
+                    button("new-file", IconName::Plus, "New file")
+                        .on_click(self.on_use(Control::NewFile, cx)),
+                ),
             )
             .child(
-                button("collapse", IconName::ChevronsDownUp).on_click(view_callback(
-                    cx,
-                    |this: &mut Self, _, cx| {
-                        this.files_open.clear();
-                        cx.notify();
-                    },
-                )),
+                button("locate", IconName::LocateFixed, "Select open file").on_click(
+                    view_callback(cx, |this: &mut Self, _, cx| this.locate_open_file(cx)),
+                ),
+            )
+            .child(
+                button("fold-all", fold_icon, fold_tooltip)
+                    .on_click(view_callback(cx, |this: &mut Self, _, cx| {
+                        this.fold_all(cx)
+                    })),
             )
     }
 
@@ -325,6 +331,16 @@ impl ProjectView {
     fn toggle_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !self.files_open.remove(&path) {
             self.files_open.insert(path);
+        }
+        cx.notify();
+    }
+
+    /// Closes every folder, or opens them all when none is open.
+    pub(super) fn fold_all(&mut self, cx: &mut Context<Self>) {
+        if !self.files_open.is_empty() {
+            self.files_open.clear();
+        } else if let Some(files) = self.projects.read(cx).files(&self.worktree) {
+            self.files_open = folders(files);
         }
         cx.notify();
     }

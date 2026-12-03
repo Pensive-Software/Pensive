@@ -76,6 +76,16 @@ pub(crate) fn rows<'a>(
     super::tree::rows(entries, &shape)
 }
 
+/// Every folder that holds one of `files`, so opening them all shows the whole tree.
+pub(crate) fn folders(files: &WorktreeFiles) -> HashSet<PathBuf> {
+    files
+        .files
+        .iter()
+        .chain(&files.ignored_files)
+        .flat_map(|path| ancestors(path))
+        .collect()
+}
+
 /// Every folder above `path`, from the top down, so opening them all shows it.
 pub(crate) fn ancestors(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     let mut above: Vec<_> = path
@@ -125,6 +135,27 @@ mod tests {
                 (1, "palette.md"),
                 (0, "src"),
                 (1, "palette.rs")
+            ]
+        );
+    }
+
+    #[test]
+    fn opening_every_folder_shows_every_file() {
+        let files = WorktreeFiles {
+            files: vec!["src/project/tree.rs".into(), "README.md".into()],
+            ignored_files: vec!["logs/today/run.log".into()],
+            ignored_folders: vec!["target".into()],
+        };
+        let rows = rows(&files, &folders(&files), "", &options());
+        assert_eq!(
+            names(&rows),
+            [
+                (0, "logs/today"),
+                (1, "run.log"),
+                (0, "src/project"),
+                (1, "tree.rs"),
+                (0, "target"),
+                (0, "README.md")
             ]
         );
     }
