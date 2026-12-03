@@ -27,6 +27,7 @@ fn main() {
     let backends::Startup {
         projects,
         paths,
+        recent,
         config,
         language_servers,
         settings,
@@ -70,17 +71,16 @@ fn main() {
             projects.update(cx, |projects, cx| {
                 projects.set_language_servers(language_servers, cx)
             });
-            for path in paths {
-                // Projects reports a repository that won't open.
-                projects
-                    .update(cx, |projects, cx| projects.open(path, cx))
-                    .detach();
-            }
+            let opening = projects.update(cx, |projects, cx| projects.launch(recent, paths, cx));
+            // The demo opens on its sample projects, which it already has.
             #[cfg(feature = "demo")]
-            ui::open_demo_window(projects, demo.mock.as_deref(), demo.size, cx)
-                .expect("the demo's options name a mock that exists");
+            {
+                drop(opening);
+                ui::open_demo_window(projects, demo.mock.as_deref(), demo.size, cx)
+                    .expect("the demo's options name a mock that exists");
+            }
             #[cfg(not(feature = "demo"))]
-            ui::open_window(projects, cx);
+            ui::open_window(projects, opening, cx);
             cx.activate(true);
         });
 }

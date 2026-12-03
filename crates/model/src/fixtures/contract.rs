@@ -1,15 +1,18 @@
 //! Checks that a backend keeps the promises its trait makes, so the real backend's tests and the
 //! fake's run the same ones.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
 
 use futures::{StreamExt, executor::block_on};
 use text::{Rope, SourceId, SourceStamp, TextSnapshot};
 
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
-    FileVersions, GitBackend, LanguageServerBackend, SessionFile, Source, Staging, Started,
-    TokenRole, Version,
+    FileVersions, GitBackend, LanguageServerBackend, RecentBackend, RecentProject, SessionFile,
+    Source, Staging, Started, TokenRole, Version,
 };
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
@@ -42,6 +45,22 @@ pub fn config(backend: &dyn ConfigBackend) {
     opening_settings_never_changes_them(backend);
     a_written_theme_reads_back_and_is_never_replaced(backend);
     a_project_file_is_replaced_by_each_write(backend);
+}
+
+/// Checks `backend` before anything is written to it, remembering projects at `roots`, which
+/// must exist, since a project whose root is gone reads as forgotten.
+pub fn recent(backend: &dyn RecentBackend, roots: [&Path; 2]) {
+    assert_eq!(backend.read().unwrap(), []);
+    let remembered = |root: &Path, seconds| RecentProject {
+        root: root.into(),
+        worktree: root.join("worktree"),
+        opened: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+    };
+    let (older, newer) = (remembered(roots[0], 100), remembered(roots[1], 200));
+    backend.write(&[older.clone(), newer.clone()]).unwrap();
+    assert_eq!(backend.read().unwrap(), [newer.clone(), older]);
+    backend.write(std::slice::from_ref(&newer)).unwrap();
+    assert_eq!(backend.read().unwrap(), [newer]);
 }
 
 /// Checks `backend`'s server `provider` on the worktree at `worktree`, opening `path` in it with

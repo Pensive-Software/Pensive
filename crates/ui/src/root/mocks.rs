@@ -1,4 +1,5 @@
-//! The root view's mocks: the landing screen, a project, and the command palette over them.
+//! The root view's mocks: the first window waiting at launch, the landing screen, a project, and
+//! the command palette over them.
 
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use model::{
 
 use theme::Theme;
 
-use super::Pensive;
+use super::{Launch, Pensive};
 use crate::{
     mock_window,
     palette::{Keyword, PaletteView, Tab},
@@ -37,12 +38,30 @@ fn window(
 
 fn untouched(_: &mut PaletteView, _: &mut Context<PaletteView>) {}
 
+/// The first window waiting at `launch`, without the timer that moves it on.
+fn launching(launch: Launch, window: &mut Window, cx: &mut App) -> AnyView {
+    crate::declare_settings(cx);
+    let projects = cx.new(|_| model::fixtures::projects());
+    cx.new(|cx| {
+        let mut pensive = Pensive::blank(projects, window, cx);
+        pensive.launch = Some(launch);
+        pensive
+    })
+    .into()
+}
+
 pub(crate) fn mocks() -> Vec<Mock> {
     vec![
         mock_window::mock("root", "empty", |window, cx| {
             crate::declare_settings(cx);
             let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
             cx.new(|cx| Pensive::new(projects, None, window, cx)).into()
+        }),
+        mock_window::mock("root", "launching", |w, cx| {
+            launching(Launch::Waiting, w, cx)
+        }),
+        mock_window::mock("root", "launching_slow", |w, cx| {
+            launching(Launch::Slow, w, cx)
         }),
         mock_window::mock("root", "landing", |w, cx| {
             window(None, None, untouched, w, cx)

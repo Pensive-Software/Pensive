@@ -6,9 +6,9 @@ use gpui::{
     Animation, AnimationExt, App, ElementId, Hsla, Transformation, Window, percentage, prelude::*,
     svg,
 };
-use theme::{ActiveTheme, IconSize};
+use theme::{ActiveTheme, Dp, IconSize};
 
-use crate::IconName;
+use crate::{IconName, icon::Size};
 
 /// How long one turn takes.
 const TURN: Duration = Duration::from_millis(900);
@@ -16,7 +16,7 @@ const TURN: Duration = Duration::from_millis(900);
 #[derive(IntoElement)]
 pub struct Spinner {
     id: ElementId,
-    size: IconSize,
+    size: Size,
     color: Option<Hsla>,
 }
 
@@ -25,13 +25,20 @@ impl Spinner {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
-            size: IconSize::Small,
+            size: Size::Density(IconSize::Small),
             color: None,
         }
     }
 
+    /// A size that follows the density.
     pub fn size(mut self, size: IconSize) -> Self {
-        self.size = size;
+        self.size = Size::Density(size);
+        self
+    }
+
+    /// An exact size, for a spinner larger than any icon, such as one that fills a screen.
+    pub fn exact_size(mut self, size: Dp) -> Self {
+        self.size = Size::Exact(size);
         self
     }
 
@@ -45,7 +52,7 @@ impl RenderOnce for Spinner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         svg()
             .path(IconName::LoaderCircle.path())
-            .size(cx.density().icon(self.size))
+            .size(self.size.resolve(cx))
             .flex_none()
             .text_color(self.color.unwrap_or(cx.theme().colors.text_muted))
             .with_animation(self.id, Animation::new(TURN).repeat(), |icon, delta| {
@@ -62,13 +69,12 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 .section(
                     "Sizes",
                     [
-                        ("Small", IconSize::Small),
-                        ("Medium", IconSize::Medium),
-                        ("Large", IconSize::Large),
+                        ("Small", Spinner::new("Small").size(IconSize::Small)),
+                        ("Medium", Spinner::new("Medium").size(IconSize::Medium)),
+                        ("Large", Spinner::new("Large").size(IconSize::Large)),
+                        ("Exact 32", Spinner::new("Exact").exact_size(theme::dp(32.))),
                     ]
-                    .map(|(label, size)| {
-                        (label, Spinner::new(label).size(size).into_any_element())
-                    }),
+                    .map(|(label, spinner)| (label, spinner.into_any_element())),
                 )
                 .into_any_element()
         })

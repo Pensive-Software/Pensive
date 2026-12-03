@@ -18,6 +18,7 @@ mod notices;
 mod project_file;
 mod projects;
 mod queue;
+mod recent;
 mod worktree_files;
 
 pub use backend::Backend;
@@ -47,5 +48,6 @@ pub use projects::{
     Branch, Opened, PROJECT_THEMES, Project, ProjectId, Projects, ProjectsEvent, Work, WorkKind,
     Worktree,
 };
+pub use recent::{RecentBackend, RecentProject};
 pub use text::Rope;
 pub use worktree_files::WorktreeFiles;

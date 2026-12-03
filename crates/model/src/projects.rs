@@ -1,6 +1,7 @@
 //! The projects Pensive knows about, with their worktrees and branches.
 
 mod language_servers;
+mod recent;
 
 use std::{
     collections::HashMap,
@@ -15,8 +16,8 @@ use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscri
 
 use crate::{
     Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Load,
-    Notice, Notices, Origin, PROJECT_FILE, ProjectFile, Repository, RunConfig, Severity, Source,
-    Version, WorktreeFiles, clock, document::Contents, queue::Queue,
+    Notice, Notices, Origin, PROJECT_FILE, ProjectFile, RecentProject, Repository, RunConfig,
+    Severity, Source, Version, WorktreeFiles, clock, document::Contents, queue::Queue,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -130,6 +131,8 @@ pub struct Projects {
     /// The themes each project shares in `PROJECT_THEMES`, as each file's name without `.toml`
     /// and its text.
     themes: HashMap<ProjectId, Vec<(String, String)>>,
+    /// The projects remembered for the next launch, once [`Self::launch`] gives a backend.
+    recent: Option<recent::Recent>,
     _saves: Vec<Subscription>,
 }
 
@@ -152,6 +155,7 @@ impl Projects {
             run_configs: HashMap::new(),
             chosen_bases: HashMap::new(),
             themes: HashMap::new(),
+            recent: None,
             _saves: Vec::new(),
         }
     }
@@ -160,11 +164,28 @@ impl Projects {
     /// already here reads it again.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<Result<ProjectId>> {
         let title = format!("Couldn't open {}", path.display());
-        let read = self.git.call(title, move |git| git.repository(&path), cx);
+        let read = self.git.call(
+            title,
+            {
+                let path = path.clone();
+                move |git| git.repository(&path)
+            },
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let repository = read.await?;
             this.update(cx, |this, cx| {
-                let id = this.add(repository, clock::now());
+                let (root, opened) = (repository.root.clone(), clock::now());
+                let id = this.add(repository, opened);
+                let worktree = this.worktree_for(id, &path);
+                this.remember(
+                    RecentProject {
+                        root,
+                        worktree,
+                        opened,
+                    },
+                    cx,
+                );
                 cx.notify();
                 id
             })

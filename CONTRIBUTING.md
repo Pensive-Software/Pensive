@@ -43,7 +43,7 @@ cargo run
 
 The first build takes a few minutes while it downloads and compiles dependencies. Later builds only recompile what changed.
 
-`cargo run <path>...` opens the repositories at those paths. Until Pensive remembers projects, that's the only way to open one.
+`cargo run` opens the worktree you last had open. `cargo run <path>...` opens the repositories at those paths and shows the first. Pensive keeps the list of projects opened in `recent.toml` in its state folder, `~/.local/state/pensive` on Linux and macOS.
 
 | Command | What it does |
 |---|---|
