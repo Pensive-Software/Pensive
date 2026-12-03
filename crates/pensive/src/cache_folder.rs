@@ -8,7 +8,7 @@ use std::{
 
 use gpui::{App, Global, SharedString};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
-use settings::{AnySetting, Category, Control, Page, Setting, Settings};
+use settings::{AnySetting, Category, Control, Page, Scope, Setting, Settings};
 
 static CATEGORY: Category = Category::new("Storage", "Cache");
 
@@ -73,7 +73,10 @@ pub fn init(servers: Arc<lsp::LanguageServers>, cx: &mut App) {
     let settings: [&'static dyn AnySetting; 1] = [&FOLDER];
     Settings::declare(Page::new(&CATEGORY, "Cache"), settings, cx);
     let apply = move |cx: &mut App| {
-        let folder = FOLDER.get(cx).map(|folder| folder.0).or(default.clone());
+        let folder = FOLDER
+            .get_in(Scope::Everywhere, cx)
+            .map(|folder| folder.0)
+            .or(default.clone());
         let servers_folder = folder.as_deref().map(language_servers);
         if servers.folder() != servers_folder {
             servers.set_folder(servers_folder);

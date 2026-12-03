@@ -4,8 +4,10 @@ mod cache_folder;
 mod config_sync;
 #[cfg(feature = "demo")]
 mod demo;
+mod desktop;
 #[cfg(all(feature = "demo", not(target_family = "wasm")))]
 mod mock_thumbnails;
+mod project_files;
 
 use gpui::{App, AppContext};
 use model::Notices;
@@ -39,9 +41,16 @@ fn main() {
             settings(cx);
             #[cfg(all(feature = "demo", not(target_family = "wasm")))]
             mock_thumbnails::start(cx);
+            let projects = cx.new(|_| projects);
             if let Some(config) = config {
-                config_sync::init(config, cx);
+                config_sync::init(config, projects.clone(), cx);
             }
+            let desktop = cx.background_executor().spawn(async { desktop::read() });
+            cx.spawn(async move |cx| {
+                let desktop = desktop.await;
+                cx.update(|cx| cx.set_global(desktop));
+            })
+            .detach();
             let checking = cx.background_executor().spawn(async move { check() });
             cx.spawn(async move |cx| {
                 for notice in checking.await {
@@ -57,7 +66,6 @@ fn main() {
             })
             .detach();
 
-            let projects = cx.new(|_| projects);
             projects.update(cx, |projects, cx| {
                 projects.set_language_servers(language_servers, cx)
             });

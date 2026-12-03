@@ -29,6 +29,7 @@ pub struct SegmentedControl {
     tooltips: Vec<SharedString>,
     selected: Option<usize>,
     compact: bool,
+    fill: bool,
     hovered: Option<usize>,
     on_select: Option<Callback<usize>>,
 }
@@ -49,6 +50,7 @@ impl SegmentedControl {
             tooltips: Vec::new(),
             selected: selected.into(),
             compact: false,
+            fill: false,
             hovered: None,
             on_select: None,
         }
@@ -66,9 +68,16 @@ impl SegmentedControl {
             tooltips: Vec::new(),
             selected: selected.into(),
             compact: true,
+            fill: false,
             hovered: None,
             on_select: None,
         }
+    }
+
+    /// Stretches across its container, its options sharing the width evenly.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
     }
 
     /// Small text in a short track, for a header or a search field rather than a settings row.
@@ -218,6 +227,7 @@ impl RenderOnce for SegmentedControl {
             .id(self.id)
             .flex()
             .flex_none()
+            .when(self.fill, |track| track.w_full())
             .p_0p5()
             .rounded(density.radius_md)
             .border_1()
@@ -234,6 +244,7 @@ impl RenderOnce for SegmentedControl {
                     .grid()
                     .grid_cols(count as u16)
                     .h_full()
+                    .when(self.fill, |grid| grid.w_full())
                     .children(selection)
                     .children(segments),
             )
@@ -278,6 +289,14 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     }),
                 )
                 .section(
+                    "Filling its container",
+                    [("A settings scope", 1)].map(|(label, index)| {
+                        let control =
+                            SegmentedControl::new(label, ["Everywhere", "pensive"], index).fill();
+                        (label, div().w(dp(240.)).child(control).into_any_element())
+                    }),
+                )
+                .section(
                     "Icons",
                     [("List", 0), ("Tree", 1), ("Symbols", 2)].map(|(label, index)| {
                         let icons = [IconName::List, IconName::ListTree, IconName::Braces];
@@ -289,6 +308,6 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 )
                 .into_any_element()
         })
-        .size(640., 480.),
+        .size(640., 720.),
     ]
 }

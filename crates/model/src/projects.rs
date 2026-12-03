@@ -9,13 +9,13 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::Result;
+use anyhow::{Result, anyhow, bail};
 use futures::channel::oneshot;
-use gpui::{AppContext as _, Context, Entity, SharedString, Subscription, Task};
+use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
 use crate::{
-    Backend, Changes, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Notice, Notices,
-    Origin, PROJECT_FILE, Repository, RunConfig, Source, Version, WorktreeFiles, clock,
+    Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Notice,
+    Notices, Origin, PROJECT_FILE, Repository, RunConfig, Source, Version, WorktreeFiles, clock,
     document::Contents, queue::Queue, run_configs,
 };
 
@@ -79,6 +79,16 @@ pub enum WorkKind {
     Branch,
 }
 
+pub enum ProjectsEvent {
+    /// The themes the project shares were read, and changed.
+    ThemesRead(ProjectId),
+}
+
+impl EventEmitter<ProjectsEvent> for Projects {}
+
+/// Where a repository shares its themes, which only apply in that project.
+pub const PROJECT_THEMES: &str = ".pensive/themes";
+
 /// Every known project, cached so that reading it never runs Git.
 pub struct Projects {
     pub projects: Vec<Project>,
@@ -100,8 +110,8 @@ pub struct Projects {
     languages: Arc<language::Registry>,
     language_servers: Option<language_servers::LanguageServers>,
     git: Backend<dyn GitBackend>,
-    /// Writes to Git's index, such as staging and committing, one at a time, since two at once
-    /// would both need the index's lock.
+    /// Git commands that change the repository, such as staging, committing and pushing, one at
+    /// a time, so each sees the one before it and two never both need the index's lock.
     writes: Queue,
     /// How many reads of each worktree's changes have started.
     reads: HashMap<PathBuf, u64>,
@@ -111,6 +121,9 @@ pub struct Projects {
     files: HashMap<PathBuf, Arc<WorktreeFiles>>,
     /// Each project's run configurations, once read.
     run_configs: HashMap<ProjectId, Vec<RunConfig>>,
+    /// The themes each project shares in `PROJECT_THEMES`, as each file's name without `.toml`
+    /// and its text.
+    themes: HashMap<ProjectId, Vec<(String, String)>>,
     _saves: Vec<Subscription>,
 }
 
@@ -133,6 +146,7 @@ impl Projects {
             earlier: HashMap::new(),
             files: HashMap::new(),
             run_configs: HashMap::new(),
+            themes: HashMap::new(),
             _saves: Vec::new(),
         }
     }
@@ -186,10 +200,11 @@ impl Projects {
     }
 
     /// Reads again what Git may have changed outside Pensive, as a commit or checkout in a
-    /// terminal does: the project's worktrees and branches, and the changes and files of the
-    /// worktree at `worktree`, with its open uncommitted files. Each failure is reported.
+    /// terminal does: the project's worktrees, branches and themes, and the changes and files of
+    /// the worktree at `worktree`, with its open uncommitted files. Each failure is reported.
     pub fn refresh(&mut self, project: ProjectId, worktree: PathBuf, cx: &mut Context<Self>) {
         self.read_repository(project, cx).detach();
+        self.read_themes(project, cx).detach();
         self.read_changes(worktree.clone(), cx).detach();
         self.read_files(worktree, cx).detach();
     }
@@ -235,6 +250,66 @@ impl Projects {
 
     pub(crate) fn insert_files(&mut self, worktree: PathBuf, files: WorktreeFiles) {
         self.files.insert(worktree, Arc::new(files));
+    }
+
+    /// The themes `project` shares, once they're read.
+    pub fn themes(&self, project: ProjectId) -> Option<&[(String, String)]> {
+        self.themes.get(&project).map(Vec::as_slice)
+    }
+
+    /// Reads the themes in `project`'s `PROJECT_THEMES` again, off the UI thread.
+    pub fn read_themes(&mut self, project: ProjectId, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let Some(root) = self.project(project).map(|it| it.repository.root.clone()) else {
+            return Task::ready(Ok(()));
+        };
+        let read = self.git.call(
+            format!("Couldn't read {PROJECT_THEMES}"),
+            move |git| git.toml_files(&root, Path::new(PROJECT_THEMES)),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let themes = read.await?;
+            this.update(cx, |this, cx| {
+                if this.themes.get(&project) != Some(&themes) {
+                    this.themes.insert(project, themes);
+                    cx.emit(ProjectsEvent::ThemesRead(project));
+                }
+            })
+        })
+    }
+
+    /// Adds a theme file called `name` to the ones `project` shares, off the UI thread, then reads
+    /// them again. Fails, leaving the file alone, when one by that name exists.
+    pub fn add_theme(
+        &mut self,
+        project: ProjectId,
+        name: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let Some(root) = self.project(project).map(|it| it.repository.root.clone()) else {
+            return Task::ready(Err(anyhow!("the project isn't open")));
+        };
+        let path = Path::new(PROJECT_THEMES).join(format!("{name}.toml"));
+        let worktree = root.clone();
+        let written = self.git.call(
+            "Couldn't save the theme",
+            move |git| {
+                if git.read_file(&worktree, &path)? != Version::Missing {
+                    bail!("{} already exists", path.display());
+                }
+                git.write_file(&worktree, &path, &text)
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            written.await?;
+            let themes = this.update(cx, |this, cx| {
+                this.read_changes(root, cx).detach();
+                this.read_themes(project, cx)
+            })?;
+            themes.await
+        })
     }
 
     /// The run configurations `project` saves, once read. None until then.
@@ -559,25 +634,85 @@ impl Projects {
         );
     }
 
-    /// Commits what's staged in `worktree` with `message`, after any write before it, then reads
-    /// the changes again. A failure, such as nothing staged, is reported and returned.
+    /// Commits what's staged in `worktree` with `message`. A failure, such as nothing staged, is
+    /// reported and returned.
     pub fn commit(
         &mut self,
         worktree: &Path,
         message: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let (done, committed) = oneshot::channel();
+        self.write(worktree, "Couldn't commit", cx, move |git, worktree| {
+            git.commit(worktree, &message)
+        })
+    }
+
+    /// Downloads what `worktree`'s remotes have, so its changes say how far behind it is.
+    pub fn fetch(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(worktree, "Couldn't fetch", cx, |git, worktree| {
+            git.fetch(worktree)
+        })
+    }
+
+    /// Moves `worktree`'s branch up to its upstream, refusing to merge or rebase.
+    pub fn pull(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(worktree, "Couldn't pull", cx, |git, worktree| {
+            git.pull(worktree)
+        })
+    }
+
+    /// Sends `worktree`'s commits to its upstream, setting one up when there's none.
+    pub fn push(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(worktree, "Couldn't push", cx, |git, worktree| {
+            git.push(worktree)
+        })
+    }
+
+    /// Checks out a branch in `worktree`, then reads the project's branches and themes and the
+    /// worktree's files again. Git refuses rather than overwrite uncommitted changes.
+    pub fn check_out(
+        &mut self,
+        project: ProjectId,
+        worktree: &Path,
+        checkout: Checkout,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let title = match checkout {
+            Checkout::Existing(_) => "Couldn't switch branch",
+            Checkout::New(_) => "Couldn't create branch",
+        };
+        let write = self.write(worktree, title, cx, move |git, worktree| {
+            git.check_out(worktree, &checkout)
+        });
+        let worktree = worktree.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let result = write.await;
+            this.update(cx, |this, cx| {
+                this.read_repository(project, cx).detach();
+                this.read_themes(project, cx).detach();
+                this.read_files(worktree, cx).detach();
+            })?;
+            result
+        })
+    }
+
+    /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
+    /// made, then reads the changes again whether or not Git accepted it. A failure is reported
+    /// under `title` and returned.
+    fn write(
+        &mut self,
+        worktree: &Path,
+        title: &'static str,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&dyn GitBackend, &Path) -> Result<()> + Send + 'static,
+    ) -> Task<Result<()>> {
+        let (done, written) = oneshot::channel();
         let worktree = worktree.to_path_buf();
         self.writes.push(
             async move |this, cx| {
                 let path = worktree.clone();
                 let Ok(write) = this.update(cx, |this, cx| {
-                    this.git.call(
-                        "Couldn't commit",
-                        move |git| git.commit(&path, &message),
-                        cx,
-                    )
+                    this.git.call(title, move |git| work(git, &path), cx)
                 }) else {
                     return;
                 };
@@ -590,7 +725,24 @@ impl Projects {
             cx,
         );
         cx.background_executor()
-            .spawn(async move { committed.await? })
+            .spawn(async move { written.await? })
+    }
+
+    /// Keeps `project_id` in the Git config of `id`'s repository, off the UI thread, so its settings
+    /// file finds it wherever it's moved.
+    pub fn set_project_id(&mut self, id: ProjectId, project_id: String, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.iter_mut().find(|project| project.id == id) else {
+            return;
+        };
+        project.repository.identity.id = Some(project_id.clone());
+        let root = project.repository.root.clone();
+        self.git
+            .call(
+                "Couldn't keep the project's id in its Git config",
+                move |git| git.set_project_id(&root, &project_id),
+                cx,
+            )
+            .detach();
     }
 
     pub fn project(&self, id: ProjectId) -> Option<&Project> {
@@ -606,11 +758,17 @@ impl Projects {
 
     /// The branch checked out in the project's root.
     pub fn current_branch(&self, id: ProjectId) -> Option<&SharedString> {
-        let repository = &self.project(id)?.repository;
-        repository
+        self.branch(id, &self.project(id)?.repository.root)
+    }
+
+    /// The branch checked out in the project's worktree at `worktree`, or none when its head is
+    /// detached.
+    pub fn branch(&self, id: ProjectId, worktree: &Path) -> Option<&SharedString> {
+        self.project(id)?
+            .repository
             .worktrees
             .iter()
-            .find(|worktree| worktree.path == repository.root)?
+            .find(|it| it.path == worktree)?
             .branch
             .as_ref()
     }
@@ -623,6 +781,7 @@ impl Projects {
                 root,
                 worktrees,
                 branches,
+                ..
             } = &project.repository;
             work.extend(worktrees.iter().map(|worktree| Work {
                 project: project.id,
@@ -680,7 +839,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Notices, Staging,
+        Identity, Notices, Staging,
         fixtures::{self, FakeGit},
     };
 
@@ -708,6 +867,7 @@ mod tests {
                 last_change: opened,
             }],
             branches: Vec::new(),
+            identity: Identity::default(),
         };
         projects.add(repository, opened);
         let day = Duration::from_secs(24 * 60 * 60);
@@ -732,6 +892,7 @@ mod tests {
             root: "~/code/new".into(),
             worktrees: Vec::new(),
             branches: Vec::new(),
+            identity: Identity::default(),
         };
         let id = projects.add(repository, SystemTime::UNIX_EPOCH);
         assert!(!taken.contains(&id), "{id:?} was taken");
@@ -766,6 +927,7 @@ mod tests {
             root: root.clone(),
             worktrees: Vec::new(),
             branches: Vec::new(),
+            identity: Identity::default(),
         };
         let project = projects.update(cx, |projects, _| projects.add(before, opened));
         projects.update(cx, |projects, cx| projects.refresh(project, root, cx));
@@ -776,7 +938,21 @@ mod tests {
                 "feat/command-palette"
             );
             assert_eq!(projects.project(project).unwrap().last_opened, opened);
+            assert!(projects.themes(project).is_some());
         });
+    }
+
+    #[gpui::test]
+    async fn adding_a_theme_never_replaces_one(cx: &mut TestAppContext) {
+        let projects = cx.new(|_| fixtures::projects());
+        let mut add = |name: &str| {
+            projects.update(cx, |projects, cx| {
+                projects.add_theme(fixtures::PENSIVE, name.into(), "# new".into(), cx)
+            })
+        };
+        assert!(add("new").await.is_ok());
+        assert!(add("new").await.is_err());
+        assert!(add("team-dusk").await.is_err());
     }
 
     #[gpui::test]

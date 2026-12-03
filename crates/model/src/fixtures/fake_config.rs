@@ -1,6 +1,6 @@
 //! A `ConfigBackend` that keeps the files in memory instead of in the config folder.
 
-use std::sync::Mutex;
+use std::{path::PathBuf, sync::Mutex};
 
 use anyhow::{Result, bail};
 
@@ -10,6 +10,7 @@ use crate::ConfigBackend;
 pub struct FakeConfig {
     settings: Mutex<String>,
     themes: Mutex<Vec<(String, String)>>,
+    projects: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeConfig {
@@ -22,7 +23,13 @@ impl FakeConfig {
                     .map(|(name, text)| (name.to_string(), text.to_string()))
                     .collect(),
             ),
+            projects: Mutex::default(),
         }
+    }
+
+    /// Adds a project settings file, the way saving it in an editor would.
+    pub fn edit_project(&self, name: &str, text: &str) {
+        self.write_project(name, text).unwrap();
     }
 
     /// `settings.toml` as it is now.
@@ -48,6 +55,22 @@ impl ConfigBackend for FakeConfig {
 
     fn read_themes(&self) -> Result<Vec<(String, String)>> {
         Ok(self.themes.lock().unwrap().clone())
+    }
+
+    fn read_projects(&self) -> Result<Vec<(String, String)>> {
+        Ok(self.projects.lock().unwrap().clone())
+    }
+
+    fn write_project(&self, name: &str, text: &str) -> Result<()> {
+        let mut projects = self.projects.lock().unwrap();
+        projects.retain(|(taken, _)| taken != name);
+        projects.push((name.into(), text.into()));
+        projects.sort();
+        Ok(())
+    }
+
+    fn themes_folder(&self) -> Option<PathBuf> {
+        None
     }
 
     fn write_theme(&self, name: &str, text: &str) -> Result<()> {

@@ -3,12 +3,12 @@
 use std::time::Duration;
 
 use components::{IconName, KeyHint, PaletteEntry};
-use gpui::SharedString;
-use model::{ProjectId, Projects, Work};
-use settings::{AnySetting, ControlState};
+use gpui::{Keymap, SharedString};
+use model::{Checkout, ProjectId, Projects, Work};
+use settings::{AnySetting, ControlState, Scope};
 
 use super::{
-    Action, Keyword, Tab,
+    Action, Confirm, ConfirmSecondary, CreateBranch, Keyword, Tab,
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
     options::days_label,
@@ -28,13 +28,36 @@ pub(crate) struct Query<'a> {
     pub settings: &'a [SettingRow],
     /// How far back the Active tab looks.
     pub active_days: u32,
+    /// The bindings, for the keys a row names.
+    pub keymap: &'a Keymap,
 }
 
-/// A setting, the category it's listed under, and what its control shows now.
+impl Query<'_> {
+    /// The keys bound to `action`, or none when nothing binds it.
+    pub fn keys(&self, action: &dyn gpui::Action) -> Option<SharedString> {
+        crate::shortcut::shortcut_in(self.keymap, action)
+    }
+
+    /// A hint that the keys bound to `action` do `label`, unless nothing binds them.
+    pub fn hint(
+        &self,
+        action: &dyn gpui::Action,
+        label: impl Into<SharedString>,
+    ) -> Option<KeyHint> {
+        Some(KeyHint::new(self.keys(action)?, label))
+    }
+}
+
+/// A setting, the category it's listed under, what its control shows now, and where a change to
+/// it goes.
 pub(crate) struct SettingRow {
     pub section: &'static str,
     pub setting: &'static dyn AnySetting,
     pub state: ControlState,
+    /// The scope `state` was read in.
+    pub shown: Scope,
+    /// The scope using the row changes.
+    pub scope: Scope,
 }
 
 pub(crate) struct Item {
@@ -75,17 +98,33 @@ pub(crate) fn results(query: &Query) -> Results {
             ),
         ),
         (Some(Keyword::Setting), _) => setting_results(query),
-        (Some(Keyword::Branch), _) => one_section(
-            "Branches and worktrees",
-            rank(
-                query,
-                query
-                    .projects
-                    .work()
-                    .into_iter()
-                    .map(Candidate::WorkInProject),
-            ),
-        ),
+        (Some(Keyword::Branch), _) => Results {
+            empty: None,
+            sections: [
+                section(
+                    "Branches and worktrees",
+                    rank(
+                        query,
+                        query
+                            .projects
+                            .work()
+                            .into_iter()
+                            .map(Candidate::WorkInProject),
+                    ),
+                ),
+                section(
+                    "Commands",
+                    query
+                        .current
+                        .and_then(|id| create_branch_row(query, id))
+                        .into_iter()
+                        .collect(),
+                ),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        },
         (None, Tab::All) if query.text.is_empty() => all_empty(query),
         (None, Tab::All) => match clone_url(query.text) {
             Some(repo) => clone(query, repo),
@@ -213,20 +252,13 @@ fn in_project(query: &Query, id: ProjectId) -> Results {
         .filter(|work| work.project == id)
         .map(Candidate::WorkAtPath);
     let matches = rank(query, work);
-    let create = (!query.text.is_empty()).then(|| Item {
-        entry: PaletteEntry::new(format!("Create branch {} in {name}", query.text))
-            .icon(IconName::Plus)
-            .kbd("Ctrl N"),
-        action: Action::NotWired("Create branch"),
-        secondary: Action::None,
-        narrow: None,
-    });
+    let create = create_branch_row(query, id);
 
     if matches.is_empty() && !query.text.is_empty() {
         let search_everywhere = Item {
             entry: PaletteEntry::new(format!("Search every project for \"{}\"", query.text))
                 .icon(IconName::Search)
-                .hints([KeyHint::new("Enter", "Search")]),
+                .hints(query.hint(&Confirm, "Search")),
             action: Action::ClearKeyword,
             secondary: Action::None,
             narrow: None,
@@ -254,6 +286,24 @@ fn in_project(query: &Query, id: ProjectId) -> Results {
         .flatten()
         .collect(),
     }
+}
+
+/// The row that starts a branch named after the query in project `id`, once there's a query.
+fn create_branch_row(query: &Query, id: ProjectId) -> Option<Item> {
+    let project = query.projects.project(id)?;
+    (!query.text.is_empty()).then(|| Item {
+        entry: kbd(
+            PaletteEntry::new(format!("Create branch {} in {}", query.text, project.name))
+                .icon(IconName::Plus),
+            query.keys(&CreateBranch),
+        ),
+        action: Action::CheckOut {
+            project: id,
+            checkout: Checkout::New(query.text.to_owned().into()),
+        },
+        secondary: Action::None,
+        narrow: None,
+    })
 }
 
 fn setting_results(query: &Query) -> Results {
@@ -372,10 +422,14 @@ fn clone(query: &Query, repo: Repo) -> Results {
         entry: PaletteEntry::new(format!("Clone {}", repo.path))
             .icon(IconName::Download)
             .detail(format!("into ~/Projects/{}", repo.name))
-            .hints([
-                KeyHint::new("Enter", "Clone"),
-                KeyHint::new("Ctrl Enter", "Clone into…"),
-            ]),
+            .hints(
+                [
+                    query.hint(&Confirm, "Clone"),
+                    query.hint(&ConfirmSecondary, "Clone into…"),
+                ]
+                .into_iter()
+                .flatten(),
+            ),
         action: Action::NotWired("Clone"),
         secondary: Action::NotWired("Clone into a folder"),
         narrow: None,
@@ -404,7 +458,16 @@ fn available_commands(query: &Query) -> Vec<(Listed, Command)> {
         query
             .current
             .and_then(|current| query.projects.current_branch(current)),
+        query.keymap,
     )
+}
+
+/// `entry` showing `keys` at its end, when there are some.
+pub(super) fn kbd(entry: PaletteEntry, keys: Option<SharedString>) -> PaletteEntry {
+    match keys {
+        Some(keys) => entry.kbd(keys),
+        None => entry,
+    }
 }
 
 /// A repository named by a pasted clone URL.
@@ -463,6 +526,8 @@ mod tests {
             text,
             settings: &[],
             active_days: 7,
+            // Nothing bound, so rows name no keys.
+            keymap: Box::leak(Box::default()),
         }
     }
 
@@ -489,6 +554,8 @@ mod tests {
                 section: "Command palette",
                 setting,
                 state: ControlState::Toggle(true),
+                shown: Scope::Everywhere,
+                scope: Scope::Everywhere,
             })
             .collect();
         let keyword = Keyword::Setting;
@@ -532,6 +599,20 @@ mod tests {
             labels(results),
             ["Branches and worktrees in harbor (4)", "Commands (1)"]
         );
+    }
+
+    #[test]
+    fn the_branch_keyword_offers_to_create_the_query_in_this_project() {
+        let projects = fixtures::projects();
+        let results = results(&query(&projects, Tab::All, Some(&Keyword::Branch), "fix"));
+        let create = results.into_items().find_map(|item| match item.action {
+            Action::CheckOut {
+                project,
+                checkout: Checkout::New(name),
+            } => Some((project, name)),
+            _ => None,
+        });
+        assert_eq!(create, Some((PENSIVE, "fix".into())));
     }
 
     #[test]

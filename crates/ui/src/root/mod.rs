@@ -5,15 +5,18 @@
 #[cfg(feature = "mocks")]
 mod mocks;
 
+use std::path::{Path, PathBuf};
+
 use components::{RunAction, RunButton, RunChoice, TitleBar, TitleBarProject};
 use gpui::{
     App, Bounds, Context, DisplayId, Entity, FocusHandle, Focusable, MouseButton,
-    PathPromptOptions, Pixels, Size, Subscription, Task, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowOptions, actions, div, prelude::*, px, size, svg,
+    PathPromptOptions, Pixels, SharedString, Size, Subscription, Task, TitlebarOptions, Window,
+    WindowBounds, WindowDecorations, WindowOptions, actions, div, prelude::*, px, size, svg,
 };
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
-use model::{Notice, Notices, Origin, ProjectId, Projects};
+use model::{Checkout, Notice, Notices, Origin, ProjectId, Projects};
+use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 
 #[cfg(feature = "mocks")]
@@ -25,6 +28,7 @@ use crate::{
     project::ProjectView,
     rail_gear::GearClicked,
     settings::{SettingsEvent, SettingsView},
+    shortcut::shortcut,
     view_callback, view_callback_with,
     window_frame::{draws_window_controls, window_frame},
 };
@@ -125,7 +129,11 @@ impl Pensive {
         let view = match &self.settings {
             Some((view, _)) => view.clone(),
             None => {
-                let view = cx.new(SettingsView::new);
+                let project = self.project_id().and_then(|id| {
+                    let project = self.projects.read(cx).project(id)?;
+                    Some((id.0, project.name.clone()))
+                });
+                let view = cx.new(|cx| SettingsView::new(project, cx));
                 let closed =
                     cx.subscribe_in(&view, window, |pensive, _, event, window, cx| match event {
                         SettingsEvent::Close => pensive.close_settings(window, cx),
@@ -149,7 +157,11 @@ impl Pensive {
         cx: &mut Context<Self>,
     ) {
         if gear.new_window {
-            open_beside(window, self.projects.clone(), self.project_id(), true, cx);
+            let worktree = self
+                .shown_worktree(cx)
+                .map(|(_, worktree)| worktree.to_path_buf());
+            let projects = self.projects.clone();
+            open_beside(window, projects, self.project_id(), worktree, true, cx);
         } else if self.settings.is_some() {
             self.close_settings(window, cx);
         } else {
@@ -205,20 +217,42 @@ impl Pensive {
             .update(cx, |palette, cx| palette.set_keyword(Some(keyword), cx));
     }
 
-    /// Shows `project`, with a fresh view unless it's the one already shown.
+    /// Shows `project`'s main worktree.
     fn show_project(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let projects = self.projects.read(cx);
+        let Some(root) = projects
+            .project(project)
+            .map(|it| it.repository.root.clone())
+        else {
+            return;
+        };
+        self.show_worktree(project, root, window, cx);
+    }
+
+    /// Shows `project`'s worktree at `worktree`, with a fresh view unless it's the one already
+    /// shown.
+    fn show_worktree(
+        &mut self,
+        project: ProjectId,
+        worktree: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(feature = "mocks")]
         self.leave_mocks(cx);
         self.settings = None;
-        if self.project_id() != Some(project) {
+        if self.shown_worktree(cx) != Some((project, &worktree)) {
             let projects = self.projects.clone();
-            let view = cx.new(|cx| ProjectView::new(projects, project, window, cx));
+            let view = cx.new(|cx| ProjectView::new(projects, project, worktree, window, cx));
             self.project_gear = Some(cx.subscribe_in(&view, window, Self::use_gear));
+            if self.project_id() != Some(project) {
+                self.run_choice = 0;
+                self.projects.update(cx, |projects, cx| {
+                    projects.read_run_configs(project, cx).detach();
+                    projects.read_themes(project, cx).detach();
+                });
+            }
             self.project = Some((project, view));
-            self.run_choice = 0;
-            self.projects
-                .update(cx, |projects, cx| projects.read_run_configs(project, cx))
-                .detach();
         }
         if let Some((_, view)) = &self.project {
             window.focus(&view.focus_handle(cx), cx);
@@ -294,13 +328,29 @@ impl Pensive {
         match *event {
             PaletteEvent::Open {
                 project,
+                ref worktree,
                 new_window: true,
             } => {
-                open_beside(window, self.projects.clone(), Some(project), false, cx);
+                let worktree = worktree.clone();
+                open_beside(
+                    window,
+                    self.projects.clone(),
+                    Some(project),
+                    worktree,
+                    false,
+                    cx,
+                );
                 self.close_palette(window, cx);
             }
-            PaletteEvent::Open { project, .. } => {
-                self.show_project(project, window, cx);
+            PaletteEvent::Open {
+                project,
+                ref worktree,
+                ..
+            } => {
+                match worktree {
+                    Some(worktree) => self.show_worktree(project, worktree.clone(), window, cx),
+                    None => self.show_project(project, window, cx),
+                }
                 self.close_palette(window, cx);
             }
             PaletteEvent::OpenSettings { category } => {
@@ -313,13 +363,45 @@ impl Pensive {
                 self.close_palette(window, cx);
                 self.open_folder(window, cx);
             }
+            PaletteEvent::CheckOut {
+                project,
+                ref checkout,
+            } => self.check_out(project, checkout.clone(), window, cx),
             PaletteEvent::Commit => {
                 self.close_palette(window, cx);
                 if let Some((_, view)) = &self.project {
                     view.update(cx, |view, cx| view.focus_commit_message(window, cx));
                 }
             }
+            PaletteEvent::Sync(control) => {
+                self.close_palette(window, cx);
+                if let Some((_, view)) = &self.project {
+                    view.update(cx, |view, cx| view.sync(control, cx));
+                }
+            }
             PaletteEvent::Dismiss => self.close_palette(window, cx),
+        }
+    }
+
+    /// Checks out a branch in the worktree shown, or in `project`'s main worktree, which it shows,
+    /// when another project is shown.
+    fn check_out(
+        &mut self,
+        project: ProjectId,
+        checkout: Checkout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.shown_worktree(cx) {
+            Some((shown, worktree)) if shown == project => {
+                let worktree = worktree.to_path_buf();
+                self.show_worktree(project, worktree, window, cx);
+            }
+            _ => self.show_project(project, window, cx),
+        }
+        self.close_palette(window, cx);
+        if let Some((_, view)) = &self.project {
+            view.update(cx, |view, cx| view.check_out(checkout, cx));
         }
     }
 
@@ -402,6 +484,17 @@ impl Pensive {
         }
     }
 
+    fn shown_worktree<'a>(&self, cx: &'a App) -> Option<(ProjectId, &'a Path)> {
+        let (project, view) = self.project.as_ref()?;
+        Some((*project, view.read(cx).worktree()))
+    }
+
+    /// The branch checked out in the worktree shown, which the title bar names.
+    fn shown_branch(&self, cx: &App) -> Option<SharedString> {
+        let (project, worktree) = self.shown_worktree(cx)?;
+        self.projects.read(cx).branch(project, worktree).cloned()
+    }
+
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> TitleBar {
         let projects = self.projects.read(cx);
         let project = self.project_id().and_then(|id| {
@@ -409,7 +502,7 @@ impl Pensive {
             Some(TitleBarProject {
                 initial: project.initial(),
                 name: project.name.clone(),
-                branch: projects.current_branch(id).cloned(),
+                branch: self.shown_branch(cx),
             })
         });
         let has_project = project.is_some();
@@ -525,7 +618,9 @@ impl Pensive {
                     .flex_none()
                     .typeset(density.small)
                     .text_color(theme.colors.text_faint)
-                    .child("Ctrl K brings this palette back from anywhere in Pensive"),
+                    .children(shortcut(&OpenPalette, cx).map(|keys| {
+                        format!("{keys} brings this palette back from anywhere in Pensive")
+                    })),
             )
     }
 }
@@ -550,7 +645,7 @@ const MIN_SIZE: Size<Pixels> = size(px(720.), px(480.));
 
 /// Opens the app's first window on the landing screen.
 pub fn open_window(projects: Entity<Projects>, cx: &mut App) {
-    open_with(projects, None, false, first_window_bounds(cx), cx);
+    open_with(projects, None, None, false, first_window_bounds(cx), cx);
 }
 
 /// Opens a window on `project`, with Settings open in it if `settings`. It opens windowed on
@@ -559,11 +654,12 @@ fn open_beside(
     window: &Window,
     projects: Entity<Projects>,
     project: Option<ProjectId>,
+    worktree: Option<PathBuf>,
     settings: bool,
     cx: &mut App,
 ) {
     let bounds = WindowBounds::Windowed(windowed_bounds(window.display(cx).map(|d| d.id()), cx));
-    open_with(projects, project, settings, bounds, cx);
+    open_with(projects, project, worktree, settings, bounds, cx);
 }
 
 /// The first window fills the screen, and un-maximizing it gives the windowed size.
@@ -612,6 +708,7 @@ pub(crate) fn window_options(bounds: WindowBounds) -> WindowOptions {
 fn open_with(
     projects: Entity<Projects>,
     project: Option<ProjectId>,
+    worktree: Option<PathBuf>,
     settings: bool,
     bounds: WindowBounds,
     cx: &mut App,
@@ -619,6 +716,9 @@ fn open_with(
     cx.open_window(window_options(bounds), |window, cx| {
         cx.new(|cx| {
             let mut pensive = Pensive::new(projects, project, window, cx);
+            if let (Some(project), Some(worktree)) = (project, worktree) {
+                pensive.show_worktree(project, worktree, window, cx);
+            }
             if settings {
                 pensive.open_settings(window, cx);
             }
@@ -630,6 +730,11 @@ fn open_with(
 
 impl Render for Pensive {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Settings and the theme follow this window's project for as long as it draws.
+        self.project_id()
+            .map_or(Scope::Everywhere, |id| Scope::Project(id.0))
+            .read(cx);
+        theme::install(cx);
         window.set_rem_size(theme::rem_size(cx));
         #[cfg(feature = "mocks")]
         let mocks = self.mocks.as_ref().map(|mode| mode.render(window, cx));
@@ -745,6 +850,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn each_window_draws_with_its_own_projects_theme(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            settings::Settings::load_project(HARBOR.0, "theme = \"pensive-paper\"\n", cx);
+            theme::apply(cx);
+        });
+        let projects = cx.new(|_| model::fixtures::projects());
+        let mut window_on = |project| {
+            let projects = projects.clone();
+            let window =
+                cx.add_window(move |window, cx| Pensive::new(projects, Some(project), window, cx));
+            VisualTestContext::from_window(window.into(), cx)
+        };
+        let (mut harbor, mut pensive) = (window_on(HARBOR), window_on(model::fixtures::PENSIVE));
+        cx.run_until_parked();
+        let drawn_name = |window: &mut VisualTestContext| {
+            window.update(|window, _| window.refresh());
+            window.run_until_parked();
+            window.update(|_, cx| cx.theme().name.clone())
+        };
+        assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
+        assert_eq!(drawn_name(&mut pensive), "Pensive Dark");
+        assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
+    }
+
+    #[gpui::test]
     fn a_crumb_opens_the_palette_scoped_with_its_input_focused(cx: &mut TestAppContext) {
         let (view, cx) = pensive_window(cx);
         for (crumb, scope) in [
@@ -822,6 +953,83 @@ mod tests {
             pensive.palette.read(cx).keyword().cloned()
         });
         assert_eq!(keyword, Some(Keyword::Branch));
+    }
+
+    fn current_branch(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> Option<String> {
+        view.read_with(cx, |pensive, cx| {
+            let projects = pensive.projects.read(cx);
+            let branch = projects.current_branch(pensive.project_id()?)?;
+            Some(branch.to_string())
+        })
+    }
+
+    /// The palette on the pensive sample's branches and worktrees, with `query` typed.
+    fn search_pensive(view: &Entity<Pensive>, query: &str, cx: &mut VisualTestContext) {
+        let pensive = Keyword::Project(Some(model::fixtures::PENSIVE));
+        view.update_in(cx, |view, window, cx| {
+            view.open_palette_scoped(pensive, window, cx)
+        });
+        cx.simulate_input(query);
+    }
+
+    #[gpui::test]
+    fn picking_a_branch_checks_it_out(cx: &mut TestAppContext) {
+        let (view, cx) = pensive_window(cx);
+        assert_eq!(
+            current_branch(&view, cx).as_deref(),
+            Some("feat/command-palette")
+        );
+        search_pensive(&view, "master", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!palette_open(&view, cx));
+        assert_eq!(current_branch(&view, cx).as_deref(), Some("master"));
+    }
+
+    #[gpui::test]
+    fn picking_a_linked_worktree_shows_it_with_its_branch(cx: &mut TestAppContext) {
+        let (view, cx) = pensive_window(cx);
+        search_pensive(&view, "palette-scopes", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let worktree = view.read_with(cx, |pensive, cx| {
+            let (_, worktree) = pensive.shown_worktree(cx).unwrap();
+            worktree.to_path_buf()
+        });
+        assert_eq!(
+            worktree,
+            PathBuf::from("~/Projects/pensive-wt/palette-scopes")
+        );
+        let branch = view.read_with(cx, |pensive, cx| pensive.shown_branch(cx));
+        assert_eq!(branch.as_deref(), Some("feat/palette-scopes"));
+    }
+
+    #[gpui::test]
+    fn a_branch_is_created_in_the_linked_worktree_shown(cx: &mut TestAppContext) {
+        let (view, cx) = pensive_window(cx);
+        let main = current_branch(&view, cx);
+        search_pensive(&view, "palette-scopes", cx);
+        cx.simulate_keystrokes("enter");
+        search_pensive(&view, "feat/brand-new", cx);
+        cx.simulate_keystrokes(&secondary("n"));
+        cx.run_until_parked();
+        let branch = view.read_with(cx, |pensive, cx| pensive.shown_branch(cx));
+        assert_eq!(branch.as_deref(), Some("feat/brand-new"));
+        assert_eq!(
+            current_branch(&view, cx),
+            main,
+            "the main worktree changed branch"
+        );
+    }
+
+    #[gpui::test]
+    fn ctrl_n_creates_a_branch_named_after_the_query(cx: &mut TestAppContext) {
+        let (view, cx) = pensive_window(cx);
+        search_pensive(&view, "feat/brand-new", cx);
+        cx.simulate_keystrokes(&secondary("n"));
+        cx.run_until_parked();
+        assert!(!palette_open(&view, cx));
+        assert_eq!(current_branch(&view, cx).as_deref(), Some("feat/brand-new"));
     }
 
     #[gpui::test]
@@ -1006,7 +1214,7 @@ mod tests {
         browser.update(cx, |browser, cx| browser.select_subject("project", cx));
         // The last project mock is the Dense one, which changes the density for the whole app.
         // Right stops at the last mock, however many there are.
-        cx.simulate_keystrokes(&["right"; 20].join(" "));
+        cx.simulate_keystrokes(&["right"; 40].join(" "));
         cx.simulate_keystrokes("enter");
         assert_eq!(mocks(cx), Some(true));
         assert_ne!(row_height(cx), calm);

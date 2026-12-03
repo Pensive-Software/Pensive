@@ -1,8 +1,8 @@
 //! A `GitBackend` that answers from the sample repositories instead of running Git, and keeps
-//! saved files, staging and commits in memory.
+//! saved files, staging, commits, branches and what's been pushed and pulled in memory.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -12,8 +12,9 @@ use gpui::SharedString;
 
 use super::changes;
 use crate::{
-    Changes, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions, FixtureGap,
-    GitBackend, PROJECT_FILE, Repository, Source, Version, WorktreeFiles,
+    Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus, FileVersions,
+    FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source, Upstream, Version,
+    WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -33,9 +34,24 @@ name = "mocks"
 command = "cargo mocks"
 "#;
 
+const SAMPLE_THEME_FILE: &str = ".pensive/themes/team-dusk.toml";
+
+/// A theme the pensive sample shares, in `SAMPLE_THEME_FILE`.
+pub const SAMPLE_PROJECT_THEME: &str = r##"# The team's theme, shared in the repository.
+extends = "pensive-dark"
+
+[palette]
+gray_1 = "#11131a"
+gray_2 = "#161925"
+gray_3 = "#1d2130"
+blue = "#7aa2f7"
+purple = "#bb9af7"
+"##;
+
 #[derive(Debug)]
 pub struct FakeGit {
-    repositories: Vec<Repository>,
+    /// The samples, with the branches created and checked out since.
+    repositories: Mutex<Vec<Repository>>,
     /// Whether the main worktrees have the sample changes. Without them nothing has changed.
     sample_changes: bool,
     /// Files written in the main worktrees, over the samples.
@@ -46,6 +62,12 @@ pub struct FakeGit {
     commits: Mutex<HashMap<PathBuf, Vec<MadeCommit>>>,
     /// Each main worktree's uncommitted files since its last commit, in place of the samples'.
     uncommitted: Mutex<HashMap<PathBuf, Vec<FileChange>>>,
+    /// The commits each main worktree has pushed, which its upstream then has.
+    pushed: Mutex<HashMap<PathBuf, HashSet<SharedString>>>,
+    /// Main worktrees pulled since their samples, which leaves them behind by nothing.
+    pulled: Mutex<HashSet<PathBuf>>,
+    /// Project ids kept in each repository's Git config, by its root.
+    project_ids: Mutex<HashMap<PathBuf, String>>,
 }
 
 /// A commit made in a main worktree, with each of its files' versions as committed.
@@ -58,15 +80,20 @@ struct MadeCommit {
 impl Default for FakeGit {
     fn default() -> Self {
         Self {
-            repositories: super::repositories()
-                .into_iter()
-                .map(|(repository, _)| repository)
-                .collect(),
+            repositories: Mutex::new(
+                super::repositories()
+                    .into_iter()
+                    .map(|(repository, _)| repository)
+                    .collect(),
+            ),
             sample_changes: true,
             saved: Mutex::default(),
             staged: Mutex::default(),
             commits: Mutex::default(),
             uncommitted: Mutex::default(),
+            pushed: Mutex::default(),
+            pulled: Mutex::default(),
+            project_ids: Mutex::default(),
         }
     }
 }
@@ -86,6 +113,16 @@ impl FakeGit {
         } else {
             Err(FixtureGap(format!("{} has no sample versions", path.display())).into())
         }
+    }
+
+    /// Refuses, as Git does, to change branch while a merge is left to finish.
+    fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
+        let changes = self.changes(worktree, 0)?;
+        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
+        if changes.uncommitted.iter().any(conflicted) {
+            bail!("a merge is left to finish");
+        }
+        Ok(())
     }
 
     /// The versions of the file at `path` in the commit with `sha`, if it was made here, with
@@ -117,7 +154,10 @@ impl FakeGit {
 
 impl GitBackend for FakeGit {
     fn repository(&self, path: &Path) -> Result<Repository> {
-        self.repositories
+        let mut repository = self
+            .repositories
+            .lock()
+            .expect("not poisoned")
             .iter()
             .find(|repository| {
                 repository
@@ -127,12 +167,25 @@ impl GitBackend for FakeGit {
             })
             .cloned()
             .ok_or_else(|| {
-                FixtureGap(format!("{} is not in a sample repository", path.display())).into()
-            })
+                FixtureGap(format!("{} is not in a sample repository", path.display()))
+            })?;
+        repository.identity.id = self
+            .project_ids
+            .lock()
+            .unwrap()
+            .get(&repository.root)
+            .cloned();
+        Ok(repository)
     }
 
-    /// The sample changes in a main worktree, as committed and staged since, and none in a
-    /// linked worktree.
+    fn set_project_id(&self, path: &Path, id: &str) -> Result<()> {
+        let root = self.repository(path)?.root;
+        self.project_ids.lock().unwrap().insert(root, id.into());
+        Ok(())
+    }
+
+    /// The sample changes in a main worktree, as committed, staged, pushed and pulled since, and
+    /// none in a linked worktree.
     fn changes(&self, worktree: &Path, earlier: usize) -> Result<Changes> {
         self.repository(worktree)?;
         let samples = changes::changes_in(worktree).filter(|_| self.sample_changes);
@@ -146,6 +199,20 @@ impl GitBackend for FakeGit {
         }
         if let Some(left) = self.uncommitted.lock().expect("not poisoned").get(worktree) {
             changes.uncommitted = left.clone();
+        }
+        if let Some(pushed) = self.pushed.lock().expect("not poisoned").get(worktree) {
+            for commit in &mut changes.commits {
+                commit.pushed |= pushed.contains(&commit.sha);
+            }
+            changes.upstream.get_or_insert(Upstream {
+                remote: "origin".into(),
+                behind: 0,
+            });
+        }
+        if self.pulled.lock().expect("not poisoned").contains(worktree)
+            && let Some(upstream) = &mut changes.upstream
+        {
+            upstream.behind = 0;
         }
         // Git lists an unstaged rename as its old path deleted and its new path untracked. This
         // keeps it one renamed file.
@@ -205,12 +272,35 @@ impl GitBackend for FakeGit {
         if let Some(text) = self.saved.lock().expect("not poisoned").get(&entry) {
             return Ok(Version::Text(text.clone()));
         }
+        if worktree == Path::new(super::PENSIVE_ROOT) && path == Path::new(SAMPLE_THEME_FILE) {
+            return Ok(Version::Text(SAMPLE_PROJECT_THEME.into()));
+        }
         let key = FileKey {
             source: Source::Uncommitted,
             path: path.to_path_buf(),
         };
         Ok(changes::versions(worktree, &key, None)
             .map_or(Version::Missing, |versions| versions.new))
+    }
+
+    /// The files saved in `folder`, and the pensive sample's shared theme unless it was saved over.
+    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<(String, String)>> {
+        self.repository(worktree)?;
+        let saved = self.saved.lock().expect("not poisoned");
+        let mut files: BTreeMap<String, String> = saved
+            .iter()
+            .filter(|((saved_in, path), _)| saved_in == worktree && path.parent() == Some(folder))
+            .filter_map(|((_, path), text)| {
+                let name = path.file_name()?.to_str()?.strip_suffix(".toml")?;
+                Some((name.to_owned(), text.clone()))
+            })
+            .collect();
+        if worktree == Path::new(super::PENSIVE_ROOT) && folder == Path::new(PROJECT_THEMES) {
+            files
+                .entry("team-dusk".into())
+                .or_insert_with(|| SAMPLE_PROJECT_THEME.into());
+        }
+        Ok(files.into_iter().collect())
     }
 
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()> {
@@ -304,6 +394,81 @@ impl GitBackend for FakeGit {
             .lock()
             .expect("not poisoned")
             .insert(worktree, left);
+        Ok(())
+    }
+
+    /// The samples' remotes have nothing new.
+    fn fetch(&self, worktree: &Path) -> Result<()> {
+        self.repository(worktree).map(drop)
+    }
+
+    fn pull(&self, worktree: &Path) -> Result<()> {
+        let changes = self.changes(worktree, 0)?;
+        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
+        if changes.uncommitted.iter().any(conflicted) {
+            bail!("a merge is left to finish");
+        }
+        if changes.upstream.is_none() {
+            bail!("the branch has no upstream to pull from");
+        }
+        self.pulled
+            .lock()
+            .expect("not poisoned")
+            .insert(worktree.to_path_buf());
+        Ok(())
+    }
+
+    fn push(&self, worktree: &Path) -> Result<()> {
+        let changes = self.changes(worktree, 0)?;
+        self.pushed
+            .lock()
+            .expect("not poisoned")
+            .entry(worktree.to_path_buf())
+            .or_default()
+            .extend(changes.commits.into_iter().map(|commit| commit.sha));
+        Ok(())
+    }
+
+    /// The worktree keeps its sample changes whichever branch it's on.
+    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()> {
+        self.refuse_mid_merge(worktree)?;
+        let mut repositories = self.repositories.lock().expect("not poisoned");
+        let Repository {
+            worktrees,
+            branches,
+            ..
+        } = repositories
+            .iter_mut()
+            .find(|repository| repository.worktrees.iter().any(|it| it.path == worktree))
+            .ok_or_else(|| FixtureGap(format!("{} has no sample", worktree.display())))?;
+        let (here, elsewhere): (Vec<_>, Vec<_>) =
+            worktrees.iter_mut().partition(|it| it.path == worktree);
+        let here = here.into_iter().next().expect("found above");
+        let branch = match checkout {
+            Checkout::Existing(name) => {
+                if !branches.iter().any(|it| it.name == *name) {
+                    bail!("there's no branch named {name}");
+                }
+                if let Some(other) = elsewhere.iter().find(|it| it.branch.as_ref() == Some(name)) {
+                    bail!("{name} is checked out at {}", other.path.display());
+                }
+                name
+            }
+            Checkout::New(name) => {
+                if name.is_empty() || name.contains(char::is_whitespace) {
+                    bail!("{name:?} isn't a valid branch name");
+                }
+                if branches.iter().any(|it| it.name == *name) {
+                    bail!("a branch named {name} already exists");
+                }
+                branches.push(Branch {
+                    name: name.clone(),
+                    last_commit: here.last_change,
+                });
+                name
+            }
+        };
+        here.branch = Some(branch.clone());
         Ok(())
     }
 }

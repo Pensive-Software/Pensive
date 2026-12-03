@@ -1,14 +1,20 @@
 //! Pensive's own commands, as the palette lists them.
 
 use components::IconName;
-use gpui::SharedString;
+use gpui::{Keymap, SharedString};
 
 use super::{Action, Keyword};
+use crate::{
+    project::Control,
+    root::{OpenFolder, OpenSettings, SwitchBranch},
+    shortcut::shortcut_in,
+};
 
 pub(crate) struct Command {
     pub icon: IconName,
     pub name: SharedString,
-    pub kbd: Option<&'static str>,
+    /// The keys bound to it, read from the keymap.
+    pub kbd: Option<SharedString>,
     pub group: &'static str,
     pub action: Action,
 }
@@ -28,11 +34,14 @@ pub(crate) enum Listed {
 
 /// The commands available with this project open, or on the landing screen without one. Most
 /// answer with a notice until their feature lands.
-pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Command)> {
-    let command = |icon, name: &str, kbd, group, action| Command {
+pub(crate) fn commands(
+    current_branch: Option<&SharedString>,
+    keymap: &Keymap,
+) -> Vec<(Listed, Command)> {
+    let command = |icon, name: &str, keys: Option<&dyn gpui::Action>, group, action| Command {
         icon,
         name: name.to_string().into(),
-        kbd,
+        kbd: keys.and_then(|keys| shortcut_in(keymap, keys)),
         group,
         action,
     };
@@ -44,7 +53,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
                 command(
                     IconName::GitBranch,
                     "Switch branch…",
-                    Some("Ctrl B"),
+                    Some(&SwitchBranch),
                     "Git",
                     Action::Narrow(Keyword::Branch),
                 ),
@@ -76,7 +85,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
                     "Fetch",
                     None,
                     "Git",
-                    Action::NotWired("Fetch"),
+                    Action::Sync(Control::Fetch),
                 ),
             ),
             (
@@ -86,7 +95,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
                     "Pull",
                     None,
                     "Git",
-                    Action::NotWired("Pull"),
+                    Action::Sync(Control::Pull),
                 ),
             ),
             (
@@ -96,7 +105,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
                     "Push",
                     None,
                     "Git",
-                    Action::NotWired("Push"),
+                    Action::Sync(Control::Push),
                 ),
             ),
             (
@@ -132,7 +141,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
             command(
                 IconName::Folder,
                 "Open folder…",
-                Some("Ctrl O"),
+                Some(&OpenFolder),
                 "Projects",
                 Action::OpenFolder,
             ),
@@ -146,7 +155,7 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
             command(
                 IconName::Download,
                 "Clone repository…",
-                Some("Ctrl Shift O"),
+                None,
                 "Projects",
                 Action::NotWired("Clone"),
             ),
@@ -166,11 +175,38 @@ pub(crate) fn commands(current_branch: Option<&SharedString>) -> Vec<(Listed, Co
             command(
                 IconName::Settings,
                 "Settings",
-                Some("Ctrl ,"),
+                Some(&OpenSettings),
                 "Pensive",
                 Action::OpenSettings,
             ),
         ),
     ]);
     commands
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn commands_name_only_the_keys_bound_to_them(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let keymap = cx.update(|cx| cx.key_bindings());
+        let keymap = keymap.borrow();
+        let commands = commands(Some(&"main".into()), &keymap);
+        let kbd = |name: &str| {
+            let (_, command) = commands.iter().find(|(_, it)| it.name == name).unwrap();
+            command.kbd.clone()
+        };
+        let main = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        assert_eq!(kbd("Switch branch…"), Some(format!("{main} B").into()));
+        assert_eq!(kbd("Settings"), Some(format!("{main} ,").into()));
+        assert_eq!(kbd("Clone repository…"), None, "nothing binds Clone");
+    }
 }

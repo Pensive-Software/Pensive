@@ -44,7 +44,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
         })),
         size(Mock::new("theme", "override", |_, cx| {
             let mut themes = UserThemes::default();
-            themes.load([("sample".into(), SAMPLE_THEME.into())]);
+            themes.load([("sample".into(), SAMPLE_THEME.into())], None);
             cx.set_global(Theme::named("sample", &themes).0);
             mock::element_view(cx, || ThemeGallery.into_any_element())
         })),

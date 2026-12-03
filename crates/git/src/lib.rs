@@ -1,11 +1,13 @@
 //! A `GitBackend` that runs the `git` command line.
 
 mod changes;
+mod checkout;
 mod command;
 mod commit;
 mod files;
 mod find;
 mod parse;
+mod remote;
 mod staging;
 
 use std::{
@@ -17,11 +19,49 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, FileKey, FileVersions, GitBackend, Repository, Version, Worktree,
-    WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, Version,
+    Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
+
+/// The key in a repository's Git config that holds its project id.
+const PROJECT_ID: &str = "pensive.project";
+
+/// What tells the repository at `root` apart. Each part Git can't give is left out: a missing id,
+/// no commits yet, or no remotes.
+fn identity(git: &GitCli, root: &Path) -> Identity {
+    let text = |args: &[&str]| {
+        git.git(root, args)
+            .ok()
+            .map(|output| String::from_utf8_lossy(&output).into_owned())
+    };
+    let id = text(&["config", "--local", "--get", PROJECT_ID])
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty());
+    let shallow = text(&["rev-parse", "--is-shallow-repository"])
+        .is_some_and(|shallow| shallow.trim() == "true");
+    let first_commits = match shallow {
+        true => Vec::new(),
+        false => text(&["rev-list", "--max-parents=0", "HEAD"])
+            .map(|commits| commits.lines().map(String::from).collect())
+            .unwrap_or_default(),
+    };
+    let remotes = text(&["config", "--get-regexp", r"^remote\..*\.url$"])
+        .map(|remotes| {
+            remotes
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .map(|(_, url)| model::remote_key(url))
+                .collect()
+        })
+        .unwrap_or_default();
+    Identity {
+        id,
+        first_commits,
+        remotes,
+    }
+}
 use crate::{find::Finder, parse::ListedWorktree};
 
 /// Runs the `git` command line, with the Git it finds on first use.
@@ -45,8 +85,14 @@ impl GitBackend for GitCli {
         Ok(Repository {
             worktrees: worktrees(self, &root, listed)?,
             branches: branches(self, &root)?,
+            identity: identity(self, &root),
             root,
         })
+    }
+
+    fn set_project_id(&self, path: &Path, id: &str) -> Result<()> {
+        self.git(path, &["config", "--local", PROJECT_ID, id])?;
+        Ok(())
     }
 
     fn changes(&self, worktree: &Path, earlier: usize) -> Result<Changes> {
@@ -74,12 +120,32 @@ impl GitBackend for GitCli {
         changes::write_file(worktree, path, text)
     }
 
+    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<(String, String)>> {
+        files::toml_files(&worktree.join(folder))
+    }
+
     fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()> {
         staging::set_staged(self, worktree, paths, staged)
     }
 
     fn commit(&self, worktree: &Path, message: &str) -> Result<()> {
         commit::commit(self, worktree, message)
+    }
+
+    fn fetch(&self, worktree: &Path) -> Result<()> {
+        remote::fetch(self, worktree)
+    }
+
+    fn pull(&self, worktree: &Path) -> Result<()> {
+        remote::pull(self, worktree)
+    }
+
+    fn push(&self, worktree: &Path) -> Result<()> {
+        remote::push(self, worktree)
+    }
+
+    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()> {
+        checkout::check_out(self, worktree, checkout)
     }
 }
 
@@ -634,6 +700,24 @@ mod tests {
         assert_eq!(mode & 0o777, 0o755);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn toml_files_follow_links_and_leave_out_what_cant_be_read() {
+        let repo = Repo::new();
+        repo.write("shared/b.toml", "b\n");
+        repo.write("shared/notes.md", "no\n");
+        repo.write("shared/folder.toml/inside.toml", "no\n");
+        repo.write("elsewhere", "a\n");
+        let folder = repo.path().join("shared");
+        fs::write(folder.join("bad.toml"), [0xff]).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", folder.join("a.toml")).unwrap();
+        let files = GitCli::from_env()
+            .toml_files(&repo.path(), Path::new("shared"))
+            .unwrap();
+        let expected = [("a", "a\n"), ("b", "b\n")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(files, expected);
+    }
+
     #[test]
     fn staging_takes_paths_with_glob_characters_literally() {
         let repo = Repo::new();
@@ -715,12 +799,60 @@ mod tests {
         repo.run(&["rm", "-q", "deleted_in_commit.rs"]);
         repo.commit_all("delete");
         repo.run(&["worktree", "add", "-q", "-b", "feat", "../linked"]);
+        repo.run(&["init", "-q", "--bare", "../remote.git"]);
+        repo.run(&["remote", "add", "origin", "../remote.git"]);
         repo.write("modified.rs", "a\nB\n");
         fs::remove_file(repo.path().join("deleted.rs")).unwrap();
         repo.write("new.rs", "new\n");
         repo.run(&["mv", "renamed.rs", "moved.rs"]);
         repo.write("moved.rs", "four\nfive\nsix\nseven\n");
         model::fixtures::contract::git(&GitCli::from_env(), &repo.path());
+    }
+
+    #[test]
+    fn a_pull_refuses_a_branch_that_has_diverged_from_its_upstream() {
+        let repo = Repo::new();
+        repo.write("file", "one\n");
+        repo.commit_all("first");
+        repo.run(&[
+            "init",
+            "-q",
+            "--bare",
+            "--initial-branch=main",
+            "../remote.git",
+        ]);
+        repo.run(&["remote", "add", "origin", "../remote.git"]);
+        let cli = GitCli::from_env();
+        cli.push(&repo.path()).unwrap();
+        repo.run(&["clone", "-q", "../remote.git", "../other"]);
+        repo.run(&[
+            "-C",
+            "../other",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "theirs",
+        ]);
+        repo.run(&["-C", "../other", "push", "-q"]);
+        repo.commit_all_empty("ours");
+        // A setting that would otherwise rebase the branch onto theirs.
+        repo.run(&["config", "pull.rebase", "true"]);
+        cli.fetch(&repo.path()).unwrap();
+        assert_eq!(repo.changes().upstream.unwrap().behind, 1);
+
+        assert!(cli.pull(&repo.path()).is_err());
+        // Neither merged nor rebased: the upstream's commit is still only theirs.
+        assert_eq!(repo.changes().upstream.unwrap().behind, 1);
+    }
+
+    #[test]
+    fn pushing_without_a_remote_says_so() {
+        let repo = Repo::new();
+        repo.write("file", "one\n");
+        repo.commit_all("first");
+        let error = GitCli::from_env().push(&repo.path()).unwrap_err();
+        assert!(error.to_string().contains("no remote"), "{error}");
     }
 
     #[test]

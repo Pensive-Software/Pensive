@@ -26,6 +26,12 @@ pub struct Mock {
     /// Whether `cargo mocks --matrix` renders it.
     pub in_matrix: bool,
     content: Content,
+    /// What the app sets up at start that the mock needs, such as key bindings.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "the browser has no headless renderer to set up")
+    )]
+    setup: Option<fn(&mut App)>,
 }
 
 #[derive(Clone)]
@@ -61,6 +67,7 @@ impl Mock {
             size: size(px(960.), px(640.)),
             in_matrix: false,
             content,
+            setup: None,
         }
     }
 
@@ -77,6 +84,15 @@ impl Mock {
     pub fn in_matrix(self) -> Self {
         Self {
             in_matrix: true,
+            ..self
+        }
+    }
+
+    /// Runs `setup` on the fresh app a headless render starts with, before building the mock.
+    /// A running app has already set itself up, so the mock browser skips it.
+    pub fn with_setup(self, setup: fn(&mut App)) -> Self {
+        Self {
+            setup: Some(setup),
             ..self
         }
     }
@@ -114,6 +130,9 @@ impl Mock {
     }
 
     fn frame(&self, window: &mut Window, cx: &mut App) -> gpui::Entity<headless::Frame> {
+        if let Some(setup) = self.setup {
+            setup(cx);
+        }
         let view = self.build(window, cx);
         cx.new(|_| headless::Frame(view))
     }

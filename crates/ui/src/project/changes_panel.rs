@@ -16,7 +16,10 @@ use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
 use super::{Control, EARLIER_FOLDED, FileLayout, ProjectView, Source, files::FileRow};
-use crate::{PANEL, list_splice::splice_keyed, notices, view_callback, view_callback_with};
+use crate::{
+    PANEL, list_splice::splice_keyed, notices, shortcut::shortcut, view_callback,
+    view_callback_with,
+};
 
 /// How far past the panel the timeline lays out rows, so scrolling doesn't show gaps.
 #[expect(
@@ -301,10 +304,12 @@ impl ProjectView {
     fn header(&self, changes: &Changes, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let density = cx.density();
-        let (behind, ahead) = match &changes.upstream {
-            Some(upstream) => (upstream.behind, changes.ahead_of_upstream()),
-            None => (0, 0),
-        };
+        // A branch with no upstream yet has every commit to push.
+        let behind = changes
+            .upstream
+            .as_ref()
+            .map_or(0, |upstream| upstream.behind);
+        let ahead = changes.ahead_of_upstream();
         div()
             .flex()
             .flex_none()
@@ -337,7 +342,9 @@ impl ProjectView {
                 self.with_notice(
                     Control::Fetch,
                     IconButton::new("fetch", IconName::RefreshCw)
-                        .on_click(self.on_use(Control::Fetch, cx)),
+                        .tooltip("Fetch")
+                        .busy(self.is_running(Control::Fetch))
+                        .on_click(self.on_sync(Control::Fetch, cx)),
                 ),
             )
             .when(behind > 0, |header| {
@@ -347,7 +354,8 @@ impl ProjectView {
                         Button::new("pull", behind.to_string())
                             .icon(IconName::ArrowDownToLine)
                             .small()
-                            .on_click(self.on_use(Control::Pull, cx)),
+                            .busy(self.is_running(Control::Pull))
+                            .on_click(self.on_sync(Control::Pull, cx)),
                     ),
                 )
             })
@@ -358,10 +366,19 @@ impl ProjectView {
                         Button::new("push", ahead.to_string())
                             .icon(IconName::ArrowUpFromLine)
                             .small()
-                            .on_click(self.on_use(Control::Push, cx)),
+                            .busy(self.is_running(Control::Push))
+                            .on_click(self.on_sync(Control::Push, cx)),
                     ),
                 )
             })
+    }
+
+    fn on_sync(
+        &self,
+        control: Control,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&mut Window, &mut App) + 'static {
+        view_callback(cx, move |this: &mut Self, _, cx| this.sync(control, cx))
     }
 
     pub(super) fn on_use(
@@ -621,7 +638,7 @@ impl ProjectView {
         let colors = &cx.theme().colors;
         let density = cx.density();
         let staged = changes.staged_count();
-        let committing = self.committing.is_some();
+        let committing = self.is_running(Control::Commit);
         let label = match staged {
             _ if committing => "Committing…".to_string(),
             0 => "Nothing staged".to_string(),
@@ -655,7 +672,7 @@ impl ProjectView {
                         Control::Commit,
                         Button::new("commit", label)
                             .style(ButtonStyle::Outline)
-                            .shortcut("Ctrl Enter")
+                            .when_some(shortcut(&super::CommitStaged, cx), Button::shortcut)
                             .disabled(staged == 0 && !committing)
                             .busy(committing)
                             .on_click(|window: &mut Window, cx| {

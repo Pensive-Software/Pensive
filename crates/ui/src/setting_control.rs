@@ -5,30 +5,35 @@ use components::{
 };
 use gpui::{AnyElement, App, IntoElement, PathPromptOptions};
 use model::{Notice, Notices, Origin};
-use settings::{AnySetting, ControlState};
+use settings::{AnySetting, ControlState, Scope, Settings};
 use strum::VariantArray;
 
-/// The control for `setting`. Using it changes the setting, and so does the wheel once the
-/// pointer rests on a control with ordered values.
+/// The control for `setting`, whose `state` was read in `shown`. Using it changes the setting in
+/// `scope`, and so does the wheel once the pointer rests on a control with ordered values.
 pub(crate) fn setting_control(
     setting: &'static dyn AnySetting,
     state: &ControlState,
+    shown: Scope,
+    scope: Scope,
 ) -> AnyElement {
+    let edit = move |cx: &mut App, change: &dyn Fn(&mut App)| {
+        shown.while_reading(cx, |cx| Settings::edit_in(scope, cx, change))
+    };
     let id = setting.key();
     let control = match state {
         ControlState::Toggle(on) => {
             return Toggle::new(id, *on)
-                .on_change(move |_, _, cx| setting.step(1, cx))
+                .on_change(move |_, _, cx| edit(cx, &|cx| setting.step(1, cx)))
                 .into_any_element();
         }
         ControlState::Folder { label } => {
             return FolderField::new(id, label.clone())
-                .on_click(move |_, cx| pick_folder(setting, cx))
+                .on_click(move |_, cx| pick_folder(setting, shown, scope, cx))
                 .into_any_element();
         }
         ControlState::Segmented { labels, selected } => {
             SegmentedControl::new(id, labels.clone(), *selected)
-                .on_select(move |index, _, cx| setting.choose(index, cx))
+                .on_select(move |index, _, cx| edit(cx, &|cx| setting.choose(index, cx)))
                 .into_any_element()
         }
         ControlState::Select {
@@ -46,8 +51,8 @@ pub(crate) fn setting_control(
                     .filter_map(|(icon, label)| Some((icon_named(icon)?, label.clone())))
                     .collect(),
             )
-            .on_choose(move |index, _, cx| setting.choose(index, cx))
-            .on_action(move |index, _, cx| setting.run_action(index, cx))
+            .on_choose(move |index, _, cx| edit(cx, &|cx| setting.choose(index, cx)))
+            .on_action(move |index, _, cx| edit(cx, &|cx| setting.run_action(index, cx)))
             .into_any_element(),
         ControlState::Stepper {
             label,
@@ -55,11 +60,11 @@ pub(crate) fn setting_control(
             can_increase,
         } => Stepper::new(id, label.clone())
             .limits(*can_decrease, *can_increase)
-            .on_step(move |step, _, cx| setting.step_clamped(step, cx))
+            .on_step(move |step, _, cx| edit(cx, &|cx| setting.step_clamped(step, cx)))
             .into_any_element(),
     };
     ScrollToChange::new(id, control)
-        .on_step(move |step, _, cx| setting.step_clamped(step, cx))
+        .on_step(move |step, _, cx| edit(cx, &|cx| setting.step_clamped(step, cx)))
         .into_any_element()
 }
 
@@ -71,9 +76,14 @@ fn icon_named(name: &str) -> Option<IconName> {
         .find(|icon| <&str>::from(*icon) == name)
 }
 
-/// Asks for a folder with the system's dialog, then sets `setting` to it. Closing the dialog
-/// leaves the setting as it was.
-pub(crate) fn pick_folder(setting: &'static dyn AnySetting, cx: &mut App) {
+/// Asks for a folder with the system's dialog, then sets `setting` to it in `scope`, as read in
+/// `shown`. Closing the dialog leaves the setting as it was.
+pub(crate) fn pick_folder(
+    setting: &'static dyn AnySetting,
+    shown: Scope,
+    scope: Scope,
+    cx: &mut App,
+) {
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
@@ -92,7 +102,11 @@ pub(crate) fn pick_folder(setting: &'static dyn AnySetting, cx: &mut App) {
             Err(_) => None,
         };
         if let Some(folder) = folder {
-            cx.update(|cx| setting.pick_folder(folder, cx));
+            cx.update(|cx| {
+                shown.while_reading(cx, |cx| {
+                    Settings::edit_in(scope, cx, |cx| setting.pick_folder(folder, cx))
+                })
+            });
         }
     })
     .detach();
@@ -123,9 +137,12 @@ mod tests {
 
     impl Render for Row {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(setting_control(&CACHE, &CACHE.state(cx)))
+            div().size_full().child(setting_control(
+                &CACHE,
+                &CACHE.state(cx),
+                Scope::Everywhere,
+                Scope::Everywhere,
+            ))
         }
     }
 

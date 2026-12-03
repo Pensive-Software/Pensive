@@ -7,16 +7,18 @@ use futures::{StreamExt, executor::block_on};
 use text::{Rope, SourceId, SourceStamp, TextSnapshot};
 
 use crate::{
-    ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus, FileVersions,
+    Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus, FileVersions,
     GitBackend, LanguageServerBackend, Source, Staging, Started, Version,
 };
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
-/// is one. The checks write a file, change what's staged and commit.
+/// is one. Its repository needs a remote to push to. The checks write a file, change what's
+/// staged, commit, push, and create and switch branches.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
+    every_worktree_reads_the_project_id(backend, worktree);
     a_written_file_reads_back(backend, worktree);
     uncommitted_versions_match_the_files(backend, worktree);
     commit_versions_match_the_changes(backend, worktree);
@@ -24,6 +26,10 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     staging_shows_in_the_changes(backend, worktree);
     files_are_what_is_on_disk(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
+    the_upstream_has_every_commit_after_a_push(backend, worktree);
+    a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
+    // Last, as the files it writes stay.
+    a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
@@ -32,6 +38,7 @@ pub fn config(backend: &dyn ConfigBackend) {
     nothing_stored_reads_as_empty(backend);
     written_settings_read_back(backend);
     a_written_theme_reads_back_and_is_never_replaced(backend);
+    a_project_file_is_replaced_by_each_write(backend);
 }
 
 /// Checks `backend`'s server `provider` on the worktree at `worktree`, opening `path` in it with
@@ -131,6 +138,28 @@ fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
     for listed in &repository.worktrees {
         let root = backend.repository(&listed.path).unwrap().root;
         assert_eq!(root, repository.root, "from {}", listed.path.display());
+    }
+}
+
+fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, worktree: &Path) {
+    let listed = |folder: &str| backend.toml_files(worktree, Path::new(folder)).unwrap();
+    assert_eq!(listed("no-such-folder"), []);
+    for text in ["b = 1\n", "a = 2\n"] {
+        for file in ["listed.toml", "listed.txt"] {
+            backend.write_file(worktree, Path::new(file), text).unwrap();
+        }
+        assert_eq!(listed(""), [("listed".to_string(), text.to_string())]);
+    }
+}
+
+fn every_worktree_reads_the_project_id(backend: &dyn GitBackend, worktree: &Path) {
+    let repository = backend.repository(worktree).unwrap();
+    assert!(!repository.identity.first_commits.is_empty());
+    let linked = &repository.worktrees[1].path;
+    backend.set_project_id(linked, "7f3a9c2e").unwrap();
+    for path in [worktree, linked] {
+        let id = backend.repository(path).unwrap().identity.id;
+        assert_eq!(id.as_deref(), Some("7f3a9c2e"), "from {}", path.display());
     }
 }
 
@@ -276,6 +305,75 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
     assert_staged(&after.uncommitted, |_| false);
 }
 
+/// After a fetch and a push, the branch has an upstream with every commit. A pull then leaves
+/// nothing behind, unless a merge is left to finish, when it's refused.
+fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree: &Path) {
+    backend.fetch(worktree).unwrap();
+    backend.push(worktree).unwrap();
+    let changes = backend.changes(worktree, 0).unwrap();
+    assert!(changes.upstream.is_some(), "the push set up no upstream");
+    assert_eq!(changes.ahead_of_upstream(), 0, "commits left unpushed");
+    let conflicted = changes
+        .uncommitted
+        .iter()
+        .any(|file| file.status() == FileStatus::Conflicted);
+    let pulled = backend.pull(worktree);
+    if conflicted {
+        assert!(pulled.is_err(), "pulled with a merge left to finish");
+        return;
+    }
+    pulled.unwrap();
+    let upstream = backend.changes(worktree, 0).unwrap().upstream.unwrap();
+    assert_eq!(upstream.behind, 0, "the pull left commits behind");
+}
+
+/// A new branch is checked out where it starts, and switching back returns to the first one. A
+/// taken name and a branch checked out in another worktree are refused, and so is any change of
+/// branch while a merge is left to finish.
+fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, worktree: &Path) {
+    let branch = || {
+        let repository = backend.repository(worktree).unwrap();
+        repository.worktrees[0].branch.clone()
+    };
+    let first = branch().expect("the worktree is on a branch");
+    let conflicted = backend
+        .changes(worktree, 0)
+        .unwrap()
+        .uncommitted
+        .iter()
+        .any(|file| file.status() == FileStatus::Conflicted);
+    let new = Checkout::New("contract/new".into());
+    let created = backend.check_out(worktree, &new);
+    if conflicted {
+        assert!(
+            created.is_err(),
+            "changed branch with a merge left to finish"
+        );
+        return;
+    }
+    created.unwrap();
+    assert_eq!(branch().as_deref(), Some("contract/new"));
+    assert!(
+        backend.check_out(worktree, &new).is_err(),
+        "created a branch whose name is taken"
+    );
+    let repository = backend.repository(worktree).unwrap();
+    let linked = repository.worktrees[1].branch.clone();
+    let linked = linked.expect("the linked worktree is on a branch");
+    assert!(
+        backend
+            .check_out(worktree, &Checkout::Existing(linked.clone()))
+            .is_err(),
+        "checked out {linked}, which another worktree has"
+    );
+    backend
+        .check_out(worktree, &Checkout::Existing(first.clone()))
+        .unwrap();
+    assert_eq!(branch(), Some(first));
+    let branches = backend.repository(worktree).unwrap().branches;
+    assert!(branches.iter().any(|branch| branch.name == "contract/new"));
+}
+
 /// Both versions of `file`, checked against its status: a new file has no old version, a deleted
 /// one has no new version, and a renamed one's old version is at `renamed_from`, not its new path.
 fn checked_versions(
@@ -389,6 +487,15 @@ fn written_settings_read_back(backend: &dyn ConfigBackend) {
     ] {
         backend.write_settings(text).unwrap();
         assert_eq!(backend.read_settings().unwrap(), text, "{text:?}");
+    }
+}
+
+fn a_project_file_is_replaced_by_each_write(backend: &dyn ConfigBackend) {
+    assert_eq!(backend.read_projects().unwrap(), []);
+    for text in ["theme = \"pensive-paper\"\n", "density = \"dense\"\n"] {
+        backend.write_project("pensive", text).unwrap();
+        let project = ("pensive".to_string(), text.to_string());
+        assert_eq!(backend.read_projects().unwrap(), [project]);
     }
 }
 

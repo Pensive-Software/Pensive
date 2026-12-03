@@ -5,17 +5,21 @@ mod items;
 mod options;
 mod results;
 
+use std::path::PathBuf;
+
 use components::{CommandPalette, PaletteChip, PaletteSection};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, Subscription, Window,
     actions, div, prelude::*,
 };
-use model::{Notice, Notices, ProjectId, Projects};
+use model::{Checkout, Notice, Notices, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
-use settings::{AnySetting, ControlState, Settings};
+use settings::{AnySetting, ControlState, Scope, Settings};
 
 use crate::{
-    key_binding, text_editing,
+    key_binding,
+    project::Control,
+    text_editing,
     text_input::{Changed, TextInput},
     view_callback, view_callback_with,
 };
@@ -31,6 +35,7 @@ actions!(
         PreviousTab,
         Confirm,
         ConfirmSecondary,
+        CreateBranch,
         Dismiss,
     ]
 );
@@ -45,6 +50,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("shift-tab", PreviousTab, Some(CONTEXT), cx),
         key_binding("enter", Confirm, Some(CONTEXT), cx),
         key_binding("secondary-enter", ConfirmSecondary, Some(CONTEXT), cx),
+        key_binding("secondary-n", CreateBranch, Some(CONTEXT), cx),
         key_binding("escape", Dismiss, Some(CONTEXT), cx),
     ]);
 }
@@ -111,8 +117,10 @@ impl Typed {
 /// What choosing a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    /// Shows the project, at its linked worktree at `worktree` when there's one.
     Open {
         project: ProjectId,
+        worktree: Option<PathBuf>,
         new_window: bool,
     },
     Narrow(Keyword),
@@ -122,8 +130,15 @@ pub(crate) enum Action {
     Step(&'static str),
     OpenSettings,
     OpenFolder,
+    /// Checks out a branch that isn't checked out anywhere, or a new one named after the query.
+    CheckOut {
+        project: ProjectId,
+        checkout: Checkout,
+    },
     /// Goes to the commit message.
     Commit,
+    /// Fetches, pulls or pushes, as that button in the Changes panel does.
+    Sync(Control),
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
     NotWired(&'static str),
     /// Nothing, for a row with no second action.
@@ -131,8 +146,10 @@ pub(crate) enum Action {
 }
 
 pub enum PaletteEvent {
+    /// Shows the project, at its linked worktree at `worktree` when there's one.
     Open {
         project: ProjectId,
+        worktree: Option<PathBuf>,
         new_window: bool,
     },
     /// Opens Settings, on `category` when it names one.
@@ -140,8 +157,15 @@ pub enum PaletteEvent {
         category: Option<&'static settings::Category>,
     },
     OpenFolder,
+    /// Checks out the branch in the project's worktree already shown, or else in its main one.
+    CheckOut {
+        project: ProjectId,
+        checkout: Checkout,
+    },
     /// Closes the palette on the project's commit message.
     Commit,
+    /// Closes the palette and fetches, pulls or pushes the project.
+    Sync(Control),
     Dismiss,
 }
 
@@ -250,19 +274,32 @@ impl PaletteView {
             .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
     }
 
+    /// The scope of this window's project.
+    fn scope(&self) -> Scope {
+        self.current
+            .map_or(Scope::Everywhere, |project| Scope::Project(project.0))
+    }
+
     fn results(&self, cx: &App) -> Results {
         let text = self.input.read(cx).text();
+        let shown = self.scope();
         let setting_rows: Vec<SettingRow> = cx
             .try_global::<Settings>()
             .into_iter()
-            .flat_map(Settings::declared)
-            .map(|(page, setting)| SettingRow {
-                section: page.category.name(),
-                setting,
-                state: setting.state(cx),
+            .flat_map(|settings| {
+                settings.declared().map(move |(page, setting)| SettingRow {
+                    section: page.category.name(),
+                    setting,
+                    state: setting.state(cx),
+                    shown,
+                    scope: settings.owner(shown, setting.key()),
+                })
             })
             .collect();
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
         results(&Query {
+            keymap: &keymap,
             projects: self.projects.read(cx),
             current: self.current,
             tab: self.tab,
@@ -322,6 +359,23 @@ impl PaletteView {
         self.activate(self.selected, true, cx);
     }
 
+    /// Ctrl N: the row that creates a branch from the query, wherever it is in the results.
+    fn confirm_create(&mut self, _: &CreateBranch, _: &mut Window, cx: &mut Context<Self>) {
+        let mut items = self.results(cx).into_items();
+        let create = items.position(|item| {
+            matches!(
+                item.action,
+                Action::CheckOut {
+                    checkout: Checkout::New(_),
+                    ..
+                }
+            )
+        });
+        if let Some(index) = create {
+            self.activate(index, false, cx);
+        }
+    }
+
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(PaletteEvent::Dismiss);
     }
@@ -338,9 +392,11 @@ impl PaletteView {
         match action {
             Action::Open {
                 project,
+                worktree,
                 new_window,
             } => cx.emit(PaletteEvent::Open {
                 project,
+                worktree,
                 new_window,
             }),
             Action::Narrow(keyword) => {
@@ -355,7 +411,11 @@ impl PaletteView {
             Action::Step(key) => self.step_setting(key, 1, cx),
             Action::OpenSettings => cx.emit(PaletteEvent::OpenSettings { category: None }),
             Action::OpenFolder => cx.emit(PaletteEvent::OpenFolder),
+            Action::CheckOut { project, checkout } => {
+                cx.emit(PaletteEvent::CheckOut { project, checkout })
+            }
             Action::Commit => cx.emit(PaletteEvent::Commit),
+            Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {
                 Notices::post(Notice::not_wired(what), cx);
@@ -365,14 +425,19 @@ impl PaletteView {
         }
     }
 
+    /// Steps the setting where its value comes from in this window's project, so the change shows.
     fn step_setting(&mut self, key: &str, step: isize, cx: &mut Context<Self>) {
         let Some(setting) = find_setting(key, cx) else {
             return;
         };
+        let shown = self.scope();
+        let scope = cx.global::<Settings>().owner(shown, key);
         if matches!(setting.state(cx), ControlState::Folder { .. }) {
-            crate::setting_control::pick_folder(setting, cx);
+            crate::setting_control::pick_folder(setting, shown, scope, cx);
         } else {
-            setting.step(step, cx);
+            shown.while_reading(cx, |cx| {
+                Settings::edit_in(scope, cx, |cx| setting.step(step, cx))
+            });
         }
         cx.notify();
     }
@@ -536,6 +601,7 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::confirm_secondary))
+            .on_action(cx.listener(Self::confirm_create))
             .on_action(cx.listener(Self::dismiss))
             .capture_action(cx.listener(Self::narrow))
             .capture_action(cx.listener(Self::previous_choice))
@@ -562,6 +628,35 @@ mod tests {
         });
         cx.run_until_parked();
         (view, cx)
+    }
+
+    #[gpui::test]
+    fn a_setting_changes_where_the_windows_project_takes_it_from(cx: &mut TestAppContext) {
+        let (view, cx) = palette_window(cx);
+        let project = fixtures::PENSIVE;
+        cx.update(|_, cx| {
+            Settings::load_project(project.0, "density = \"dense\"\n", cx);
+        });
+        view.update(cx, |view, cx| {
+            view.current = Some(project);
+            view.step_setting("density", 1, cx);
+            view.step_setting("palette.show_tabs", 1, cx);
+        });
+        cx.update(|_, cx| {
+            let settings = cx.global::<Settings>();
+            // Calm is the user's value too, so the project no longer sets it.
+            assert_eq!(settings.project_source(project.0), Some(""));
+            assert!(
+                settings.source().contains("show_tabs"),
+                "{}",
+                settings.source()
+            );
+            assert!(
+                !settings.source().contains("density"),
+                "{}",
+                settings.source()
+            );
+        });
     }
 
     #[gpui::test]

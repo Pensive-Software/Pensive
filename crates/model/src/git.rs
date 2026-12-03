@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
+use gpui::SharedString;
 
 use crate::{Branch, Changes, FileKey, FileVersions, Version, Worktree, WorktreeFiles};
 
@@ -13,6 +14,9 @@ use crate::{Branch, Changes, FileKey, FileVersions, Version, Worktree, WorktreeF
 pub trait GitBackend: Send + Sync + Debug {
     /// Reads the repository that contains `path`.
     fn repository(&self, path: &Path) -> Result<Repository>;
+    /// Keeps `id` in the Git config of the repository at `path`, where its worktrees all read it.
+    /// Git never commits it.
+    fn set_project_id(&self, path: &Path, id: &str) -> Result<()>;
 
     /// Reads the uncommitted changes and the branch's commits in the worktree at `worktree`, with
     /// each file's line counts but not its lines, then up to `earlier` of the base's commits from
@@ -36,6 +40,10 @@ pub trait GitBackend: Send + Sync + Debug {
     /// Reads the file at `path` in the worktree as it is on disk.
     fn read_file(&self, worktree: &Path, path: &Path) -> Result<Version>;
 
+    /// Each `.toml` file in the worktree's `folder`, as its name without `.toml` and its text,
+    /// sorted by name. Unreadable files are left out, and a folder that doesn't exist has none.
+    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<(String, String)>>;
+
     /// Replaces the file at `path` in the worktree with `text`.
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()>;
 
@@ -49,6 +57,30 @@ pub trait GitBackend: Send + Sync + Debug {
     /// rest as the description. Fails with nothing staged, an empty message, or a conflict left
     /// to resolve.
     fn commit(&self, worktree: &Path, message: &str) -> Result<()>;
+
+    /// Downloads what the remotes have, so the changes can say how far behind the upstream is.
+    fn fetch(&self, worktree: &Path) -> Result<()>;
+
+    /// Moves the branch up to its upstream. Fails rather than merge or rebase when both have
+    /// commits the other doesn't, and while a merge is left to finish.
+    fn pull(&self, worktree: &Path) -> Result<()>;
+
+    /// Sends the branch's commits to its upstream, setting one up on the repository's remote when
+    /// the branch has none.
+    fn push(&self, worktree: &Path) -> Result<()>;
+
+    /// Checks out a branch in the worktree. Uncommitted changes come along, and Git refuses when
+    /// they'd be overwritten, when the branch is checked out in another worktree, or while a merge
+    /// is left to finish. A new branch fails when its name is taken or isn't one Git allows.
+    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()>;
+}
+
+/// The branch to check out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checkout {
+    Existing(SharedString),
+    /// Starts where the worktree is.
+    New(SharedString),
 }
 
 /// A repository as Git reports it.
@@ -60,4 +92,57 @@ pub struct Repository {
     /// The worktrees that are checked out, the main one first.
     pub worktrees: Vec<Worktree>,
     pub branches: Vec<Branch>,
+    pub identity: Identity,
+}
+
+/// What tells a repository apart wherever it's cloned or moved, to find its settings by.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+    /// The id Pensive keeps in the repository's own Git config, once it has given it one.
+    pub id: Option<String>,
+    /// The commits its history starts from. Empty before the first commit, and in a shallow
+    /// clone, whose oldest commit isn't where the history starts.
+    pub first_commits: Vec<String>,
+    /// Its remotes, each as `host/path`, so a repository matches however it was cloned.
+    pub remotes: Vec<String>,
+}
+
+/// `url` as `host/path`, without the scheme, user, port or `.git`, so HTTPS and SSH clones of a
+/// repository read the same.
+pub fn remote_key(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let (host, path) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').unwrap_or((rest, "")),
+        // `user@host:path`, the form `git clone` takes for SSH.
+        None => url.split_once(':').unwrap_or(("", url)),
+    };
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host).to_lowercase();
+    match host.is_empty() {
+        true => path.to_string(),
+        false => format!("{host}/{}", path.trim_start_matches('/')),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remote_reads_the_same_however_it_was_cloned() {
+        for url in [
+            "https://github.com/Pensive-Software/Pensive.git",
+            "https://user@GitHub.com:443/Pensive-Software/Pensive/",
+            "git@github.com:Pensive-Software/Pensive.git",
+            "ssh://git@github.com/Pensive-Software/Pensive",
+        ] {
+            assert_eq!(
+                remote_key(url),
+                "github.com/Pensive-Software/Pensive",
+                "{url}"
+            );
+        }
+        assert_eq!(remote_key("/srv/git/pensive.git"), "/srv/git/pensive");
+    }
 }
