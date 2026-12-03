@@ -260,8 +260,8 @@ impl Pensive {
         cx.notify();
     }
 
-    /// Asks for a folder, then shows the repository it's in. A folder outside any repository
-    /// leaves the window as it was, and Projects reports why.
+    /// Asks for a folder, then shows the worktree it's in. A folder outside any repository leaves
+    /// the window as it was, and Projects reports why.
     fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -285,13 +285,20 @@ impl Pensive {
             };
             let Ok(opened) = this.update(cx, |this, cx| {
                 this.projects
-                    .update(cx, |projects, cx| projects.open(path, cx))
+                    .update(cx, |projects, cx| projects.open(path.clone(), cx))
             }) else {
                 return;
             };
             if let Ok(project) = opened.await {
                 this.update_in(cx, |this, window, cx| {
-                    this.show_project(project, window, cx);
+                    let worktree = this
+                        .projects
+                        .read(cx)
+                        .project(project)
+                        .map(|it| it.repository.worktree_containing(&path).to_path_buf());
+                    if let Some(worktree) = worktree {
+                        this.show_worktree(project, worktree, window, cx);
+                    }
                     this.close_palette(window, cx);
                 })
                 .ok();
@@ -932,6 +939,23 @@ mod tests {
         cx.run_until_parked();
         let project = view.read_with(cx, |pensive, _| pensive.project_id());
         assert_eq!(project, Some(HARBOR));
+    }
+
+    #[gpui::test]
+    fn open_folder_on_a_linked_worktree_shows_that_worktree(cx: &mut TestAppContext) {
+        let (view, cx) = pensive_window(cx);
+        let linked = PathBuf::from("~/code/harbor-wt/tooltip-clip");
+        cx.simulate_keystrokes(&secondary("o"));
+        cx.simulate_path_prompt_response({
+            let linked = linked.clone();
+            |_| Some(vec![linked])
+        });
+        cx.run_until_parked();
+        let shown = view.read_with(cx, |pensive, cx| {
+            let (project, worktree) = pensive.shown_worktree(cx).unwrap();
+            (project, worktree.to_path_buf())
+        });
+        assert_eq!(shown, (HARBOR, linked));
     }
 
     #[gpui::test]
