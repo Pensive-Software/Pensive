@@ -18,6 +18,7 @@ settings.workspace = true
 strum.workspace = true
 theme.workspace = true
 unicode-segmentation.workspace = true
+web-time = "1"
 mock = { workspace = true, optional = true }
 
 [features]
