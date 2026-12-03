@@ -13,7 +13,7 @@ Pensive is a Cargo workspace. A crate can only use the crates it lists as depend
 | `text` | Immutable Rope snapshots, source stamps, validated byte coordinates and ordered edit records. No I/O or mutable document owner. | |
 | `language` | Language catalog, provider selection and syntax tokens. Java syntax is portable, and desktop builds also include Tree-sitter grammars. | `text` |
 | `git` | The Git backend, which runs the `git` command line. | `model` |
-| `config` | The config folder backend, which reads, writes and watches the settings and theme files. | `model` |
+| `config` | The backends for Pensive's folders on disk: the config folder, where it reads, writes and watches the settings and theme files, and `recent.toml` in the state folder, which lists the projects opened. | `model` |
 | `lsp` | The language server backend, which starts rust-analyzer and tsgo over the Language Server Protocol, from pinned releases it installs in a cache folder of its own. | `model`, `text` |
 | `settings` | Declared settings, and the store that holds the settings file's text and the values in it. It does no I/O. | |
 | `theme` | Color, type and spacing roles, with user themes and the appearance settings. | `settings` |

@@ -110,9 +110,20 @@ pub struct Icon {
     color: Option<Hsla>,
 }
 
-enum Size {
+/// An icon's size: one that follows the density, or an exact one.
+#[derive(Clone, Copy)]
+pub(crate) enum Size {
     Density(IconSize),
     Exact(Dp),
+}
+
+impl Size {
+    pub(crate) fn resolve(self, cx: &App) -> Dp {
+        match self {
+            Size::Density(size) => cx.density().icon(size),
+            Size::Exact(size) => size,
+        }
+    }
 }
 
 impl Icon {
@@ -145,13 +156,9 @@ impl Icon {
 
 impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let size = match self.size {
-            Size::Density(size) => cx.density().icon(size),
-            Size::Exact(size) => size,
-        };
         svg()
             .path(self.name.path())
-            .size(size)
+            .size(self.size.resolve(cx))
             .flex_none()
             .text_color(self.color.unwrap_or(cx.theme().colors.text_muted))
     }

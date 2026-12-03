@@ -1,4 +1,7 @@
-//! A `ConfigBackend` for the config folder on disk.
+//! The backends for Pensive's folders on disk: the config folder, and the list of projects
+//! opened in the state folder.
+
+mod recent;
 
 use std::{
     fs,
@@ -10,6 +13,10 @@ use anyhow::Result;
 use etcetera::BaseStrategy;
 use model::ConfigBackend;
 use notify::{RecursiveMode, Watcher};
+pub use recent::RecentFile;
+
+/// Pensive's folder in each of the user's folders, such as `~/.config/pensive`.
+const FOLDER: &str = if cfg!(windows) { "Pensive" } else { "pensive" };
 
 #[derive(Debug)]
 pub struct ConfigFolder {
@@ -20,9 +27,8 @@ impl ConfigFolder {
     /// `~/.config/pensive` on Linux and macOS, `%APPDATA%\Pensive` on Windows. `None` when
     /// there's no home folder.
     pub fn find() -> Option<Self> {
-        let name = if cfg!(windows) { "Pensive" } else { "pensive" };
         let base = etcetera::choose_base_strategy().ok()?;
-        Some(Self::new(base.config_dir().join(name)))
+        Some(Self::new(base.config_dir().join(FOLDER)))
     }
 
     pub fn new(dir: PathBuf) -> Self {

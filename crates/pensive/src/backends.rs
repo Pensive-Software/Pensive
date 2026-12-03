@@ -5,15 +5,17 @@ use std::{path::PathBuf, sync::Arc};
 
 use gpui::App;
 
-use model::{ConfigBackend, LanguageServerBackend, Notice, Projects};
+use model::{ConfigBackend, LanguageServerBackend, Notice, Projects, RecentBackend};
 #[cfg(not(any(target_family = "wasm", feature = "demo")))]
 use model::{GitProblem, Platform};
 
 /// What the app opens with.
 pub struct Startup {
     pub projects: Projects,
-    /// Repositories to open on top of the ones `projects` already has.
+    /// Repositories to open on top of the ones `projects` already has, before those remembered.
     pub paths: Vec<PathBuf>,
+    /// Remembers the projects opened between launches. Without one, launch opens only `paths`.
+    pub recent: Option<Arc<dyn RecentBackend>>,
     /// Where settings and themes are read and saved. Without one, every setting keeps its default.
     pub config: Option<Arc<dyn ConfigBackend>>,
     /// Starts the servers that analyze open files.
@@ -26,21 +28,25 @@ pub struct Startup {
     pub check: Box<dyn FnOnce() -> Vec<Notice> + Send>,
 }
 
-/// The repositories named on the command line, read with the `git` command, and the config
-/// folder in the home folder.
+/// The repositories named on the command line and those opened before, read with the `git`
+/// command, and the config folder in the home folder.
 #[cfg(not(feature = "demo"))]
 pub fn startup() -> Startup {
     let config = config::ConfigFolder::find();
     if config.is_none() {
         eprintln!("Couldn't find a home folder, so every setting uses its default");
     }
-    // Until Pensive remembers projects, they come from the command line.
     let paths = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let recent = config::RecentFile::find();
+    if recent.is_none() {
+        eprintln!("Couldn't find a home folder, so Pensive won't remember the projects opened");
+    }
     let git = Arc::new(git::GitCli::from_env());
     let language_servers = Arc::new(lsp::LanguageServers::default());
     Startup {
         projects: Projects::new(git.clone()),
         paths,
+        recent: recent.map(|file| Arc::new(file) as Arc<dyn RecentBackend>),
         config: config.map(|folder| Arc::new(folder) as Arc<dyn ConfigBackend>),
         language_servers: language_servers.clone(),
         settings: Box::new(move |cx| crate::cache_folder::init(language_servers, cx)),
@@ -58,14 +64,15 @@ fn problems(found: Result<git::Git, GitProblem>) -> Vec<Notice> {
         .collect()
 }
 
-/// The sample projects, with settings kept in memory until the app closes. A browser tab has no
-/// `git` command or config folder, and a demo shouldn't read or change the real config, which
-/// mocks would otherwise save their settings into.
+/// The sample projects, with settings kept in memory until the app closes, remembering nothing
+/// for the next launch. A browser tab has no `git` command or config folder, and a demo shouldn't
+/// read or change the real config, which mocks would otherwise save their settings into.
 #[cfg(feature = "demo")]
 pub fn startup() -> Startup {
     Startup {
         projects: model::fixtures::projects(),
         paths: Vec::new(),
+        recent: None,
         config: Some(Arc::new(model::fixtures::FakeConfig::default())),
         language_servers: Arc::new(model::fixtures::FakeLanguageServers),
         settings: Box::new(|_| {}),

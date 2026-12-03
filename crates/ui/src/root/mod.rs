@@ -5,13 +5,17 @@
 #[cfg(feature = "mocks")]
 mod mocks;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use components::{RunAction, RunButton, RunChoice, TitleBar, TitleBarProject};
+use components::{RunAction, RunButton, RunChoice, Spinner, TitleBar, TitleBarProject};
 use gpui::{
-    App, Bounds, Context, DisplayId, Entity, FocusHandle, Focusable, MouseButton,
-    PathPromptOptions, Pixels, SharedString, Size, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowOptions, actions, div, prelude::*, px, size, svg,
+    Animation, AnimationExt, App, Bounds, Context, DisplayId, Entity, FocusHandle, Focusable,
+    MouseButton, PathPromptOptions, Pixels, SharedString, Size, Subscription, Task,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, actions, div,
+    prelude::*, px, size, svg,
 };
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
@@ -84,9 +88,29 @@ pub struct Pensive {
     /// Set while the window shows the mock browser, or a mock opened from it.
     #[cfg(feature = "mocks")]
     mocks: Option<MockMode>,
+    /// Where the first window is in launching, or `None` for a window opened after.
+    launch: Option<Launch>,
     focus_handle: FocusHandle,
     _subscription: Subscription,
 }
+
+/// The first window shows nothing until launch opens a project, so the landing screen doesn't
+/// flash before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Launch {
+    Waiting,
+    /// Waiting for longer than [`SLOW_LAUNCH`], so a spinner shows.
+    Slow,
+    /// Showing what launch opened, or what was picked before it did, which fades in.
+    Landed,
+}
+
+/// How long the first window waits before it shows a spinner.
+const SLOW_LAUNCH: Duration = Duration::from_millis(300);
+/// Half the landing screen's logo.
+const LAUNCH_SPINNER: Dp = dp(32.);
+/// How long the first window's content and spinner take to fade in.
+const FADE_IN: Duration = Duration::from_millis(150);
 
 impl Pensive {
     /// A window on `project`, or the landing screen when it's `None`.
@@ -96,11 +120,60 @@ impl Pensive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut pensive = Self::blank(projects, window, cx);
+        match project {
+            None => pensive.open_palette(None, window, cx),
+            Some(project) => pensive.show_project(project, window, cx),
+        }
+        pensive
+    }
+
+    /// The first window, blank until `opening` resolves and then on the worktree it names, or on
+    /// the landing screen when it names none.
+    pub fn launching(
+        projects: Entity<Projects>,
+        opening: Task<Option<(ProjectId, PathBuf)>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut pensive = Self::blank(projects, window, cx);
+        pensive.launch = Some(Launch::Waiting);
+        window.focus(&pensive.focus_handle, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLOW_LAUNCH).await;
+            this.update(cx, |this, cx| {
+                if this.launch == Some(Launch::Waiting) {
+                    this.launch = Some(Launch::Slow);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = opening.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.launch == Some(Launch::Landed) {
+                    return;
+                }
+                match opened {
+                    Some((project, worktree)) => this.show_worktree(project, worktree, window, cx),
+                    None => this.open_palette(None, window, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+        pensive
+    }
+
+    /// A window that shows nothing yet.
+    fn blank(projects: Entity<Projects>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let palette = cx.new(|cx| PaletteView::new(projects.clone(), cx));
         let notices = cx.new(NoticeOverlay::new);
         cx.observe(&notices, |_, _, cx| cx.notify()).detach();
         let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
-        let mut pensive = Self {
+        Self {
             projects,
             project: None,
             project_gear: None,
@@ -112,20 +185,24 @@ impl Pensive {
             run_notice: None,
             #[cfg(feature = "mocks")]
             mocks: None,
+            launch: None,
             focus_handle: cx.focus_handle(),
             _subscription: subscription,
-        };
-        match project {
-            None => pensive.open_palette(None, window, cx),
-            Some(project) => pensive.show_project(project, window, cx),
         }
-        pensive
+    }
+
+    /// Ends the wait at launch, so what it opens no longer replaces what the window shows.
+    fn land(&mut self) {
+        if self.launch.is_some() {
+            self.launch = Some(Launch::Landed);
+        }
     }
 
     /// Shows Settings in place of the project or the landing screen.
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(feature = "mocks")]
         self.leave_mocks(cx);
+        self.land();
         let view = match &self.settings {
             Some((view, _)) => view.clone(),
             None => {
@@ -193,6 +270,7 @@ impl Pensive {
     /// Opens the palette on `tab`, or on the tab the `palette.open_on` setting names. On the
     /// landing screen it's already open, so this starts over, and Settings closes to show it.
     pub fn open_palette(&mut self, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+        self.land();
         if self.project.is_none() {
             self.settings = None;
         }
@@ -240,6 +318,7 @@ impl Pensive {
     ) {
         #[cfg(feature = "mocks")]
         self.leave_mocks(cx);
+        self.land();
         self.settings = None;
         if self.shown_worktree(cx) != Some((project, &worktree)) {
             let projects = self.projects.clone();
@@ -248,20 +327,24 @@ impl Pensive {
                 .as_ref()
                 .map(|(_, view)| view.read(cx).panel_width());
             let view = cx.new(|cx| {
-                let mut view = ProjectView::new(projects, project, worktree, window, cx);
+                let mut view = ProjectView::new(projects, project, worktree.clone(), window, cx);
                 if let Some(width) = width {
                     view.set_panel_width(width);
                 }
                 view
             });
             self.project_gear = Some(cx.subscribe_in(&view, window, Self::use_gear));
-            if self.project_id() != Some(project) {
+            let new_project = self.project_id() != Some(project);
+            if new_project {
                 self.run_choice = 0;
-                self.projects.update(cx, |projects, cx| {
+            }
+            self.projects.update(cx, |projects, cx| {
+                if new_project {
                     projects.read_run_configs(project, cx).detach();
                     projects.read_themes(project, cx).detach();
-                });
-            }
+                }
+                projects.shown(project, worktree, cx);
+            });
             self.project = Some((project, view));
         }
         if let Some((_, view)) = &self.project {
@@ -610,6 +693,18 @@ impl Pensive {
             .child(self.palette.clone())
     }
 
+    fn launch_spinner(&self) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(fade_in(
+                div().child(Spinner::new("launch-spinner").exact_size(LAUNCH_SPINNER)),
+                "launch-spinner-fade",
+            ))
+    }
+
     fn landing(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let density = cx.density();
@@ -642,6 +737,13 @@ impl Pensive {
     }
 }
 
+/// `element` fading in from clear the first time it draws.
+fn fade_in<E: Styled + IntoElement + 'static>(element: E, id: &'static str) -> impl IntoElement {
+    element.with_animation(id, Animation::new(FADE_IN), |element, delta| {
+        element.opacity(delta)
+    })
+}
+
 /// The palette's height. A shorter window shrinks it.
 const PALETTE_HEIGHT: Dp = dp(480.);
 
@@ -660,9 +762,16 @@ const FALLBACK_SIZE: Size<Pixels> = size(px(1280.), px(800.));
 )]
 const MIN_SIZE: Size<Pixels> = size(px(720.), px(480.));
 
-/// Opens the app's first window on the landing screen.
-pub fn open_window(projects: Entity<Projects>, cx: &mut App) {
-    open_with(projects, None, None, false, first_window_bounds(cx), cx);
+/// Opens the app's first window, on what `opening` resolves to, as [`Pensive::launching`] does.
+pub fn open_window(
+    projects: Entity<Projects>,
+    opening: Task<Option<(ProjectId, PathBuf)>>,
+    cx: &mut App,
+) {
+    cx.open_window(window_options(first_window_bounds(cx)), |window, cx| {
+        cx.new(|cx| Pensive::launching(projects, opening, window, cx))
+    })
+    .expect("failed to open a window");
 }
 
 /// Opens a window on `project`, with Settings open in it if `settings`. It opens windowed on
@@ -761,17 +870,24 @@ impl Render for Pensive {
             Some(mocks) => mocks,
             None => {
                 let title_bar = self.title_bar(window, cx);
-                let content = match (&self.settings, &self.project) {
-                    (Some((view, _)), _) => view.clone().into_any_element(),
-                    (None, Some((_, view))) => view.clone().into_any_element(),
-                    (None, None) => self.landing(cx).into_any_element(),
+                let content = match (&self.settings, &self.project, self.launch) {
+                    (Some((view, _)), _, _) => view.clone().into_any_element(),
+                    (None, Some((_, view)), _) => view.clone().into_any_element(),
+                    (None, None, Some(Launch::Waiting)) => div().into_any_element(),
+                    (None, None, Some(Launch::Slow)) => self.launch_spinner().into_any_element(),
+                    (None, None, _) => self.landing(cx).into_any_element(),
+                };
+                let content = div().flex().flex_col().flex_1().min_h_0().child(content);
+                let content = match self.launch {
+                    Some(Launch::Landed) => fade_in(content, "launched").into_any_element(),
+                    _ => content.into_any_element(),
                 };
                 div()
                     .flex()
                     .flex_col()
                     .size_full()
                     .child(title_bar)
-                    .child(div().flex().flex_col().flex_1().min_h_0().child(content))
+                    .child(content)
                     .into_any_element()
             }
         };
@@ -864,6 +980,51 @@ mod tests {
 
     fn input_focused(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
         cx.update(|window, cx| view.read(cx).palette.focus_handle(cx).is_focused(window))
+    }
+
+    /// The first window, on a launch that opens harbor's root once `takes` has passed.
+    fn launching_window(
+        takes: Duration,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Pensive>, &mut VisualTestContext) {
+        crate::test_support::init(cx);
+        let projects = cx.new(|_| model::fixtures::projects());
+        let executor = cx.executor();
+        let opening = cx.executor().spawn(async move {
+            executor.timer(takes).await;
+            Some((HARBOR, PathBuf::from("~/code/harbor")))
+        });
+        let (view, cx) =
+            cx.add_window_view(|window, cx| Pensive::launching(projects, opening, window, cx));
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn launch_shows_a_spinner_once_slow_then_the_worktree_it_opened(cx: &mut TestAppContext) {
+        let (view, cx) = launching_window(Duration::from_secs(1), cx);
+        let state = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |pensive, _| (pensive.launch, pensive.project_id()))
+        };
+        assert_eq!(state(cx), (Some(Launch::Waiting), None));
+        cx.executor().advance_clock(SLOW_LAUNCH);
+        cx.run_until_parked();
+        assert_eq!(state(cx), (Some(Launch::Slow), None));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (Some(Launch::Landed), Some(HARBOR)));
+    }
+
+    #[gpui::test]
+    fn what_is_picked_while_launching_stays_shown(cx: &mut TestAppContext) {
+        let (view, cx) = launching_window(Duration::from_secs(1), cx);
+        cx.dispatch_action(OpenSettings);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        view.read_with(cx, |pensive, _| {
+            assert!(pensive.settings.is_some());
+            assert_eq!(pensive.project_id(), None);
+        });
     }
 
     #[gpui::test]
