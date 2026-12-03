@@ -571,6 +571,37 @@ mod tests {
     }
 
     #[test]
+    fn earlier_commits_include_what_each_merge_brought_in() {
+        let repo = Repo::new();
+        repo.write("a.rs", "a\n");
+        repo.commit_all("first");
+        repo.run(&["checkout", "-q", "-b", "side"]);
+        repo.write("a.rs", "a\nb\n");
+        repo.commit_all("side one");
+        repo.write("b.rs", "b\n");
+        repo.commit_all("side two");
+        repo.run(&["checkout", "-q", "main"]);
+        repo.run(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+        repo.run(&["checkout", "-q", "-b", "feat"]);
+        repo.commit_all_empty("on feat");
+        let changes = GitCli::from_env()
+            .changes(&repo.path(), usize::MAX, None)
+            .unwrap();
+        let titles: Vec<_> = changes
+            .earlier
+            .iter()
+            .map(|commit| commit.title.to_string())
+            .collect();
+        assert_eq!(titles, ["merge side", "side two", "side one", "first"]);
+        let merged: Vec<_> = changes.earlier[0]
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        assert_eq!(merged, [PathBuf::from("a.rs"), PathBuf::from("b.rs")]);
+    }
+
+    #[test]
     fn a_named_base_takes_the_place_of_the_guess() {
         let repo = Repo::new();
         repo.commit_all_empty("on main");
