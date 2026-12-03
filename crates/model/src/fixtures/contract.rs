@@ -8,7 +8,8 @@ use text::{Rope, SourceId, SourceStamp, TextSnapshot};
 
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
-    FileVersions, GitBackend, LanguageServerBackend, Source, Staging, Started, Version,
+    FileVersions, GitBackend, LanguageServerBackend, SessionFile, Source, Staging, Started,
+    TokenRole, Version,
 };
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
@@ -44,7 +45,8 @@ pub fn config(backend: &dyn ConfigBackend) {
 }
 
 /// Checks `backend`'s server `provider` on the worktree at `worktree`, opening `path` in it with
-/// `text` and then `edited`. Both texts must hold something the server has a problem with.
+/// `text` and then `edited`. Both texts must hold something the server has a problem with, and
+/// something it colors.
 pub fn language_server(
     backend: &dyn LanguageServerBackend,
     worktree: &Path,
@@ -109,9 +111,10 @@ fn providers_are_distinct(backend: &dyn LanguageServerBackend, provider: &str) {
     }
 }
 
-/// Hints, hovers and definitions are stamped with `latest`. Hints' and hovers' offsets are in it,
-/// and a definition is in the worktree.
-fn answers_are_for_the_latest_text(file: &dyn crate::SessionFile, latest: &TextSnapshot) {
+/// Hints, tokens, hovers and definitions are stamped with `latest`. Hints', tokens' and hovers'
+/// offsets are in it, and a definition is in the worktree.
+fn answers_are_for_the_latest_text(file: &dyn SessionFile, latest: &TextSnapshot) {
+    tokens_are_ordered_and_on_the_lines_asked_for(file, latest);
     let rope = latest.rope();
     let hints = block_on(file.inlay_hints(0..rope.len_bytes())).unwrap();
     assert_eq!(hints.stamp, *latest.stamp());
@@ -132,6 +135,30 @@ fn answers_are_for_the_latest_text(file: &dyn crate::SessionFile, latest: &TextS
             assert!(definition.path.is_relative(), "{definition:?}");
         }
     }
+}
+
+/// Tokens are in order without overlapping, each has a color, and asking for one line gives only
+/// tokens on that line.
+fn tokens_are_ordered_and_on_the_lines_asked_for(file: &dyn SessionFile, latest: &TextSnapshot) {
+    let rope = latest.rope();
+    let tokens = block_on(file.semantic_tokens(0..rope.len_bytes())).unwrap();
+    assert_eq!(tokens.stamp, *latest.stamp());
+    assert!(!tokens.value.is_empty(), "no tokens in {rope}");
+    for pair in tokens.value.windows(2) {
+        assert!(pair[0].bytes().end <= pair[1].bytes().start, "{pair:?}");
+    }
+    for token in &tokens.value {
+        assert_ne!(token.role(), TokenRole::Plain);
+    }
+    let line = rope.byte_to_line(tokens.value[0].bytes().start);
+    let start = rope.line_to_byte(line);
+    let one_line = block_on(file.semantic_tokens(start..start)).unwrap();
+    let on_line: Vec<_> = tokens
+        .value
+        .into_iter()
+        .filter(|token| rope.byte_to_line(token.bytes().start) == line)
+        .collect();
+    assert_eq!(one_line.value, on_line);
 }
 
 fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {

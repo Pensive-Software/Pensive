@@ -10,7 +10,7 @@ use anyhow::bail;
 use futures::{StreamExt, channel::mpsc::TryRecvError, executor::block_on};
 use model::{
     Definition, FileEvent, LanguageServerBackend, LanguageSession, ServerProvider, SessionFile,
-    Started, fixtures::contract,
+    Started, TokenRole, fixtures::contract,
 };
 use serde_json::{Value, json};
 use text::{Rope, SourceId, SourceStamp, TextSnapshot};
@@ -151,8 +151,72 @@ fn what_is_sent_before_the_server_initializes_waits_in_order() {
     let hover = block_on(hover).unwrap();
     assert_eq!(hover.stamp.revision, 1);
     assert_eq!(hover.value.unwrap().markdown, "main");
-    // No inlay hints, so that's answered without asking.
+    // No inlay hints or tokens, so those are answered without asking.
     assert!(block_on(file.inlay_hints(0..4)).is_err());
+    assert!(block_on(file.semantic_tokens(0..4)).is_err());
+}
+
+const TOKENS_TEXT: &str = "let a = 1;\n🦀 let b = a;\n";
+
+/// `b` and its value `a`, on the second line of [`TOKENS_TEXT`], counted from the line before.
+const SECOND_LINE_TOKENS: [u64; 10] = [1, 7, 1, 0, 1, 0, 4, 1, 0, 0];
+
+/// A legend with one token type, `variable`, and one modifier, `declaration`.
+fn legend() -> Value {
+    json!({"tokenTypes": ["variable"], "tokenModifiers": ["declaration"]})
+}
+
+/// Each token's text and role.
+fn token_words(text: &str, spans: &[model::TokenSpan]) -> Vec<(String, TokenRole)> {
+    spans
+        .iter()
+        .map(|span| (text[span.bytes()].to_owned(), span.role()))
+        .collect()
+}
+
+#[test]
+fn a_server_that_only_colors_whole_files_is_asked_for_one_and_read_for_the_lines_asked_for() {
+    let (Started { session, .. }, mut peer) = connect();
+    let source = SourceId::default();
+    let (file, _events) = open(session.as_ref(), &snapshot(&source, 0, TOKENS_TEXT));
+    let second_line = TOKENS_TEXT.find('🦀').unwrap();
+    // Asked before the server says what it offers.
+    let reply = file.semantic_tokens(second_line..second_line);
+    peer.initialize(json!({"semanticTokensProvider": {"legend": legend(), "full": true}}));
+    let request = peer.expect("textDocument/semanticTokens/full");
+    assert_eq!(request["params"].get("range"), None);
+    let mut data = vec![0, 4, 1, 0, 1];
+    data.extend(SECOND_LINE_TOKENS);
+    peer.send(json!({"jsonrpc": "2.0", "id": request["id"], "result": {"data": data}}));
+    let tokens = block_on(reply).unwrap().value;
+    assert_eq!(
+        token_words(TOKENS_TEXT, &tokens),
+        [
+            ("b".into(), TokenRole::Variable),
+            ("a".into(), TokenRole::Variable)
+        ]
+    );
+}
+
+#[test]
+fn a_server_that_colors_ranges_is_asked_for_the_range() {
+    let (Started { session, .. }, mut peer) = connect();
+    peer.initialize(
+        json!({"semanticTokensProvider": {"legend": legend(), "range": true, "full": true}}),
+    );
+    let source = SourceId::default();
+    let (file, _events) = open(session.as_ref(), &snapshot(&source, 0, TOKENS_TEXT));
+    let second_line = TOKENS_TEXT.find('🦀').unwrap();
+    let reply = file.semantic_tokens(second_line..TOKENS_TEXT.len());
+    let request = peer.expect("textDocument/semanticTokens/range");
+    assert_eq!(
+        request["params"]["range"],
+        json!({"start": {"line": 1, "character": 0}, "end": {"line": 2, "character": 0}})
+    );
+    peer.send(
+        json!({"jsonrpc": "2.0", "id": request["id"], "result": {"data": SECOND_LINE_TOKENS}}),
+    );
+    assert_eq!(block_on(reply).unwrap().value.len(), 2);
 }
 
 #[test]
@@ -233,9 +297,14 @@ fn server_requests_are_answered_and_refreshes_reach_each_file() {
     assert!(answer["result"][1].is_null());
     peer.send(json!({"jsonrpc": "2.0", "id": 9, "method": "workspace/unknown"}));
     assert_eq!(peer.answer(json!(9))["error"]["code"], -32601);
-    peer.send(json!({"jsonrpc": "2.0", "id": 10, "method": "workspace/inlayHint/refresh"}));
-    assert_eq!(peer.answer(json!(10))["result"], Value::Null);
-    assert!(matches!(block_on(events.next()), Some(FileEvent::Refresh)));
+    for (id, method) in [
+        (10, "workspace/inlayHint/refresh"),
+        (11, "workspace/semanticTokens/refresh"),
+    ] {
+        peer.send(json!({"jsonrpc": "2.0", "id": id, "method": method}));
+        assert_eq!(peer.answer(json!(id))["result"], Value::Null);
+        assert!(matches!(block_on(events.next()), Some(FileEvent::Refresh)));
+    }
 }
 
 #[test]
@@ -352,7 +421,7 @@ fn closing_a_session_on_purpose_reports_nothing() {
 }
 
 /// A server with a little to say about any text: `todo!` is a warning, there's a hint after each
-/// `let ` and a hover wherever there's text.
+/// `let `, the letter after it is a variable, and there's a hover wherever there's text.
 fn serve(mut peer: Peer) {
     let mut texts: HashMap<String, Rope> = HashMap::new();
     while let Ok(message) = wire::read_message(&mut peer.reader) {
@@ -366,7 +435,10 @@ fn serve(mut peer: Peer) {
         match message["method"].as_str().unwrap_or_default() {
             "initialize" => peer.send(answer(json!({"capabilities": {
                 "hoverProvider": true, "inlayHintProvider": true, "definitionProvider": true,
-                "textDocumentSync": 1
+                "textDocumentSync": 1, "semanticTokensProvider": {
+                    "legend": legend(),
+                    "range": true,
+                },
             }}))),
             "textDocument/didOpen" | "textDocument/didChange" => {
                 let text = params["textDocument"]["text"]
@@ -407,6 +479,32 @@ fn serve(mut peer: Peer) {
                     .map(|(at, _)| json!({"position": protocol::position(rope, at + 4).unwrap(), "label": ": hint", "kind": 1}))
                     .collect();
                 peer.send(answer(json!(hints)));
+            }
+            "textDocument/semanticTokens/range" => {
+                let rope = &texts[&uri];
+                let lines = &params["range"];
+                let first = lines["start"]["line"].as_u64().unwrap();
+                let (end, end_character) = (
+                    lines["end"]["line"].as_u64().unwrap(),
+                    lines["end"]["character"].as_u64().unwrap(),
+                );
+                let (mut data, mut previous) = (Vec::new(), (0, 0));
+                for (at, _) in rope.to_string().match_indices("let ") {
+                    let position = protocol::position(rope, at + 4).unwrap();
+                    let line = position["line"].as_u64().unwrap();
+                    let character = position["character"].as_u64().unwrap();
+                    if line < first || line > end || (line == end && end_character == 0) {
+                        continue;
+                    }
+                    let start = if line == previous.0 {
+                        character - previous.1
+                    } else {
+                        character
+                    };
+                    data.extend([line - previous.0, start, 1, 0, 1]);
+                    previous = (line, character);
+                }
+                peer.send(answer(json!({"data": data})));
             }
             "shutdown" => peer.send(answer(Value::Null)),
             "exit" => return,
@@ -587,7 +685,19 @@ fn real_servers_report_problems_hints_hovers_and_definitions() {
             (!hints.is_empty()).then_some(hints)
         });
         eprintln!("{provider}: {hints:?}");
-        let value = source.find("value").unwrap() + "value".len();
-        assert!(hints.iter().any(|hint| hint.offset == value), "{hints:?}");
+        let value = source.find("value").unwrap();
+        let end = value + "value".len();
+        assert!(hints.iter().any(|hint| hint.offset == end), "{hints:?}");
+        let tokens = wait_for(60, "semantic tokens", &mut events, |_| {
+            let tokens = block_on(file.semantic_tokens(0..source.len())).ok()?.value;
+            (!tokens.is_empty()).then_some(tokens)
+        });
+        eprintln!("{provider}: {tokens:?}");
+        let role = |at| {
+            let token = tokens.iter().find(|token| token.bytes().start == at);
+            token.map(|token| token.role())
+        };
+        assert_eq!(role(value), Some(TokenRole::Variable));
+        assert_eq!(role(call - 1), Some(TokenRole::FunctionCall));
     }
 }
