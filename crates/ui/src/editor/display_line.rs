@@ -151,25 +151,45 @@ pub(super) fn local_range(text: &str, start: usize, bytes: &Range<usize>) -> Opt
     (from < to && text.is_char_boundary(from) && text.is_char_boundary(to)).then_some(from..to)
 }
 
+/// What's underlined in a line's text, each ordered and disjoint.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Underlines<'a> {
+    /// The problems a server reports.
+    pub problems: &'a [(Range<usize>, UnderlineStyle)],
+    /// The input method's unfinished text.
+    pub marked: Option<&'a Range<usize>>,
+    /// The word a Ctrl click goes to the definition of.
+    pub link: Option<&'a Range<usize>>,
+}
+
 /// Merge ordered, disjoint ranges within each layer. Every run uses the same
-/// font, even where foreground, background and underlines overlap. The IME's
-/// underline replaces a problem's where both are.
+/// font, even where foreground, background and underlines overlap. Where
+/// underlines overlap, the IME's replaces the link's, which replaces a problem's.
+/// A link is underlined in its text's color.
 pub(super) fn runs(
     text: &str,
     base: TextRun,
     foregrounds: &[(Range<usize>, Hsla)],
     highlights: &[(Range<usize>, Hsla)],
-    problems: &[(Range<usize>, UnderlineStyle)],
-    marked: Option<&Range<usize>>,
+    underlines: Underlines,
 ) -> Vec<TextRun> {
-    let mut problems = problems.iter().cloned().peekable();
+    let mut problems = underlines.problems.iter().cloned().peekable();
     let mut foregrounds = foregrounds.iter().cloned().peekable();
     let mut highlights = highlights.iter().cloned().peekable();
-    let mut marked = marked
-        .cloned()
-        .map(|range| (range, ()))
-        .into_iter()
-        .peekable();
+    let one = |range: Option<&Range<usize>>| {
+        range
+            .cloned()
+            .map(|range| (range, ()))
+            .into_iter()
+            .peekable()
+    };
+    let mut marked = one(underlines.marked);
+    let mut link = one(underlines.link);
+    let straight = |color| UnderlineStyle {
+        color: Some(color),
+        thickness: HAIRLINE,
+        wavy: false,
+    };
     let mut offset = 0;
     let mut result = Vec::new();
     while offset < text.len() {
@@ -177,12 +197,10 @@ pub(super) fn runs(
         let color = layer(&mut foregrounds, text, offset, &mut end).unwrap_or(base.color);
         let background = layer(&mut highlights, text, offset, &mut end);
         let problem = layer(&mut problems, text, offset, &mut end);
+        let linked = layer(&mut link, text, offset, &mut end).map(|()| straight(color));
         let underline = layer(&mut marked, text, offset, &mut end)
-            .map(|()| UnderlineStyle {
-                color: Some(base.color),
-                thickness: HAIRLINE,
-                wavy: false,
-            })
+            .map(|()| straight(base.color))
+            .or(linked)
             .or(problem);
         result.push(TextRun {
             len: end - offset,
@@ -253,7 +271,13 @@ mod tests {
         let line = DisplayLine::compose(
             start,
             source.into(),
-            runs(source, base(), &[(1..3, Hsla::blue())], &[], &[], None),
+            runs(
+                source,
+                base(),
+                &[(1..3, Hsla::blue())],
+                &[],
+                Underlines::default(),
+            ),
             &inserts,
         );
         assert_eq!(line.text.as_ref(), ">aé: 型😀!");
@@ -305,14 +329,11 @@ mod tests {
     #[test]
     fn highlights_split_the_line_into_runs() {
         let red = Hsla::red();
-        let runs = runs(
-            "0123456789",
-            base(),
-            &[],
-            &[(2..5, red)],
-            &[],
-            Some(&(4..6)),
-        );
+        let underlines = Underlines {
+            marked: Some(&(4..6)),
+            ..Underlines::default()
+        };
+        let runs = runs("0123456789", base(), &[], &[(2..5, red)], underlines);
         let lens: Vec<_> = runs.iter().map(|run| run.len).collect();
         assert_eq!(lens, [2, 2, 1, 1, 4]);
         assert_eq!(runs[1].background_color, Some(red));
@@ -321,33 +342,35 @@ mod tests {
     }
 
     #[test]
-    fn the_ime_underline_replaces_a_problems_where_they_overlap() {
+    fn the_ime_underline_replaces_a_links_which_replaces_a_problems() {
+        let red = Hsla::red();
+        let blue = Hsla::blue();
         let problem = UnderlineStyle {
-            color: Some(Hsla::red()),
+            color: Some(red),
             thickness: HAIRLINE,
             wavy: true,
         };
-        let runs = runs(
-            "0123456789",
-            base(),
-            &[],
-            &[],
-            &[(1..6, problem)],
-            Some(&(4..8)),
-        );
-        // Each byte's underline: none, wavy for the problem, or the IME's straight one.
-        let underlines: String = runs
+        let underlines = Underlines {
+            problems: &[(1..6, problem)],
+            marked: Some(&(7..9)),
+            link: Some(&(4..8)),
+        };
+        let runs = runs("0123456789", base(), &[(0..10, blue)], &[], underlines);
+        // Each byte's underline: none, wavy for the problem, the link's in the text's color,
+        // or the IME's in the base color.
+        let marks: String = runs
             .iter()
             .flat_map(|run| {
-                let mark = match run.underline.map(|underline| underline.wavy) {
+                let mark = match run.underline {
                     None => '.',
-                    Some(true) => '~',
-                    Some(false) => '_',
+                    Some(underline) if underline.wavy => '~',
+                    Some(underline) if underline.color == Some(blue) => '-',
+                    Some(_) => '_',
                 };
                 std::iter::repeat_n(mark, run.len)
             })
             .collect();
-        assert_eq!(underlines, ".~~~____..");
+        assert_eq!(marks, ".~~~---__.");
     }
 
     #[test]
@@ -373,7 +396,7 @@ mod tests {
 
     #[test]
     fn an_empty_line_has_no_runs() {
-        assert!(runs("", base(), &[], &[], &[], None).is_empty());
+        assert!(runs("", base(), &[], &[], Underlines::default()).is_empty());
     }
 
     #[test]
@@ -385,13 +408,16 @@ mod tests {
         let marked = local_range(text, start, &(start + 2..source.len())).unwrap();
         let blue = Hsla::blue();
         let background = Hsla::red();
+        let underlines = Underlines {
+            marked: Some(&marked),
+            ..Underlines::default()
+        };
         let runs = runs(
             text,
             base(),
             &[(syntax, blue)],
             &[(2..6, background)],
-            &[],
-            Some(&marked),
+            underlines,
         );
         assert_eq!(
             runs.iter().map(|run| run.len).collect::<Vec<_>>(),

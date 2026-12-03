@@ -35,7 +35,7 @@ use theme::Dp;
 use self::{changes_panel::Timeline, files_panel::FileTree};
 use crate::{
     NOTICE_FOR, PANEL, clear_after,
-    editor::Editor,
+    editor::{Editor, OpenDefinition},
     key_binding, notices,
     rail_gear::{GearClicked, rail_gear},
     text_input::{Changed, TextInput},
@@ -198,7 +198,7 @@ pub struct ProjectView {
     /// Shows the selected file.
     editor: Entity<Editor>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl ProjectView {
@@ -252,6 +252,9 @@ impl ProjectView {
         let editor = cx.new(|cx| Editor::new(window, cx));
         // The header shows whether the file has unsaved edits.
         let editing = cx.observe(&editor, |_, _, cx| cx.notify());
+        let definition = cx.subscribe(&editor, |this, _, OpenDefinition(key), cx| {
+            this.select(key.clone(), None, cx)
+        });
         // Git may have changed while another app had focus.
         let refocused = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
@@ -291,7 +294,7 @@ impl ProjectView {
             message,
             editor,
             focus_handle: cx.focus_handle(),
-            _subscriptions: [subscription, editing, filtered, refocused],
+            _subscriptions: [subscription, editing, definition, filtered, refocused],
         };
         view.select_first(cx);
         view
@@ -854,6 +857,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::text_editing::TextEditing as _;
 
     /// A window on the pensive sample's view, with the fake Git it reads.
     async fn project_window(
@@ -1050,6 +1054,37 @@ mod tests {
             });
         }
         assert_eq!(width(cx), PANEL);
+    }
+
+    #[gpui::test]
+    async fn a_definition_in_another_file_opens_it_with_the_cursor_there(cx: &mut TestAppContext) {
+        let (view, _, git, cx) = project_window(cx).await;
+        let key = FileKey {
+            source: Source::Uncommitted,
+            path: fixtures::LANGUAGE_SAMPLE.into(),
+        };
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+        let model::Version::Text(text) = git.read_file(Path::new(PENSIVE_ROOT), &key.path).unwrap()
+        else {
+            panic!("the sample is text");
+        };
+        let offset = text.find("fn shorten").unwrap() + "fn ".len();
+        editor.update_in(cx, |editor, window, cx| {
+            let definition = model::Definition {
+                path: key.path.clone(),
+                offset,
+            };
+            editor.show_definition(definition, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |view, _| view.selected.clone()),
+            Some(key.clone())
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.document().unwrap().read(cx).key(), &key);
+            assert_eq!(editor.selection().cursor(), offset);
+        });
     }
 
     #[gpui::test]

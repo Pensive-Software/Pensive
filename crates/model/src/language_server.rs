@@ -8,7 +8,7 @@ use std::{
     fmt::Debug,
     future::Future,
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -81,6 +81,9 @@ pub trait SessionFile: Send {
     /// What the server says about the symbol at `offset`, if anything.
     fn hover(&self, offset: usize) -> Reply<Option<Hover>>;
 
+    /// Where the symbol at `offset` is defined, when that's in the worktree.
+    fn definition(&self, offset: usize) -> Reply<Option<Definition>>;
+
     /// The hints the server shows in the bytes in `range`, in order.
     fn inlay_hints(&self, range: Range<usize>) -> Reply<Vec<InlayHint>>;
 }
@@ -147,6 +150,15 @@ pub struct Hover {
     pub range: Option<Range<usize>>,
     /// Markdown, with code in fenced blocks.
     pub markdown: String,
+}
+
+/// Where a symbol is defined.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Definition {
+    /// Relative to the worktree.
+    pub path: PathBuf,
+    /// The byte its name starts at, in the text the server has for that file.
+    pub offset: usize,
 }
 
 /// The answer to one request, which cancels the request when it's dropped unanswered.

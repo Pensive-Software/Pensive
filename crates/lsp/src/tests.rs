@@ -9,8 +9,8 @@ use std::{
 use anyhow::bail;
 use futures::{StreamExt, channel::mpsc::TryRecvError, executor::block_on};
 use model::{
-    FileEvent, LanguageServerBackend, LanguageSession, ServerProvider, SessionFile, Started,
-    fixtures::contract,
+    Definition, FileEvent, LanguageServerBackend, LanguageSession, ServerProvider, SessionFile,
+    Started, fixtures::contract,
 };
 use serde_json::{Value, json};
 use text::{Rope, SourceId, SourceStamp, TextSnapshot};
@@ -64,11 +64,16 @@ impl Peer {
 const ROOT: &str = "file:///C:/Projects/my%20app";
 
 fn connect() -> (Started, Peer) {
+    connect_at(ROOT)
+}
+
+/// [`connect`] for the worktree at `root`.
+fn connect_at(root: &str) -> (Started, Peer) {
     let (client_reader, server_writer) = std::io::pipe().unwrap();
     let (server_reader, client_writer) = std::io::pipe().unwrap();
     let started = Session::start(
         "test",
-        ROOT.into(),
+        root.into(),
         BufReader::new(client_reader),
         client_writer,
         None,
@@ -275,6 +280,47 @@ fn dropping_a_reply_cancels_its_request_and_a_pull_is_asked_after_each_edit() {
 }
 
 #[test]
+fn a_definition_is_in_the_open_copy_or_on_disk_and_only_in_the_worktree() {
+    let worktree = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(worktree.path().join("src")).unwrap();
+    std::fs::write(
+        worktree.path().join("src/lib.rs"),
+        "// 🦀\npub fn answer() {}\n",
+    )
+    .unwrap();
+    let root = uri::folder_uri(worktree.path()).unwrap();
+    let (Started { session, .. }, mut peer) = connect_at(&root);
+    peer.initialize(json!({"definitionProvider": true}));
+    let main = "use crate::answer;\nfn main() { answer() }\n";
+    let (file, _events) = open(session.as_ref(), &snapshot(&SourceId::default(), 0, main));
+    let mut ask = |result: Value| {
+        let reply = file.definition(0);
+        let request = peer.expect("textDocument/definition");
+        peer.send(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}));
+        block_on(reply).unwrap().value
+    };
+    let at = |line: u32, character: u32| json!({"start": {"line": line, "character": character}, "end": {"line": line, "character": character}});
+    let found = |path: &str, offset| {
+        Some(Definition {
+            path: path.into(),
+            offset,
+        })
+    };
+
+    // The crab is two UTF-16 units and four bytes.
+    let linked = json!([{"targetUri": format!("{root}/src/lib.rs"), "targetRange": at(1, 0), "targetSelectionRange": at(1, 7)}]);
+    assert_eq!(ask(linked), found("src/lib.rs", "// 🦀\npub fn ".len()));
+    // Only Pensive's copy of the open file exists.
+    let open = json!({"uri": format!("{root}/src/main.rs"), "range": at(1, 3)});
+    assert_eq!(ask(open), found("src/main.rs", main.find("main").unwrap()));
+    assert_eq!(
+        ask(json!({"uri": "file:///elsewhere/lib.rs", "range": at(0, 0)})),
+        None
+    );
+    assert_eq!(ask(Value::Null), None);
+}
+
+#[test]
 fn a_server_that_exits_stops_its_files_and_says_why_once() {
     let (Started { session, stopped }, mut peer) = connect();
     peer.initialize(json!({"hoverProvider": true}));
@@ -319,7 +365,8 @@ fn serve(mut peer: Peer) {
             |result: Value| json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
         match message["method"].as_str().unwrap_or_default() {
             "initialize" => peer.send(answer(json!({"capabilities": {
-                "hoverProvider": true, "inlayHintProvider": true, "textDocumentSync": 1
+                "hoverProvider": true, "inlayHintProvider": true, "definitionProvider": true,
+                "textDocumentSync": 1
             }}))),
             "textDocument/didOpen" | "textDocument/didChange" => {
                 let text = params["textDocument"]["text"]
@@ -342,6 +389,14 @@ fn serve(mut peer: Peer) {
                 let rope = &texts[&uri];
                 let result = (rope.len_bytes() > 0)
                     .then(|| json!({"contents": {"kind": "markdown", "value": "text"}}));
+                peer.send(answer(result.unwrap_or_default()));
+            }
+            "textDocument/definition" => {
+                let rope = &texts[&uri];
+                let result = rope.to_string().find("fn ").map(|at| {
+                    let name = at + 3..at + 4;
+                    json!({"uri": uri, "range": protocol::range_value(rope, &name).unwrap()})
+                });
                 peer.send(answer(result.unwrap_or_default()));
             }
             "textDocument/inlayHint" => {
@@ -459,7 +514,7 @@ fn wait_for<T>(
 
 #[test]
 #[ignore = "runs the real servers; set PENSIVE_LSP_SMOKE_CACHE to a cache folder, which may download them"]
-fn real_servers_report_problems_hints_and_hovers() {
+fn real_servers_report_problems_hints_hovers_and_definitions() {
     let cache = std::env::var_os("PENSIVE_LSP_SMOKE_CACHE").expect("a cache folder");
     let backend = LanguageServers::new(Some(cache.into()));
     let folder = tempfile::tempdir().unwrap();
@@ -520,6 +575,13 @@ fn real_servers_report_problems_hints_and_hovers() {
         });
         eprintln!("{provider}: {hover:?}");
         assert!(hover.markdown.contains("answer"));
+        let definition = wait_for(60, "definition", &mut events, |_| {
+            block_on(file.definition(call))
+                .ok()
+                .and_then(|definition| definition.value)
+        });
+        assert_eq!(definition.path, Path::new(path));
+        assert!(source[definition.offset..].starts_with("answer"));
         let hints = wait_for(60, "inlay hints", &mut events, |_| {
             let hints = block_on(file.inlay_hints(0..source.len())).ok()?.value;
             (!hints.is_empty()).then_some(hints)

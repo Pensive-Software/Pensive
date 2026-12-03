@@ -43,11 +43,26 @@ pub(crate) fn mocks() -> Vec<Mock> {
         })
         .size(760., 620.),
         Mock::new("editor", "language_hover", |window, cx| {
-            language(Mode::File, Some("shorten(&greeting)"), window, cx)
+            language(
+                Mode::File,
+                Some(Pointer::Rests("shorten(&greeting)")),
+                window,
+                cx,
+            )
         })
         .size(760., 620.),
         Mock::new("editor", "language_problem_hover", |window, cx| {
-            language(Mode::File, Some("nme)"), window, cx)
+            language(Mode::File, Some(Pointer::Rests("nme)")), window, cx)
+        })
+        .size(760., 620.),
+        // Ctrl held with the pointer on a call, which a click goes to the definition of.
+        Mock::new("editor", "language_link", |window, cx| {
+            language(
+                Mode::File,
+                Some(Pointer::HoldsCtrl("shorten(&greeting)")),
+                window,
+                cx,
+            )
         })
         .size(760., 620.),
     ]
@@ -57,14 +72,21 @@ fn editor(mode: Mode, source: Source, window: &mut Window, cx: &mut App) -> AnyV
     open(SYNTAX_SAMPLE, mode, source, None, window, cx)
 }
 
-/// The Rust sample, analyzed by the fake language server, with the pointer resting on the
-/// first occurrence of `hover` when there is one.
-fn language(mode: Mode, hover: Option<&'static str>, window: &mut Window, cx: &mut App) -> AnyView {
+/// Where the pointer is, on the first occurrence of some text.
+#[derive(Clone, Copy)]
+enum Pointer {
+    Rests(&'static str),
+    HoldsCtrl(&'static str),
+}
+
+/// The Rust sample, analyzed by the fake language server, with the pointer on it when there's
+/// a `pointer`.
+fn language(mode: Mode, pointer: Option<Pointer>, window: &mut Window, cx: &mut App) -> AnyView {
     open(
         LANGUAGE_SAMPLE,
         mode,
         Source::Uncommitted,
-        hover,
+        pointer,
         window,
         cx,
     )
@@ -74,7 +96,7 @@ fn open(
     path: &str,
     mode: Mode,
     source: Source,
-    hover: Option<&'static str>,
+    pointer: Option<Pointer>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
@@ -102,12 +124,18 @@ fn open(
                         .cloned();
                     editor.set_mode(mode, cx);
                     editor.set_document(document.clone(), cx);
-                    if let (Some(hover), Some(document)) = (hover, document) {
+                    if let (Some(pointer), Some(document)) = (pointer, document) {
+                        let (Pointer::Rests(on) | Pointer::HoldsCtrl(on)) = pointer;
                         let text = document.read(cx).text().to_string();
-                        let offset = text.find(hover).expect("the sample has the text");
-                        // About where the text is, past the line numbers.
-                        let x = dp(300.).to_pixels(window.rem_size());
-                        editor.hover(offset, x, cx);
+                        let offset = text.find(on).expect("the sample has the text");
+                        match pointer {
+                            Pointer::Rests(_) => {
+                                // About where the text is, past the line numbers.
+                                let x = dp(300.).to_pixels(window.rem_size());
+                                editor.hover(offset, x, cx);
+                            }
+                            Pointer::HoldsCtrl(_) => editor.show_link(offset, cx),
+                        }
                     }
                 })
                 .ok();

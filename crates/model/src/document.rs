@@ -230,6 +230,10 @@ impl Document {
         }
     }
 
+    pub fn key(&self) -> &FileKey {
+        &self.key
+    }
+
     pub fn path(&self) -> &Path {
         &self.key.path
     }

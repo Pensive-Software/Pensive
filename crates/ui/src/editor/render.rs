@@ -15,7 +15,7 @@ use theme::{ActiveTheme, ThemeColors, Typeset, dp};
 
 use super::{
     Editor,
-    display_line::{DisplayLine, InlineText, local_range, runs},
+    display_line::{DisplayLine, InlineText, Underlines, local_range, runs},
     keys::CONTEXT,
     line::{LineElement, LineInteraction},
     rows::{Mode, Row, STEP},
@@ -48,14 +48,22 @@ impl Editor {
                 );
                 let base = window.text_style().to_run(text.len());
                 // Only the file in the worktree is analyzed.
-                let (problems, hints) = match side {
+                let (problems, hints, link) = match side {
                     DocumentSide::New => (
                         problems(document.diagnostics(), start, &text, colors, window),
                         hints(document, &self.syntax_viewport, start, &text, &base, colors),
+                        self.link
+                            .as_ref()
+                            .and_then(|link| local_range(&text, start, link)),
                     ),
-                    DocumentSide::Base => (Vec::new(), Vec::new()),
+                    DocumentSide::Base => (Vec::new(), Vec::new(), None),
                 };
-                let styles = runs(&text, base, &foregrounds, highlights, &problems, marked);
+                let underlines = Underlines {
+                    problems: &problems,
+                    marked,
+                    link: link.as_ref(),
+                };
+                let styles = runs(&text, base, &foregrounds, highlights, underlines);
                 DisplayLine::compose(start, text, styles, &hints).into()
             };
         match row.clone() {
@@ -384,15 +392,21 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
+                    this.link = None;
                     this.leave_text(cx);
                 }
             }))
             .relative()
             .size_full()
             .py_1()
-            .cursor(CursorStyle::IBeam)
+            .cursor(if self.link.is_some() {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
             .font_family(theme.fonts.code.clone())
             .typeset(code)
             .text_color(theme.colors.text)

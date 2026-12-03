@@ -109,7 +109,8 @@ fn providers_are_distinct(backend: &dyn LanguageServerBackend, provider: &str) {
     }
 }
 
-/// Hints and hovers are stamped with `latest`, and their offsets are in it.
+/// Hints, hovers and definitions are stamped with `latest`. Hints' and hovers' offsets are in it,
+/// and a definition is in the worktree.
 fn answers_are_for_the_latest_text(file: &dyn crate::SessionFile, latest: &TextSnapshot) {
     let rope = latest.rope();
     let hints = block_on(file.inlay_hints(0..rope.len_bytes())).unwrap();
@@ -124,6 +125,11 @@ fn answers_are_for_the_latest_text(file: &dyn crate::SessionFile, latest: &TextS
         assert_eq!(hover.stamp, *latest.stamp());
         if let Some(range) = hover.value.and_then(|hover| hover.range) {
             text::validate_range(rope, &range).unwrap();
+        }
+        let definition = block_on(file.definition(offset)).unwrap();
+        assert_eq!(definition.stamp, *latest.stamp());
+        if let Some(definition) = definition.value {
+            assert!(definition.path.is_relative(), "{definition:?}");
         }
     }
 }

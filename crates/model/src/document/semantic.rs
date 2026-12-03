@@ -1,6 +1,6 @@
 //! What a language server reports about a document's new side: its diagnostics, the inlay hints
-//! each editor shows, and hovers. Only an uncommitted file that's on disk is analyzed, since the
-//! server reads the worktree.
+//! each editor shows, hovers and definitions. Only an uncommitted file that's on disk is analyzed,
+//! since the server reads the worktree.
 //!
 //! Results follow edits made while they were on their way, and diagnostics and hints already
 //! shown follow typing, so nothing jumps or blinks while the server catches up.
@@ -13,8 +13,8 @@ use text::{Bias, SourceStamp, TextChange};
 
 use super::{Document, DocumentSide, syntax::QueryOwner};
 use crate::{
-    Diagnostic, FileEvent, Hover, InlayHint, LanguageSession, Notice, Notices, Origin, SessionFile,
-    Source, Stamped, SyntaxViewport,
+    Definition, Diagnostic, FileEvent, Hover, InlayHint, LanguageSession, Notice, Notices, Origin,
+    Reply, SessionFile, Source, Stamped, SyntaxViewport,
 };
 
 /// Edits kept for results that arrive late. Older results are dropped and asked for again.
@@ -202,10 +202,24 @@ impl Document {
     /// Asks the server about the symbol at `offset`. Resolves to nothing when there's no server,
     /// it has nothing to say, or the text changed meanwhile.
     pub fn hover(&self, offset: usize, cx: &mut Context<Self>) -> Task<Option<Hover>> {
+        self.ask(|file| file.hover(offset), cx)
+    }
+
+    /// Where the symbol at `offset` is defined, when the server finds it in the worktree.
+    pub fn definition(&self, offset: usize, cx: &mut Context<Self>) -> Task<Option<Definition>> {
+        self.ask(|file| file.definition(offset), cx)
+    }
+
+    /// The server's answer to `request`, unless the text changed while it was on its way.
+    fn ask<T: 'static>(
+        &self,
+        request: impl FnOnce(&dyn SessionFile) -> Reply<Option<T>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<T>> {
         let Some(attached) = &self.semantic.attached else {
             return Task::ready(None);
         };
-        let reply = attached.file.hover(offset);
+        let reply = request(attached.file.as_ref());
         cx.spawn(async move |this, cx| {
             let Stamped { stamp, value } = reply.await.ok()?;
             let current = this.read_with(cx, |this, _| this.text_stamp()).ok()?;
