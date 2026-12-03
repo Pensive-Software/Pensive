@@ -35,7 +35,7 @@ pub use git::{Checkout, GitBackend, Identity, Repository, remote_key};
 pub use git_problem::{GitProblem, GitVersion, Platform};
 pub use language::{TokenRole, TokenSpan};
 pub use language_server::{
-    Diagnostic, DiagnosticSeverity, FileEvent, Hover, InlayHint, InlayHintKind,
+    Definition, Diagnostic, DiagnosticSeverity, FileEvent, Hover, InlayHint, InlayHintKind,
     LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile, Stamped, Started,
     Starting,
 };

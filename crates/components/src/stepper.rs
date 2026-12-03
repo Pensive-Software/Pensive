@@ -93,7 +93,8 @@ impl RenderOnce for Stepper {
                     .border_color(colors.border_subtle)
                     .bg(colors.surface_app)
                     .font_family(theme.fonts.code.clone())
-                    .typeset(density.code)
+                    // The code size setting is for code, and would resize the control.
+                    .typeset(density.body)
                     .whitespace_nowrap()
                     .text_color(colors.text_strong)
                     .child(self.value),

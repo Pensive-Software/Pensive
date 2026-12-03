@@ -31,6 +31,7 @@ pub(crate) fn initialize(id: u64, root_uri: &str, name: &str) -> Value {
                 "publishDiagnostics": {"versionSupport": true},
                 "diagnostic": {"dynamicRegistration": false},
                 "hover": {"contentFormat": ["markdown", "plaintext"]},
+                "definition": {"linkSupport": true},
                 "inlayHint": {"dynamicRegistration": false},
             },
         },
@@ -131,6 +132,19 @@ pub(crate) fn hover(rope: &Rope, result: &Value) -> Option<Hover> {
         range: result.get("range").and_then(|value| range(rope, value)),
         markdown,
     })
+}
+
+/// The URI and start of the first place a definition answer names. It can be one location, a
+/// list of them or a list of links.
+pub(crate) fn definition(result: &Value) -> Option<(&str, &Value)> {
+    let first = match result {
+        Value::Array(items) => items.first()?,
+        one => one,
+    };
+    match first.get("targetUri") {
+        Some(uri) => Some((uri.as_str()?, &first["targetSelectionRange"]["start"])),
+        None => Some((first["uri"].as_str()?, &first["range"]["start"])),
+    }
 }
 
 /// Markdown for any of the shapes the protocol has had for hover text.

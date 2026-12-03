@@ -1,6 +1,7 @@
 //! A code editor over a document: it shows the document's diff in one of three modes, edits it
 //! from the keyboard, mouse and input method, and saves as the save setting says.
 
+mod definition;
 mod display_line;
 mod hover;
 mod input;
@@ -17,12 +18,13 @@ use std::ops::Range;
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Subscription, Window, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Subscription, Task, Window, px,
 };
 use hover::{HOVER_DELAY, HoverState};
 use model::{Document, Rope, SyntaxViewport};
 use theme::ActiveTheme;
 
+pub use definition::OpenDefinition;
 pub(crate) use keys::bind_keys;
 use keys::*;
 use line::Layouts;
@@ -70,6 +72,11 @@ pub struct Editor {
     layouts: Layouts,
     /// What the pointer rests on, for the hover card.
     hover: Option<HoverState>,
+    /// The word under the pointer while Ctrl is held, which a click goes to the definition of.
+    link: Option<Range<usize>>,
+    /// Asking the server where a symbol is defined.
+    definition: Option<Task<()>>,
+    pending_definition: Option<definition::PendingDefinition>,
     focus_handle: FocusHandle,
     _document: Option<Subscription>,
     _release: Subscription,
@@ -102,6 +109,9 @@ impl Editor {
             autoscroll: false,
             layouts: Layouts::default(),
             hover: None,
+            link: None,
+            definition: None,
+            pending_definition: None,
             focus_handle,
             _document: None,
             _release: cx.on_release(Self::release_syntax_viewport),
@@ -143,9 +153,15 @@ impl Editor {
                 .map_or(0, |change| change.new.start);
             text.line_to_byte(line.min(text.len_lines() - 1))
         });
+        let key = document
+            .as_ref()
+            .map(|document| document.read(cx).key().clone());
         self.document = document;
+        let start = key.and_then(|key| self.take_pending_definition(&key, cx));
         self.syntax_viewport = SyntaxViewport::default();
-        self.selection = Selection::at(first_change);
+        self.selection = Selection::at(start.unwrap_or(first_change));
+        self.link = None;
+        self.definition = None;
         self.goal_column = None;
         self.revealed.clear();
         self.scroll_x = Pixels::ZERO;
@@ -490,6 +506,13 @@ impl Editor {
     ) {
         window.focus(&self.focus_handle, cx);
         self.clear_hover(cx);
+        if self.link.is_some()
+            && event.modifiers.secondary(cx)
+            && let Some(offset) = self.source_under(event.position)
+        {
+            self.go_to_definition(offset, window, cx);
+            return;
+        }
         let Some(offset) = self.offset_at(event.position) else {
             return;
         };
@@ -524,6 +547,7 @@ impl Editor {
         if event.pressed_button.is_some() {
             return;
         }
+        self.update_link(event.position, &event.modifiers, cx);
         let Some(offset) = self.source_under(event.position) else {
             self.leave_text(cx);
             return;
@@ -907,6 +931,37 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn ctrl_click_on_a_symbol_moves_the_cursor_to_its_definition(cx: &mut TestAppContext) {
+        let (editor, _, cx) = editor_on(Source::Uncommitted, LANGUAGE_SAMPLE, cx).await;
+        let (call, declared) = editor.read_with(cx, |editor, cx| {
+            let text = editor.text(cx).unwrap().to_string();
+            let call = text.find("shorten(&greeting)").unwrap();
+            (call, text.find("fn shorten").unwrap() + "fn ".len())
+        });
+        let over = editor.read_with(cx, |editor, cx| {
+            let line = editor.text(cx).unwrap().byte_to_line(call);
+            let layouts = editor.layouts.borrow();
+            let layout = layouts.iter().find(|layout| layout.line == line).unwrap();
+            point(
+                layout.x_of(call + 1, editor.scroll_x),
+                layout.bounds.center().y,
+            )
+        });
+        let ctrl = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        let link =
+            |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.link.clone());
+
+        cx.simulate_mouse_move(over, None, Modifiers::none());
+        assert_eq!(link(cx), None);
+        cx.simulate_mouse_move(over, None, ctrl);
+        assert_eq!(link(cx), Some(call..call + "shorten".len()));
+        cx.simulate_click(over, ctrl);
+        cx.run_until_parked();
+        let cursor = editor.read_with(cx, |editor, _| editor.selection.cursor());
+        assert_eq!(cursor, declared);
+    }
+
     fn token_at(
         document: &Document,
         viewport: &SyntaxViewport,
@@ -991,8 +1046,9 @@ mod tests {
                 "     */\r\n    private static int live = 7;\r\n    /*\r\n",
                 cx,
             );
+            // The colors stay while the edited text is parsed again.
             assert!(
-                document
+                !document
                     .syntax_spans(&viewport, DocumentSide::New)
                     .is_empty()
             );

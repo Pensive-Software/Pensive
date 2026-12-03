@@ -1,6 +1,6 @@
 //! `file:` URIs for a worktree and the files in it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
@@ -48,6 +48,29 @@ pub(crate) fn file_uri(root: &str, path: &Path) -> Result<String> {
         root.trim_end_matches('/'),
         encode(&text.replace('\\', "/"))
     ))
+}
+
+/// The path of the file at `uri` relative to the folder at `root`, or `None` outside it.
+pub(crate) fn relative(root: &str, uri: &str) -> Option<PathBuf> {
+    let root = key(root);
+    let inside = key(uri);
+    let rest = inside
+        .strip_prefix(root.trim_end_matches('/'))?
+        .strip_prefix('/')?;
+    (!rest.is_empty()).then(|| PathBuf::from(rest))
+}
+
+/// The path on this machine a `file:` URI names, spelled as [`folder_uri`] spells it.
+pub(crate) fn path(uri: &str) -> Option<PathBuf> {
+    let rest = decode(uri.strip_prefix("file://")?);
+    if cfg!(windows) {
+        // A drive's path follows a slash, and anything else is a share's host.
+        return Some(PathBuf::from(match rest.strip_prefix('/') {
+            Some(drive) => drive.to_owned(),
+            None => format!("//{rest}"),
+        }));
+    }
+    rest.starts_with('/').then(|| PathBuf::from(rest))
 }
 
 fn encode(path: &str) -> String {
@@ -125,6 +148,18 @@ mod tests {
                 assert_eq!(folder_uri(Path::new(path)).unwrap(), uri, "{path}");
             }
         }
+
+        let inside = relative(&root, &format!("{expected}/src/na%C3%AFve.rs"));
+        assert_eq!(inside, Some(PathBuf::from("src/naïve.rs")));
+        assert_eq!(relative(&root, &format!("{expected}x/main.rs")), None);
+        assert_eq!(relative(&root, "file:///elsewhere/main.rs"), None);
+        let local = if cfg!(windows) {
+            "C:/Projects/my app/src/a.rs"
+        } else {
+            "/Projects/my app/src/a.rs"
+        };
+        assert_eq!(path(&format!("{expected}/src/a.rs")), Some(local.into()));
+        assert_eq!(path("https://example.com/a.rs"), None);
 
         let sent = key("file:///C:/Projects/my%20app/src/main.rs");
         for spelling in [

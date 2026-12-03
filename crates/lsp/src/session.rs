@@ -20,10 +20,11 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use futures::channel::{mpsc, oneshot};
 use model::{
-    Diagnostic, FileEvent, Hover, InlayHint, LanguageSession, Reply, SessionFile, Stamped, Started,
+    Definition, Diagnostic, FileEvent, Hover, InlayHint, LanguageSession, Reply, SessionFile,
+    Stamped, Started,
 };
 use serde_json::{Value, json};
-use text::TextSnapshot;
+use text::{Rope, TextSnapshot};
 
 use crate::{protocol, uri, wire};
 
@@ -83,6 +84,7 @@ type Answer<T> = oneshot::Sender<Result<Stamped<T>>>;
 
 enum Request {
     Hover(TextSnapshot, Answer<Option<Hover>>),
+    Definition(TextSnapshot, Answer<Option<Definition>>),
     InlayHints(TextSnapshot, Answer<Vec<InlayHint>>),
     Diagnostics { file: String, text: TextSnapshot },
 }
@@ -327,6 +329,20 @@ impl SessionFile for File {
         )
     }
 
+    fn definition(&self, offset: usize) -> Reply<Option<Definition>> {
+        if !self.supports("definitionProvider") {
+            return Reply::ready(Err(anyhow!("the server finds no definitions")));
+        }
+        self.request(
+            "textDocument/definition",
+            |text, uri| {
+                let position = protocol::position(text.rope(), offset)?;
+                Some(json!({"textDocument": {"uri": uri}, "position": position}))
+            },
+            Request::Definition,
+        )
+    }
+
     fn inlay_hints(&self, range: std::ops::Range<usize>) -> Reply<Vec<InlayHint>> {
         if !self.supports("inlayHintProvider") {
             return Reply::ready(Err(anyhow!("the server has no inlay hints")));
@@ -340,6 +356,23 @@ impl SessionFile for File {
             Request::InlayHints,
         )
     }
+}
+
+/// Answers a request about `text` with `value`, or with why the server failed it.
+fn answer_with<T>(
+    answer: Answer<T>,
+    text: &TextSnapshot,
+    failure: Option<anyhow::Error>,
+    value: impl FnOnce() -> T,
+) {
+    let answered = match failure {
+        Some(failure) => Err(failure),
+        None => Ok(Stamped {
+            value: value(),
+            stamp: text.stamp().clone(),
+        }),
+    };
+    answer.send(answered).ok();
 }
 
 impl Drop for File {
@@ -552,28 +585,17 @@ impl Inner {
         let result = &message["result"];
         match request {
             Request::Hover(text, answer) => {
-                let value = failure.map_or_else(
-                    || {
-                        Ok(Stamped {
-                            value: protocol::hover(text.rope(), result),
-                            stamp: text.stamp().clone(),
-                        })
-                    },
-                    Err,
-                );
-                answer.send(value).ok();
+                answer_with(answer, &text, failure, || {
+                    protocol::hover(text.rope(), result)
+                });
+            }
+            Request::Definition(text, answer) => {
+                answer_with(answer, &text, failure, || self.definition(state, result));
             }
             Request::InlayHints(text, answer) => {
-                let value = failure.map_or_else(
-                    || {
-                        Ok(Stamped {
-                            value: protocol::inlay_hints(text.rope(), result),
-                            stamp: text.stamp().clone(),
-                        })
-                    },
-                    Err,
-                );
-                answer.send(value).ok();
+                answer_with(answer, &text, failure, || {
+                    protocol::inlay_hints(text.rope(), result)
+                });
             }
             Request::Diagnostics { file, text } => {
                 if let Some(open) = state.files.get_mut(&file)
@@ -588,6 +610,22 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// Where `result` says the symbol is defined, when that's in the worktree. Its offset is in
+    /// the text the server has for that file: Pensive's copy when it's open there, or the file on
+    /// disk.
+    fn definition(&self, state: &State, result: &Value) -> Option<Definition> {
+        let (target, position) = protocol::definition(result)?;
+        let path = uri::relative(&self.root_uri, target)?;
+        let rope = match state.files.get(&uri::key(target)) {
+            Some(open) => open.latest().rope().clone(),
+            None => Rope::from_str(&std::fs::read_to_string(uri::path(target)?).ok()?),
+        };
+        Some(Definition {
+            path,
+            offset: protocol::offset(&rope, position)?,
+        })
     }
 
     fn initialized(&self, state: &mut State, message: Value) {
@@ -621,6 +659,7 @@ impl Inner {
             let feature = match message["method"].as_str() {
                 Some("textDocument/diagnostic") => Some("diagnosticProvider"),
                 Some("textDocument/hover") => Some("hoverProvider"),
+                Some("textDocument/definition") => Some("definitionProvider"),
                 Some("textDocument/inlayHint") => Some("inlayHintProvider"),
                 _ => None,
             };

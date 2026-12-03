@@ -6,7 +6,7 @@ use std::{
 
 use gpui::{Context, Task};
 use language::{SyntaxCancellation, SyntaxState, TokenSpan, validate_syntax_ranges};
-use text::{InvalidOffset, TextChange};
+use text::{Bias, InvalidOffset, TextChange, TextSnapshot};
 
 use super::{Document, DocumentSide, DocumentSnapshot};
 
@@ -68,7 +68,10 @@ struct Side {
 struct Query {
     owner: QueryOwner,
     pending: Option<Request>,
-    result: Option<(Request, Vec<TokenSpan>)>,
+    /// The request `spans` answer, or `None` once they've followed an edit.
+    answered: Option<Request>,
+    /// The last answer's spans, moved along by any edits since.
+    spans: Vec<TokenSpan>,
 }
 
 #[derive(Default)]
@@ -101,7 +104,7 @@ impl Side {
                     .filter(|worker| !worker.cancel.is_cancelled())
                     .map(|worker| &worker.request)
             })
-            .or_else(|| query.result.as_ref().map(|(request, _)| request))
+            .or(query.answered.as_ref())
     }
 
     fn remove_closed_queries(&mut self) {
@@ -212,11 +215,7 @@ impl Document {
         }
         // A scroll back can reuse the last completed window while the
         // superseded query drains.
-        if query
-            .result
-            .as_ref()
-            .is_some_and(|(request, _)| matches(request))
-        {
+        if query.answered.as_ref().is_some_and(matches) {
             state.queries.push_back(query);
             return Ok(());
         }
@@ -225,7 +224,8 @@ impl Document {
         state.input = Some(input.clone());
         let request = Request { input, ranges };
         if plain {
-            query.result = Some((request, Vec::new()));
+            query.answered = Some(request);
+            query.spans = Vec::new();
             cx.notify();
         } else {
             query.pending = Some(request);
@@ -240,11 +240,11 @@ impl Document {
     pub fn syntax_tokens(&self, side: DocumentSide, range: Range<usize>) -> Option<&[TokenSpan]> {
         let state = self.syntax.side(side);
         let query = state.query(&QueryOwner::Direct)?;
-        let (request, spans) = query.result.as_ref()?;
+        let request = query.answered.as_ref()?;
         (std::ptr::eq(state.latest(query)?, request)
             && request.ranges == [range]
             && request.input.same_input(&self.source_snapshot(side)))
-        .then_some(spans.as_slice())
+        .then_some(query.spans.as_slice())
     }
 
     /// Whether this viewport needs to replace its padded coverage.
@@ -306,13 +306,12 @@ impl Document {
     }
 
     /// Published spans for this viewport, including its last result while a
-    /// replacement query runs. Input mutations clear stale spans.
+    /// replacement query runs. Edits move them along, and other input changes clear them.
     pub fn syntax_spans(&self, viewport: &SyntaxViewport, side: DocumentSide) -> &[TokenSpan] {
         self.syntax
             .side(side)
             .query(&viewport.into())
-            .and_then(|query| query.result.as_ref())
-            .map_or(&[], |(_, spans)| spans)
+            .map_or(&[], |query| &query.spans)
     }
 
     pub(super) fn record_syntax_change(&mut self, change: &TextChange) {
@@ -336,6 +335,22 @@ impl Document {
             .count();
         changes.drain(..changes.len() - keep);
         changes.push(change.clone());
+    }
+
+    /// Moves the edited side's spans along with `change` and asks for them again, so the text
+    /// keeps its colors until the new ones arrive.
+    pub(super) fn follow_syntax(&mut self, change: &TextChange) {
+        let input = self.source_snapshot(DocumentSide::New);
+        let state = &mut self.syntax.new;
+        if let Some(worker) = &state.worker {
+            worker.cancel.cancel();
+        }
+        for query in &mut state.queries {
+            query.pending = None;
+            query.answered = None;
+            query.spans = follow_spans(&query.spans, change, &input.text);
+        }
+        state.input = Some(input);
     }
 
     pub(super) fn invalidate_syntax(&mut self, side: DocumentSide) {
@@ -415,7 +430,8 @@ impl Document {
                         .iter_mut()
                         .find(|query| query.owner == worker.owner)
                 {
-                    query.result = Some((worker.request.clone(), spans));
+                    query.answered = Some(worker.request.clone());
+                    query.spans = spans;
                     cx.notify();
                 }
                 document.start_syntax(side, cx);
@@ -429,4 +445,20 @@ impl Document {
             _task: task,
         });
     }
+}
+
+/// Text an edit inserts at either end of a span stays plain until it's parsed, and a span the
+/// edit replaced entirely goes.
+fn follow_spans(spans: &[TokenSpan], change: &TextChange, text: &TextSnapshot) -> Vec<TokenSpan> {
+    spans
+        .iter()
+        .filter_map(|span| {
+            let bytes = span.bytes();
+            let start = change.map(bytes.start, Bias::After);
+            let end = change.map(bytes.end, Bias::Before);
+            (start < end)
+                .then(|| TokenSpan::new(text, start..end, span.role()).ok())
+                .flatten()
+        })
+        .collect()
 }

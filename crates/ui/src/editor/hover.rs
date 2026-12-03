@@ -189,7 +189,7 @@ pub(super) fn covers(range: &Range<usize>, offset: usize) -> bool {
 }
 
 /// The word around `offset`, or the character there when it isn't in one.
-fn word_at(text: &Rope, offset: usize) -> Range<usize> {
+pub(super) fn word_at(text: &Rope, offset: usize) -> Range<usize> {
     let index = text.byte_to_line(offset);
     let (start, line) = movement::line(text, index);
     let at = offset - start;

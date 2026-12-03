@@ -4,7 +4,7 @@
 //! It knows a little Rust: `todo!` is a warning, names in [`UNRESOLVED`] are errors, a `let`
 //! bound to a literal or a few common calls gets a type, an argument to a function declared in
 //! the file gets its parameter's name, and a function or constant declared in the file has a
-//! hover with its signature and doc comment.
+//! hover with its signature and doc comment, and is where a name of it is defined.
 
 use std::{
     collections::HashSet,
@@ -22,9 +22,9 @@ use futures::{
 use text::TextSnapshot;
 
 use crate::{
-    Diagnostic, DiagnosticSeverity, FileEvent, FixtureGap, Hover, InlayHint, InlayHintKind,
-    LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile, Stamped, Started,
-    Starting,
+    Definition, Diagnostic, DiagnosticSeverity, FileEvent, FixtureGap, Hover, InlayHint,
+    InlayHintKind, LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile,
+    Stamped, Started, Starting,
 };
 
 /// Its one server's provider ID.
@@ -140,6 +140,11 @@ impl SessionFile for FakeFile {
     fn hover(&self, offset: usize) -> Reply<Option<Hover>> {
         let text = self.text.rope().to_string();
         Reply::ready(Ok(self.stamped(hover(&text, offset))))
+    }
+
+    fn definition(&self, offset: usize) -> Reply<Option<Definition>> {
+        let text = self.text.rope().to_string();
+        Reply::ready(Ok(self.stamped(definition(&self.path, &text, offset))))
     }
 
     fn inlay_hints(&self, range: Range<usize>) -> Reply<Vec<InlayHint>> {
@@ -260,7 +265,8 @@ fn inlay_hints(text: &str) -> Vec<InlayHint> {
     hints
 }
 
-fn hover(text: &str, offset: usize) -> Option<Hover> {
+/// The word at `offset`, and where the function or constant it names is declared in `text`.
+fn declaration(text: &str, offset: usize) -> Option<(Range<usize>, usize)> {
     let bytes = text.as_bytes();
     let start = bytes[..offset]
         .iter()
@@ -275,20 +281,42 @@ fn hover(text: &str, offset: usize) -> Option<Hover> {
     if word.is_empty() {
         return None;
     }
-    let lines: Vec<&str> = text.lines().collect();
-    let declaration = lines.iter().position(|line| {
-        let line = line.trim_start().trim_start_matches("pub ");
-        [format!("fn {word}("), format!("const {word}:")]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
-    })?;
-    let signature = lines[declaration]
+    let mut line_start = 0;
+    for line in text.split_inclusive('\n') {
+        let declared = line.trim_start().trim_start_matches("pub ");
+        for (keyword, after) in [("fn ", "("), ("const ", ":")] {
+            if let Some(rest) = declared.strip_prefix(keyword)
+                && rest
+                    .strip_prefix(word)
+                    .is_some_and(|rest| rest.starts_with(after))
+            {
+                return Some((start..end, line_start + line.len() - rest.len()));
+            }
+        }
+        line_start += line.len();
+    }
+    None
+}
+
+fn definition(path: &Path, text: &str, offset: usize) -> Option<Definition> {
+    let (_, declared) = declaration(text, offset)?;
+    Some(Definition {
+        path: path.to_path_buf(),
+        offset: declared,
+    })
+}
+
+fn hover(text: &str, offset: usize) -> Option<Hover> {
+    let (word, declared) = declaration(text, offset)?;
+    let line_start = text[..declared].rfind('\n').map_or(0, |at| at + 1);
+    let line = text[line_start..].lines().next().unwrap_or_default();
+    let signature = line
         .trim()
         .trim_end_matches('{')
         .trim_end_matches(';')
         .trim_end();
-    let docs: Vec<&str> = lines[..declaration]
-        .iter()
+    let docs: Vec<&str> = text[..line_start]
+        .lines()
         .rev()
         .map_while(|line| line.trim().strip_prefix("///"))
         .map(str::trim)
@@ -300,7 +328,7 @@ fn hover(text: &str, offset: usize) -> Option<Hover> {
         markdown.push_str(&docs.join("\n"));
     }
     Some(Hover {
-        range: Some(start..end),
+        range: Some(word),
         markdown,
     })
 }
@@ -344,5 +372,10 @@ mod tests {
         );
         assert_eq!(&SAMPLE[hover.range.unwrap()], "greet");
         assert_eq!(super::hover(SAMPLE, SAMPLE.find("line").unwrap()), None);
+
+        let path = Path::new("src/main.rs");
+        let found = super::definition(path, SAMPLE, call).unwrap();
+        assert_eq!(found.path, path);
+        assert!(SAMPLE[found.offset..].starts_with("greet(name"));
     }
 }

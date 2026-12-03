@@ -10,6 +10,7 @@ mod files_panel;
 mod main_view;
 #[cfg(feature = "mocks")]
 mod mocks;
+mod side_panel;
 mod tree;
 
 use std::{
@@ -29,11 +30,12 @@ use model::{
     Staging,
 };
 use strum::VariantArray;
+use theme::Dp;
 
 use self::{changes_panel::Timeline, files_panel::FileTree};
 use crate::{
-    NOTICE_FOR, clear_after,
-    editor::Editor,
+    NOTICE_FOR, PANEL, clear_after,
+    editor::{Editor, OpenDefinition},
     key_binding, notices,
     rail_gear::{GearClicked, rail_gear},
     text_input::{Changed, TextInput},
@@ -182,6 +184,8 @@ pub struct ProjectView {
     running: HashMap<Control, Task<()>>,
     /// What the panel beside the rail shows.
     panel: Panel,
+    /// How wide its edge was dragged, before it's kept within the window.
+    panel_width: Dp,
     rail_hovered: Option<usize>,
     gear_hovered: bool,
     /// The Files panel's open folders, by their paths.
@@ -194,7 +198,7 @@ pub struct ProjectView {
     /// Shows the selected file.
     editor: Entity<Editor>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl ProjectView {
@@ -248,6 +252,9 @@ impl ProjectView {
         let editor = cx.new(|cx| Editor::new(window, cx));
         // The header shows whether the file has unsaved edits.
         let editing = cx.observe(&editor, |_, _, cx| cx.notify());
+        let definition = cx.subscribe(&editor, |this, _, OpenDefinition(key), cx| {
+            this.select(key.clone(), None, cx)
+        });
         // Git may have changed while another app had focus.
         let refocused = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
@@ -277,6 +284,7 @@ impl ProjectView {
             notice: None,
             running: HashMap::new(),
             panel: Panel::Changes,
+            panel_width: PANEL,
             rail_hovered: None,
             gear_hovered: false,
             files_open: HashSet::new(),
@@ -286,7 +294,7 @@ impl ProjectView {
             message,
             editor,
             focus_handle: cx.focus_handle(),
-            _subscriptions: [subscription, editing, filtered, refocused],
+            _subscriptions: [subscription, editing, definition, filtered, refocused],
         };
         view.select_first(cx);
         view
@@ -824,11 +832,14 @@ impl Render for ProjectView {
             .flex_1()
             .min_h_0()
             .child(self.rail(cx))
-            .child(match self.panel {
-                Panel::Files => self.render_files_panel(window, cx).into_any_element(),
-                _ => self
-                    .render_changes_panel(&changes, window, cx)
-                    .into_any_element(),
+            .child({
+                let panel = match self.panel {
+                    Panel::Files => self.render_files_panel(window, cx).into_any_element(),
+                    _ => self
+                        .render_changes_panel(&changes, window, cx)
+                        .into_any_element(),
+                };
+                self.side_panel(panel, window, cx)
             })
             .child(self.render_main_view(cx))
     }
@@ -836,13 +847,17 @@ impl Render for ProjectView {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{
+        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext,
+        VisualTestContext, point,
+    };
     use model::{
         GitBackend,
         fixtures::{self, FailingRead, FakeGit, PENSIVE, PENSIVE_ROOT},
     };
 
     use super::*;
+    use crate::text_editing::TextEditing as _;
 
     /// A window on the pensive sample's view, with the fake Git it reads.
     async fn project_window(
@@ -1002,6 +1017,74 @@ mod tests {
             projects.changes_load(Path::new(PENSIVE_ROOT)).cloned()
         });
         assert!(matches!(load, Some(Load::Loading)), "a second read started");
+    }
+
+    #[gpui::test]
+    async fn dragging_the_panel_edge_resizes_it_and_a_double_click_resets_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, _, _, cx) = project_window(cx).await;
+        let width = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.panel_width());
+        let rem = cx.update(|window, _| window.rem_size());
+        let edge = cx.debug_bounds("panel-edge").unwrap();
+        let start = edge.center();
+        let farther = |by: f32| start + point(theme::dp(by).to_pixels(rem), Pixels::ZERO);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        // The first move past GPUI's threshold starts the drag, and the next moves the edge.
+        cx.simulate_mouse_move(farther(10.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(farther(40.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(farther(40.), MouseButton::Left, Modifiers::none());
+        let moved = farther(40.).x - edge.right();
+        assert_eq!(width(cx), PANEL + Dp::from_pixels(moved, rem));
+
+        let edge = cx.debug_bounds("panel-edge").unwrap().center();
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position: edge,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: edge,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count,
+            });
+        }
+        assert_eq!(width(cx), PANEL);
+    }
+
+    #[gpui::test]
+    async fn a_definition_in_another_file_opens_it_with_the_cursor_there(cx: &mut TestAppContext) {
+        let (view, _, git, cx) = project_window(cx).await;
+        let key = FileKey {
+            source: Source::Uncommitted,
+            path: fixtures::LANGUAGE_SAMPLE.into(),
+        };
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+        let model::Version::Text(text) = git.read_file(Path::new(PENSIVE_ROOT), &key.path).unwrap()
+        else {
+            panic!("the sample is text");
+        };
+        let offset = text.find("fn shorten").unwrap() + "fn ".len();
+        editor.update_in(cx, |editor, window, cx| {
+            let definition = model::Definition {
+                path: key.path.clone(),
+                offset,
+            };
+            editor.show_definition(definition, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |view, _| view.selected.clone()),
+            Some(key.clone())
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.document().unwrap().read(cx).key(), &key);
+            assert_eq!(editor.selection().cursor(), offset);
+        });
     }
 
     #[gpui::test]

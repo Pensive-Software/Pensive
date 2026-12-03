@@ -17,7 +17,7 @@ use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
 use super::{Control, EARLIER_FOLDED, FileLayout, ProjectView, Source, files::FileRow};
 use crate::{
-    PANEL, list_splice::splice_keyed, notices, shortcut::shortcut, smooth_scroll::SmoothScroll,
+    list_splice::splice_keyed, notices, shortcut::shortcut, smooth_scroll::SmoothScroll,
     view_callback, view_callback_with,
 };
 
@@ -121,8 +121,8 @@ impl ProjectView {
         div()
             .flex()
             .flex_col()
-            .flex_none()
-            .w(PANEL)
+            .flex_1()
+            .min_w_0()
             .border_r_1()
             .border_color(colors.border_subtle)
             .bg(colors.surface_panel)

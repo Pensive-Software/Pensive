@@ -233,12 +233,14 @@ const RECORD: u8 = 0x1e;
 /// Separates a commit's fields.
 const FIELD: u8 = 0x1f;
 
-/// Followed by the commits to list. Each commit's files compare it with its first parent.
+/// Followed by the commits to list. Lists the commits a merge brought in as well as the merge,
+/// newest first but never a commit before its children. Each commit's files compare it with its
+/// first parent, so a merge's are everything it brought in.
 pub(crate) const LOG: &[&str] = &[
     "log",
     "-z",
-    "--first-parent",
-    "-m",
+    "--date-order",
+    "--diff-merges=first-parent",
     "--root",
     "-M",
     "--raw",

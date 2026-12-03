@@ -24,6 +24,7 @@ mod next_card;
 mod notice_list;
 mod panel_message;
 mod rail;
+mod resize_handle;
 mod run_button;
 mod scroll_to_change;
 mod segmented_control;
@@ -75,6 +76,7 @@ pub use next_card::NextCard;
 pub use notice_list::{NoticeList, NoticeRow};
 pub use panel_message::PanelMessage;
 pub use rail::{Rail, RailButton, RailItem};
+pub use resize_handle::ResizeHandle;
 pub use run_button::{RunAction, RunButton, RunChoice, RunState};
 pub use scroll_to_change::ScrollToChange;
 pub use segmented_control::SegmentedControl;
@@ -162,6 +164,7 @@ pub fn mocks() -> Vec<mock::Mock> {
         diff::mocks(),
         fade_text::mocks(),
         rail::mocks(),
+        resize_handle::mocks(),
         nav_list::mocks(),
         card::mocks(),
         setting_row::mocks(),
