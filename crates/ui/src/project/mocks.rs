@@ -3,7 +3,10 @@
 
 use gpui::{AnyView, App, AppContext, Context, Window};
 use mock::Mock;
-use model::fixtures::{self, HARBOR, PENSIVE};
+use model::{
+    Projects,
+    fixtures::{self, FailingRead, HARBOR, PENSIVE},
+};
 use theme::DensityPreset;
 
 use super::{
@@ -118,10 +121,32 @@ pub(crate) fn mocks() -> Vec<Mock> {
             )
         }),
         mock_window::mock("project", "no_changes", |window, cx| {
-            crate::declare_settings(cx);
-            let projects = cx.new(|_| fixtures::clean_projects());
-            cx.new(|cx| Pensive::new(projects, Some(PENSIVE), window, cx))
-                .into()
+            reading(fixtures::clean_projects, window, cx)
+        }),
+        mock_window::mock("project", "loading", |window, cx| {
+            reading(fixtures::loading_projects, window, cx)
+        }),
+        mock_window::mock("project", "read_failed", |window, cx| {
+            reading(
+                || fixtures::failing_projects(FailingRead::Changes),
+                window,
+                cx,
+            )
+        }),
+        mock_window::fixed("project", "read_failed_dense", |window, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            reading(
+                || fixtures::failing_projects(FailingRead::Changes),
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "file_failed", |window, cx| {
+            reading(
+                || fixtures::failing_projects(FailingRead::Versions),
+                window,
+                cx,
+            )
         }),
         mock_window::mock("project", "changes_folded", |window, cx| {
             framed(|view, _, cx| view.select_uncommitted(5, cx), window, cx)
@@ -180,6 +205,14 @@ pub(crate) fn mocks() -> Vec<Mock> {
             framed(|view, _, cx| view.show_panel(Panel::Files, cx), window, cx)
         }),
     ]
+}
+
+/// The pensive project's window on `projects`, which it reads its changes from as the app does.
+fn reading(projects: fn() -> Projects, window: &mut Window, cx: &mut App) -> AnyView {
+    crate::declare_settings(cx);
+    let projects = cx.new(|_| projects());
+    cx.new(|cx| Pensive::new(projects, Some(PENSIVE), window, cx))
+        .into()
 }
 
 fn untouched(_: &mut ProjectView, _: &mut Window, _: &mut Context<ProjectView>) {}

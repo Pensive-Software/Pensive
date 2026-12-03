@@ -22,6 +22,7 @@ mod menu;
 mod nav_list;
 mod next_card;
 mod notice_list;
+mod panel_message;
 mod rail;
 mod run_button;
 mod scroll_to_change;
@@ -72,6 +73,7 @@ pub use list_row::ListRow;
 pub use nav_list::{NavItem, NavList};
 pub use next_card::NextCard;
 pub use notice_list::{NoticeList, NoticeRow};
+pub use panel_message::PanelMessage;
 pub use rail::{Rail, RailButton, RailItem};
 pub use run_button::{RunAction, RunButton, RunChoice, RunState};
 pub use scroll_to_change::ScrollToChange;
@@ -148,6 +150,7 @@ pub fn mocks() -> Vec<mock::Mock> {
         button_group::mocks(),
         icon_button::mocks(),
         spinner::mocks(),
+        panel_message::mocks(),
         breadcrumb::mocks(),
         status_ring::mocks(),
         diff_stat::mocks(),

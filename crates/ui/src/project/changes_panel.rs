@@ -4,14 +4,14 @@
 use std::sync::Arc;
 
 use components::{
-    Button, ButtonStyle, FadeText, Icon, IconButton, IconName, RingFill, SegmentedControl,
-    StatusRing, TimelineLine, TimelineNode, TimelineRow,
+    Button, ButtonStyle, FadeText, Icon, IconButton, IconName, PanelMessage, RingFill,
+    SegmentedControl, StatusRing, TimelineLine, TimelineNode, TimelineRow,
 };
 use gpui::{
     AnyElement, App, Context, ListAlignment, ListState, Pixels, SharedString, Window, deferred,
     div, list, prelude::*, px,
 };
-use model::{Changes, Commit, FileKey, Staging, short_sha};
+use model::{Changes, Commit, FileKey, Load, Staging, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
@@ -134,25 +134,52 @@ impl ProjectView {
                     .min_h_0()
                     .pl_1()
                     .pr_2()
-                    .child(
-                        list(
-                            self.timeline.list.clone(),
-                            cx.processor(|this, index, _, cx| {
-                                // The list lays each row out on its own, so it must ask for the
-                                // width.
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .w_full()
-                                    .child(this.render_item(index, cx))
-                                    .into_any_element()
-                            }),
-                        )
-                        .size_full(),
-                    )
-                    .child(self.timeline.scroll.wheel_layer(cx)),
+                    .map(|body| match self.changes_message(cx) {
+                        Some(message) => body.child(message),
+                        None => body.child(self.timeline(cx)),
+                    }),
             )
             .child(self.commit_box(changes, cx))
+    }
+
+    /// What shows in place of the timeline until the changes are read: a spinner, or why the
+    /// read failed. The view starts a read when there's none, so no read yet is one to come.
+    fn changes_message(&self, cx: &mut Context<Self>) -> Option<PanelMessage> {
+        match self.projects.read(cx).changes_load(&self.worktree) {
+            Some(Load::Ready(_)) => None,
+            Some(Load::Failed(why)) => Some(
+                PanelMessage::failed("changes-message", "Couldn't read changes", why.clone())
+                    .on_retry(view_callback(cx, |this: &mut Self, _, cx| {
+                        this.read_changes(cx)
+                    })),
+            ),
+            Some(Load::Loading) | None => {
+                Some(PanelMessage::loading("changes-message", "Reading changes"))
+            }
+        }
+    }
+
+    /// The rows of the timeline, of which the list draws only those on screen.
+    fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .size_full()
+            .child(
+                list(
+                    self.timeline.list.clone(),
+                    cx.processor(|this, index, _, cx| {
+                        // The list lays each row out on its own, so it must ask for the
+                        // width.
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .child(this.render_item(index, cx))
+                            .into_any_element()
+                    }),
+                )
+                .size_full(),
+            )
+            .child(self.timeline.scroll.wheel_layer(cx))
     }
 
     /// Lays out the timeline's rows again when what they show changed, and tells the list which
