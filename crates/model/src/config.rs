@@ -5,7 +5,7 @@ use std::{fmt::Debug, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use futures::{StreamExt, channel::mpsc};
-use gpui::{Context, EventEmitter, Task};
+use gpui::{App, Context, Entity, EventEmitter, Global, Task};
 
 use crate::{Backend, Notice, Notices, Origin, Severity, queue::Queue};
 
@@ -15,6 +15,9 @@ pub trait ConfigBackend: Send + Sync + Debug {
     fn read_settings(&self) -> Result<String>;
     /// Replaces `settings.toml` with `text`.
     fn write_settings(&self, text: &str) -> Result<()>;
+    /// Where `settings.toml` is, for an editor to open. Creates it empty when there's no file
+    /// yet, and never changes one that exists. `None` when the settings aren't on disk.
+    fn settings_file(&self) -> Result<Option<PathBuf>>;
     /// Each theme file, as its name without `.toml` and its text.
     fn read_themes(&self) -> Result<Vec<(String, String)>>;
     /// The folder the theme files are in, to show and open. `None` when they aren't on disk.
@@ -59,6 +62,10 @@ pub struct ConfigFiles {
 
 impl EventEmitter<ConfigEvent> for ConfigFiles {}
 
+struct GlobalConfigFiles(Entity<ConfigFiles>);
+
+impl Global for GlobalConfigFiles {}
+
 impl ConfigFiles {
     /// No files yet, reading the config folder through `backend` once `load` is called.
     pub fn new(backend: Arc<dyn ConfigBackend>) -> Self {
@@ -74,9 +81,45 @@ impl ConfigFiles {
         }
     }
 
+    /// The app's config files, unless it has no config folder or stand-in for one.
+    pub fn global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalConfigFiles>()
+            .map(|files| files.0.clone())
+    }
+
+    /// Makes `files` the app's, for the views that open them.
+    pub fn set_global(files: Entity<Self>, cx: &mut App) {
+        cx.set_global(GlobalConfigFiles(files));
+    }
+
+    /// Opens `settings.toml` in the app the system uses for it. Resolves to false when the
+    /// settings are only in memory, so there's no file to open.
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) -> Task<Result<bool>> {
+        let file = self.backend.call(
+            "Couldn't open settings.toml",
+            |backend| backend.settings_file(),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let Some(file) = file.await? else {
+                return Ok(false);
+            };
+            // The watch skips a folder that was missing, and opening may have just made it.
+            this.update(cx, |this, cx| this.watch(cx))?;
+            cx.update(|cx| cx.open_with_system(&file));
+            Ok(true)
+        })
+    }
+
     /// Reads the files, and reads them again whenever they change. Subscribe before calling it,
     /// so no event is missed.
     pub fn load(&mut self, cx: &mut Context<Self>) {
+        self.watch(cx);
+        self.reload(cx);
+    }
+
+    /// Reads the files again whenever they change, in place of any watch before it.
+    fn watch(&mut self, cx: &mut Context<Self>) {
         let (changed, mut changes) = mpsc::unbounded();
         let watch = self.backend.call(
             "Settings won't reload while Pensive runs",
@@ -97,6 +140,7 @@ impl ConfigFiles {
             {
                 return;
             }
+            // Ends when a later watch replaces this one, which drops its sender.
             while changes.next().await.is_some() {
                 // One save can be several events. Wait for the rest, then read once.
                 cx.background_executor()
@@ -109,7 +153,6 @@ impl ConfigFiles {
             }
         })
         .detach();
-        self.reload(cx);
     }
 
     /// Reads the files again, off the UI thread.

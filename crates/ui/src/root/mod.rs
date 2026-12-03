@@ -360,10 +360,10 @@ impl Pensive {
                 }
                 self.close_palette(window, cx);
             }
-            PaletteEvent::OpenSettings { category } => {
+            PaletteEvent::OpenSettings { at } => {
                 self.open_settings(window, cx);
-                if let (Some(category), Some((view, _))) = (category, &self.settings) {
-                    view.update(cx, |view, cx| view.jump_to_category(category, cx));
+                if let (Some(place), Some((view, _))) = (at, &self.settings) {
+                    view.update(cx, |view, cx| view.jump_to_place(place, cx));
                 }
             }
             PaletteEvent::OpenFolder => {

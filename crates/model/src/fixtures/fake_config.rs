@@ -53,6 +53,10 @@ impl ConfigBackend for FakeConfig {
         Ok(())
     }
 
+    fn settings_file(&self) -> Result<Option<PathBuf>> {
+        Ok(None)
+    }
+
     fn read_themes(&self) -> Result<Vec<(String, String)>> {
         Ok(self.themes.lock().unwrap().clone())
     }

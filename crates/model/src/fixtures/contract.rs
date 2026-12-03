@@ -38,6 +38,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
 pub fn config(backend: &dyn ConfigBackend) {
     nothing_stored_reads_as_empty(backend);
     written_settings_read_back(backend);
+    opening_settings_never_changes_them(backend);
     a_written_theme_reads_back_and_is_never_replaced(backend);
     a_project_file_is_replaced_by_each_write(backend);
 }
@@ -513,6 +514,14 @@ fn written_settings_read_back(backend: &dyn ConfigBackend) {
         backend.write_settings(text).unwrap();
         assert_eq!(backend.read_settings().unwrap(), text, "{text:?}");
     }
+}
+
+/// Asking where the file is, to open it, keeps what it holds.
+fn opening_settings_never_changes_them(backend: &dyn ConfigBackend) {
+    let text = "theme = \"nord\"\n";
+    backend.write_settings(text).unwrap();
+    backend.settings_file().unwrap();
+    assert_eq!(backend.read_settings().unwrap(), text);
 }
 
 fn a_project_file_is_replaced_by_each_write(backend: &dyn ConfigBackend) {

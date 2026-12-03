@@ -152,14 +152,15 @@ fn setting_item(query: &Query, row: &SettingRow, matches: Vec<Range<usize>>) -> 
         // The arrows name a pair of bindings, so they stay as drawn.
         _ => Some(KeyHint::new("←→", "Change")),
     };
+    let show = query.hint(&ConfirmSecondary, "Show in Settings");
     Item {
         entry: PaletteEntry::new(setting.name())
             .description(setting.description())
             .matches(matches)
             .control(control)
-            .hints(hint),
+            .hints(hint.into_iter().chain(show)),
         action: Action::Step(id),
-        secondary: Action::None,
+        secondary: Action::ShowSetting(id),
         narrow: None,
     }
 }

@@ -23,8 +23,8 @@ use gpui::{
 };
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
-use model::Notice;
-use outline::outline;
+use model::{ConfigFiles, Notice, Origin};
+use outline::{Category, outline};
 use search::search;
 use settings::{Scope, Settings};
 use theme::{ActiveTheme, Density, Dp, dp};
@@ -99,6 +99,35 @@ enum Pending {
     Offset(Pixels),
 }
 
+/// Where Settings opens when a control names a place in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// A category, from its top.
+    Category(&'static settings::Category),
+    /// The setting with this key, as `scope` holds it.
+    Setting { key: &'static str, scope: Scope },
+}
+
+impl Place {
+    /// The page `self` is on in `outline`, and the setting's place on it.
+    fn find(self, outline: &[Category]) -> Option<(Spot, Option<usize>)> {
+        outline
+            .iter()
+            .enumerate()
+            .find_map(|(category, known)| match self {
+                Place::Category(wanted) => {
+                    (known.name == wanted.name()).then_some((Spot { category, page: 0 }, None))
+                }
+                Place::Setting { key, .. } => {
+                    known.pages.iter().enumerate().find_map(|(page, listed)| {
+                        let setting = listed.settings.iter().position(|it| it.key() == key)?;
+                        Some((Spot { category, page }, Some(setting)))
+                    })
+                }
+            })
+    }
+}
+
 /// What a click scrolled to, which stays current instead of what the scroll passes.
 #[derive(Clone, Copy)]
 enum Pin {
@@ -109,9 +138,9 @@ enum Pin {
 }
 
 /// The buttons at the rail's foot, other than the gear.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
-    /// Has nothing behind it yet, so it answers with a notice.
+    /// Opens `settings.toml`, or says there's none when the settings are only in memory.
     OpenFile,
     ShowNames,
 }
@@ -449,24 +478,19 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Shows `category` from its top at once, as opening Settings from a control that names it
-    /// does.
-    pub(crate) fn jump_to_category(
-        &mut self,
-        category: &settings::Category,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(category) = outline(self.scope, cx)
-            .iter()
-            .position(|known| known.name == category.name())
-        else {
+    /// Shows `place` at once, as opening Settings from a control that names it does. A setting
+    /// shows in the scope it names, whose outline is where it's looked for.
+    pub(crate) fn jump_to_place(&mut self, place: Place, cx: &mut Context<Self>) {
+        if let Place::Setting { scope, .. } = place {
+            self.show_scope(scope, cx);
+        }
+        let Some((spot, setting)) = place.find(&outline(self.scope, cx)) else {
             return;
         };
-        let spot = Spot { category, page: 0 };
         if self.search_from.is_some() {
-            self.show_after_search(spot, None, cx);
+            self.show_after_search(spot, setting, cx);
         } else {
-            self.jump_to(spot, None, cx);
+            self.jump_to(spot, setting, cx);
         }
     }
 
@@ -555,11 +579,7 @@ impl SettingsView {
 
     fn use_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         match tool {
-            Tool::OpenFile => {
-                let clear = clear_after(NOTICE_FOR, |view: &mut Self| view.notice = None, cx);
-                let notice = Notice::not_wired("Opening settings.toml");
-                self.notice = Some((tool, notice, clear));
-            }
+            Tool::OpenFile => self.open_settings_file(cx),
             Tool::ShowNames => {
                 self.names = !self.names;
                 self.names_toggles += 1;
@@ -568,6 +588,30 @@ impl SettingsView {
             }
         }
         cx.notify();
+    }
+
+    /// Opens `settings.toml`, or says on its button why it couldn't.
+    fn open_settings_file(&mut self, cx: &mut Context<Self>) {
+        let opened =
+            ConfigFiles::global(cx).map(|files| files.update(cx, ConfigFiles::open_settings));
+        cx.spawn(async move |view, cx| {
+            let opened = match opened {
+                Some(opened) => opened.await,
+                None => Ok(false),
+            };
+            let notice = match opened {
+                Ok(true) => return,
+                Ok(false) => Notice::hint("Settings are only in memory, so there's no file"),
+                Err(error) => Notice::failed("Couldn't open settings.toml", Origin::Config, &error),
+            };
+            view.update(cx, |view, cx| {
+                let clear = clear_after(NOTICE_FOR, |view: &mut Self| view.notice = None, cx);
+                view.notice = Some((Tool::OpenFile, notice, clear));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Whether the rail's buttons show their names, which they keep while the rail narrows.
@@ -877,7 +921,10 @@ impl Render for SettingsView {
     reason = "tests click and scroll at window pixels"
 )]
 mod tests {
+    use std::sync::Arc;
+
     use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext, point, px};
+    use model::fixtures::{FakeConfig, PENSIVE};
 
     use super::*;
     use crate::{
@@ -896,7 +943,7 @@ mod tests {
     #[gpui::test]
     fn settings_open_on_everywhere_and_the_window_keeps_its_projects(cx: &mut TestAppContext) {
         let (view, cx) = settings_window(cx);
-        let project = Scope::Project(model::fixtures::PENSIVE.0);
+        let project = Scope::Project(PENSIVE.0);
         let drawn = |cx: &mut VisualTestContext| {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
@@ -915,7 +962,7 @@ mod tests {
             let outline = outline(project, cx);
             let name = crate::project::base_branch::CATEGORY.name();
             let git = outline.iter().position(|it| it.name == name).unwrap();
-            view.jump_to_category(&crate::project::base_branch::CATEGORY, cx);
+            view.jump_to_place(Place::Category(&crate::project::base_branch::CATEGORY), cx);
             git
         });
         assert_eq!(current(&view, cx).category, git);
@@ -933,7 +980,7 @@ mod tests {
             outline.iter().position(|it| it.name == name).unwrap()
         };
         view.update(cx, |view, cx| {
-            view.jump_to_category(&crate::notices::CATEGORY, cx)
+            view.jump_to_place(Place::Category(&crate::notices::CATEGORY), cx)
         });
         view.update(cx, |view, cx| view.show_scope(project, cx));
         assert_eq!(current(&view, cx).category, notices(project, cx));
@@ -989,6 +1036,76 @@ mod tests {
                 page: 0
             }
         );
+    }
+
+    #[gpui::test]
+    fn ctrl_enter_on_a_palette_setting_shows_it_in_settings(cx: &mut TestAppContext) {
+        let (root, cx) = pensive_window(cx);
+        cx.dispatch_action(crate::root::OpenPalette);
+        cx.run_until_parked();
+        // Second on the second page of its category, so landing on the page alone won't pass.
+        let setting = &crate::project::files_options::OPEN_WITH;
+        cx.simulate_input(&format!("setting:{}", setting.name));
+        cx.dispatch_action(crate::palette::ConfirmSecondary);
+        settle(cx);
+        let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
+        let (spot, reading, scope) =
+            view.read_with(cx, |view, _| (view.current, view.reading, view.scope));
+        assert!(spot.page > 0 && reading > 0, "{spot:?} {reading}");
+        let shown = view.update(cx, |_, cx| {
+            outline(scope, cx)[spot.category].pages[spot.page].settings[reading].key()
+        });
+        assert_eq!(shown, setting.key);
+    }
+
+    #[gpui::test]
+    fn ctrl_enter_shows_a_setting_where_the_project_sets_it(cx: &mut TestAppContext) {
+        let (root, cx) = pensive_window(cx);
+        cx.update(|_, cx| Settings::load_project(PENSIVE.0, "density = \"dense\"\n", cx));
+        cx.dispatch_action(crate::root::OpenPalette);
+        cx.run_until_parked();
+        cx.simulate_input("setting:Density");
+        cx.dispatch_action(crate::palette::ConfirmSecondary);
+        settle(cx);
+        let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
+        let scope = view.read_with(cx, |view, _| view.scope);
+        assert_eq!(scope, Scope::Project(PENSIVE.0));
+    }
+
+    #[gpui::test]
+    fn ctrl_enter_shows_a_setting_only_a_project_has(cx: &mut TestAppContext) {
+        let (root, cx) = pensive_window(cx);
+        cx.dispatch_action(crate::root::OpenPalette);
+        cx.run_until_parked();
+        cx.simulate_input("setting:Base branch");
+        cx.dispatch_action(crate::palette::ConfirmSecondary);
+        settle(cx);
+        let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
+        let (scope, spot, reading) =
+            view.read_with(cx, |view, _| (view.scope, view.current, view.reading));
+        assert_eq!(scope, Scope::Project(PENSIVE.0));
+        let shown = view.update(cx, |_, cx| {
+            outline(scope, cx)[spot.category].pages[spot.page].settings[reading].key()
+        });
+        assert_eq!(shown, "base_branch");
+    }
+
+    #[gpui::test]
+    fn settings_toml_says_when_settings_are_only_in_memory(cx: &mut TestAppContext) {
+        let (view, cx) = settings_window(cx);
+        // As the demo and browser builds have it.
+        cx.update(|_, cx| {
+            let files = cx.new(|_| ConfigFiles::new(Arc::new(FakeConfig::default())));
+            ConfigFiles::set_global(files, cx);
+        });
+        view.update(cx, |view, cx| view.use_tool(Tool::OpenFile, cx));
+        cx.run_until_parked();
+        let notice = view.read_with(cx, |view, _| {
+            view.notice
+                .as_ref()
+                .map(|(tool, notice, _)| (*tool, notice.severity))
+        });
+        assert_eq!(notice, Some((Tool::OpenFile, model::Severity::Warning)));
     }
 
     #[gpui::test]
