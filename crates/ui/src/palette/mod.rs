@@ -19,6 +19,7 @@ use settings::{AnySetting, ControlState, Scope, Settings};
 use crate::{
     key_binding,
     project::Control,
+    settings::Place,
     smooth_scroll::SmoothScroll,
     text_editing,
     text_input::{Changed, TextInput},
@@ -130,6 +131,8 @@ pub(crate) enum Action {
     /// Flips the setting with this key, or moves it to its next choice.
     Step(&'static str),
     OpenSettings,
+    /// Opens Settings at the setting with this key, where this window's project takes it from.
+    ShowSetting(&'static str),
     OpenFolder,
     /// Checks out a branch that isn't checked out anywhere, or a new one named after the query.
     CheckOut {
@@ -153,9 +156,9 @@ pub enum PaletteEvent {
         worktree: Option<PathBuf>,
         new_window: bool,
     },
-    /// Opens Settings, on `category` when it names one.
+    /// Opens Settings, at `at` when it names a place.
     OpenSettings {
-        category: Option<&'static settings::Category>,
+        at: Option<Place>,
     },
     OpenFolder,
     /// Checks out the branch in the project's worktree already shown, or else in its main one.
@@ -421,7 +424,13 @@ impl PaletteView {
             }
             Action::ClearKeyword => self.set_keyword(None, cx),
             Action::Step(key) => self.step_setting(key, 1, cx),
-            Action::OpenSettings => cx.emit(PaletteEvent::OpenSettings { category: None }),
+            Action::OpenSettings => cx.emit(PaletteEvent::OpenSettings { at: None }),
+            Action::ShowSetting(key) => {
+                let scope = cx.global::<Settings>().owner(self.scope(), key);
+                cx.emit(PaletteEvent::OpenSettings {
+                    at: Some(Place::Setting { key, scope }),
+                })
+            }
             Action::OpenFolder => cx.emit(PaletteEvent::OpenFolder),
             Action::CheckOut { project, checkout } => {
                 cx.emit(PaletteEvent::CheckOut { project, checkout })
@@ -574,7 +583,7 @@ impl Render for PaletteView {
             .on_activate(on_activate)
             .on_settings(view_callback(cx, |_: &mut Self, _, cx| {
                 cx.emit(PaletteEvent::OpenSettings {
-                    category: Some(&CATEGORY),
+                    at: Some(Place::Category(&CATEGORY)),
                 })
             }));
         if let Some(chip) = chip {

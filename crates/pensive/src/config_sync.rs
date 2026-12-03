@@ -15,6 +15,7 @@ use theme::{ThemeCopy, UserThemes};
 /// declared its settings.
 pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mut App) {
     let files = cx.new(|_| ConfigFiles::new(backend));
+    ConfigFiles::set_global(files.clone(), cx);
     cx.subscribe(&files, |files, event, cx| match event {
         ConfigEvent::SettingsRead => {
             let source = files.read(cx).settings.clone();

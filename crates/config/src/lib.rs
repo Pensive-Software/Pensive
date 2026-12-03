@@ -29,7 +29,7 @@ impl ConfigFolder {
         Self { dir }
     }
 
-    fn settings_file(&self) -> PathBuf {
+    fn settings_path(&self) -> PathBuf {
         self.dir.join("settings.toml")
     }
 
@@ -81,14 +81,32 @@ fn replace_file(path: &Path, text: &str) -> Result<()> {
 
 impl ConfigBackend for ConfigFolder {
     fn read_settings(&self) -> Result<String> {
-        match fs::read_to_string(self.settings_file()) {
+        match fs::read_to_string(self.settings_path()) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
             result => Ok(result?),
         }
     }
 
     fn write_settings(&self, text: &str) -> Result<()> {
-        replace_file(&self.settings_file(), text)
+        replace_file(&self.settings_path(), text)
+    }
+
+    /// A symlinked `settings.toml` stays the path opened, and a dangling one gets its target.
+    fn settings_file(&self) -> Result<Option<PathBuf>> {
+        let file = self.settings_path();
+        let target = link_target(&file);
+        if let Some(folder) = target.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let created = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target);
+        match created {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            created => drop(created?),
+        }
+        Ok(Some(file))
     }
 
     fn read_themes(&self) -> Result<Vec<(String, String)>> {
@@ -129,7 +147,7 @@ impl ConfigBackend for ConfigFolder {
                     changed();
                 }
             })?;
-        let linked = link_target(&self.settings_file())
+        let linked = link_target(&self.settings_path())
             .parent()
             .map(Path::to_path_buf)
             .filter(|linked| *linked != self.dir);
@@ -210,6 +228,35 @@ mod tests {
             fs::read_to_string(&dotfiles).unwrap(),
             "density = \"dense\"\n"
         );
+    }
+
+    #[test]
+    fn opening_settings_creates_the_file_and_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = ConfigFolder::new(dir.path().join("pensive"));
+
+        let file = folder.settings_file().unwrap();
+
+        let file = file.unwrap();
+        assert_eq!(file, dir.path().join("pensive").join("settings.toml"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_settings_through_a_dangling_symlink_creates_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let dotfiles = dir.path().join("dotfiles").join("pensive.toml");
+        let link = dir.path().join("settings.toml");
+        std::os::unix::fs::symlink(&dotfiles, &link).unwrap();
+
+        let file = ConfigFolder::new(dir.path().into())
+            .settings_file()
+            .unwrap();
+
+        assert_eq!(file, Some(link.clone()));
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&dotfiles).unwrap(), "");
     }
 
     #[test]
