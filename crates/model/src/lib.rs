@@ -12,6 +12,7 @@ pub mod fixtures;
 mod git;
 mod git_problem;
 mod language_server;
+mod load;
 mod notice;
 mod notices;
 mod project_file;
@@ -38,11 +39,13 @@ pub use language_server::{
     LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile, Stamped, Started,
     Starting,
 };
+pub use load::Load;
 pub use notice::{FixtureGap, Notice, Origin, Severity};
 pub use notices::{Held, Notices};
 pub use project_file::{PROJECT_FILE, ProjectFile, RunConfig};
 pub use projects::{
-    Branch, PROJECT_THEMES, Project, ProjectId, Projects, ProjectsEvent, Work, WorkKind, Worktree,
+    Branch, Opened, PROJECT_THEMES, Project, ProjectId, Projects, ProjectsEvent, Work, WorkKind,
+    Worktree,
 };
 pub use text::Rope;
 pub use worktree_files::WorktreeFiles;

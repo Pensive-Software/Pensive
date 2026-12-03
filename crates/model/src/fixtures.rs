@@ -9,7 +9,7 @@ mod fake_language_server;
 
 pub use changes::changes;
 pub use fake_config::FakeConfig;
-pub use fake_git::{FakeGit, SAMPLE_PROJECT_THEME};
+pub use fake_git::{FailingRead, FakeGit, SAMPLE_PROJECT_THEME};
 pub use fake_language_server::{FAKE_SERVER, FakeLanguageServers};
 
 use std::{
@@ -53,7 +53,7 @@ pub fn projects() -> Projects {
             .expect("a sample repository");
         projects.want_earlier(root.clone(), usize::MAX);
         let files = samples.files(&root).expect("a sample repository");
-        projects.insert_changes(root.clone(), changes);
+        projects.insert_changes(root.clone(), crate::Load::Ready(changes));
         projects.insert_files(root, files);
     }
     let file = crate::ProjectFile::parse(fake_git::SAMPLE_PROJECT_FILE).expect("the sample parses");

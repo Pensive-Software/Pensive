@@ -2,7 +2,7 @@
 
 use components::{Breadcrumb, DiffStat, Icon, IconName, SegmentedControl};
 use gpui::{AnyElement, App, Context, div, prelude::*};
-use model::{FileChange, Source, short_sha};
+use model::{FileChange, Load, Opened, Source, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, IconSize, Typeset, dp};
 
@@ -33,7 +33,10 @@ impl ProjectView {
         let unsaved = editor
             .document()
             .is_some_and(|document| document.read(cx).is_dirty());
-        let binary = self.projects.read(cx).is_binary(&self.worktree, key);
+        let binary = matches!(
+            self.projects.read(cx).opened(&self.worktree, key),
+            Some(Load::Ready(Opened::Binary))
+        );
         let editor = self.editor.clone();
         div()
             .flex()
