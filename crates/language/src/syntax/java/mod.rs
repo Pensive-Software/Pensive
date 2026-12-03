@@ -254,20 +254,7 @@ fn index_tree(source: &Source, tree: &JavaTree, cancel: &SyntaxCancellation) -> 
             }
             _ => {}
         }
-        let role = match node.kind() {
-            "class_declaration"
-            | "interface_declaration"
-            | "record_declaration"
-            | "enum_declaration"
-            | "annotation_type_declaration" => Some(TokenRole::Type),
-            "method_declaration"
-            | "constructor_declaration"
-            | "compact_constructor_declaration" => Some(TokenRole::Method),
-            "method_invocation" | "method_reference" => Some(TokenRole::MethodCall),
-            "annotation" | "marker_annotation" => Some(TokenRole::Annotation),
-            _ => None,
-        };
-        if let Some(role) = role
+        if let Some(role) = name_role(source, node)
             && let Some(name) = node.child_by_field_name("name")
         {
             roles.insert(name.start_byte(), role);
@@ -291,6 +278,40 @@ fn index_tree(source: &Source, tree: &JavaTree, cancel: &SyntaxCancellation) -> 
         index.bodies.clear();
     }
     Some(index)
+}
+
+/// The role of the name `node` declares or uses, from its kind and modifiers.
+fn name_role(source: &Source, node: tree::Node<'_>) -> Option<TokenRole> {
+    let modified = |word: &str| {
+        node.children()
+            .any(|child| source.text[child.bytes()] == *word)
+    };
+    let in_interface = || {
+        node.parent()
+            .and_then(|body| body.parent())
+            .is_some_and(|owner| owner.kind() == "interface_declaration")
+    };
+    Some(match node.kind() {
+        "class_declaration" if modified("abstract") => TokenRole::AbstractClass,
+        "interface_declaration" => TokenRole::Interface,
+        "enum_declaration" => TokenRole::Enum,
+        "class_declaration" | "record_declaration" | "annotation_type_declaration" => {
+            TokenRole::Type
+        }
+        "method_declaration" if modified("static") => TokenRole::StaticMethod,
+        "method_declaration"
+            if modified("abstract")
+                || in_interface() && node.child_by_field_name("body").is_none() =>
+        {
+            TokenRole::AbstractMethod
+        }
+        "method_declaration" | "constructor_declaration" | "compact_constructor_declaration" => {
+            TokenRole::Method
+        }
+        "method_invocation" | "method_reference" => TokenRole::MethodCall,
+        "annotation" | "marker_annotation" => TokenRole::Annotation,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

@@ -241,6 +241,78 @@ fn java_highlights_raw_unicode_escape_spelling_and_parser_roles() {
 }
 
 #[test]
+fn java_declarations_take_the_role_their_kind_and_modifiers_give() {
+    let source = "abstract class Shape {\n\
+        abstract double area();\n\
+        static Shape unit() { return null; }\n\
+        native void poke();\n\
+        void draw() {}\n\
+    }\n\
+    interface Labeled {\n\
+        String title();\n\
+        default String label() { return title(); }\n\
+        static Labeled of() { return null; }\n\
+    }\n\
+    @interface Tag { String value(); }\n\
+    enum Color { RED }\n\
+    final class Circle {}\n\
+    record Point(int x) {}\n";
+    let spans = tokens(
+        &mut SyntaxState::default(),
+        &snapshot(source),
+        &Registry::default().resolve("Shape.java"),
+    );
+    for (needle, role) in [
+        ("Shape", TokenRole::AbstractClass),
+        ("area", TokenRole::AbstractMethod),
+        ("unit", TokenRole::StaticMethod),
+        ("poke", TokenRole::Method),
+        ("draw", TokenRole::Method),
+        ("Labeled", TokenRole::Interface),
+        ("title", TokenRole::AbstractMethod),
+        ("label", TokenRole::Method),
+        ("of", TokenRole::StaticMethod),
+        ("Tag", TokenRole::Type),
+        ("value", TokenRole::Method),
+        ("Color", TokenRole::Enum),
+        ("Circle", TokenRole::Type),
+        ("Point", TokenRole::Type),
+    ] {
+        has_role(source, &spans, needle, role);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn rust_traits_enums_and_associated_functions_without_self_take_their_roles() {
+    let source = "enum Shape { Unit }\n\
+        struct Point;\n\
+        trait Area { fn new() -> Self; fn area(&self) -> f64; fn scaled(self) -> Self { self } }\n\
+        impl Shape { fn unit() -> Self { Shape::Unit } fn draw(&mut self) {} }\n\
+        mod nested { fn helper() {} }\n\
+        fn free() {}\n";
+    let spans = tokens(
+        &mut SyntaxState::default(),
+        &snapshot(source),
+        &Registry::default().resolve("main.rs"),
+    );
+    for (needle, role) in [
+        ("Shape", TokenRole::Enum),
+        ("Point", TokenRole::Type),
+        ("Area", TokenRole::Interface),
+        ("new", TokenRole::StaticMethod),
+        ("area", TokenRole::Function),
+        ("scaled", TokenRole::Function),
+        ("unit", TokenRole::StaticMethod),
+        ("draw", TokenRole::Function),
+        ("helper", TokenRole::Function),
+        ("free", TokenRole::Function),
+    ] {
+        has_role(source, &spans, needle, role);
+    }
+}
+
+#[test]
 fn java_cold_and_warm_queries_inside_a_hidden_text_block() {
     let source = "record Box(String name) {\r\n String sample() { return \"\"\"\r\n 🦀 class Fake {}\r\n \"\"\"; }\r\n}";
     let start = source.find("🦀").unwrap();
