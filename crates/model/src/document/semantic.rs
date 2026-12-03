@@ -1,17 +1,21 @@
 //! What a language server reports about a document's new side: its diagnostics, the inlay hints
-//! each editor shows, hovers and definitions. Only an uncommitted file that's on disk is analyzed,
-//! since the server reads the worktree.
+//! and colors each editor shows, hovers and definitions. Only an uncommitted file that's on disk
+//! is analyzed, since the server reads the worktree.
 //!
-//! Results follow edits made while they were on their way, and diagnostics and hints already
-//! shown follow typing, so nothing jumps or blinks while the server catches up.
+//! Results follow edits made while they were on their way, and diagnostics, hints and colors
+//! already shown follow typing, so nothing jumps or blinks while the server catches up.
 
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 use futures::StreamExt;
 use gpui::{Context, Task};
-use text::{Bias, SourceStamp, TextChange};
+use language::TokenSpan;
+use text::{Bias, SourceStamp, TextChange, TextSnapshot};
 
-use super::{Document, DocumentSide, syntax::QueryOwner};
+use super::{
+    Document, DocumentSide,
+    syntax::{DocumentSyntax, QueryOwner, follow_spans},
+};
 use crate::{
     Definition, Diagnostic, FileEvent, Hover, InlayHint, LanguageSession, Notice, Notices, Origin,
     Reply, SessionFile, Source, Stamped, SyntaxViewport,
@@ -27,7 +31,8 @@ pub(super) struct DocumentSemantic {
     diagnostics: Vec<Diagnostic>,
     /// The latest edits, oldest first, so a result for an earlier revision can follow them.
     changes: VecDeque<TextChange>,
-    hints: Vec<HintQuery>,
+    hints: ViewportQueries<InlayHint>,
+    tokens: ViewportQueries<TokenSpan>,
 }
 
 struct Attached {
@@ -36,15 +41,155 @@ struct Attached {
     _events: Task<()>,
 }
 
-/// One editor's inlay hints.
-struct HintQuery {
+/// What a server reports about part of the text, which moves along with edits.
+trait Follows: Sized {
+    /// Moves `items` from the text before `changes` into `text`, the text after them.
+    fn follow(items: &mut Vec<Self>, changes: &[TextChange], text: &TextSnapshot);
+
+    /// Tells `syntax` a viewport's items changed, when they color what it shows.
+    fn changed(_syntax: &mut DocumentSyntax) {}
+}
+
+impl Follows for InlayHint {
+    /// A hint whose surroundings were replaced has nothing left to describe, so it goes.
+    fn follow(hints: &mut Vec<Self>, changes: &[TextChange], _: &TextSnapshot) {
+        for change in changes {
+            hints.retain_mut(|hint| match change.map_point(hint.offset, Bias::After) {
+                Some(offset) => {
+                    hint.offset = offset;
+                    true
+                }
+                None => false,
+            });
+        }
+    }
+}
+
+impl Follows for TokenSpan {
+    fn follow(spans: &mut Vec<Self>, changes: &[TextChange], text: &TextSnapshot) {
+        *spans = follow_spans(spans, changes, text);
+    }
+
+    fn changed(syntax: &mut DocumentSyntax) {
+        syntax.server_colors_changed();
+    }
+}
+
+/// One editor's answer to a request about the bytes it shows.
+struct ViewportQuery<T> {
     owner: QueryOwner,
     /// The bytes last asked for and the revision they were asked at, whether or not that
     /// request succeeded, so a failure isn't asked again until something changes.
     requested: Option<(Range<usize>, SourceStamp)>,
-    /// In the current text, ordered by offset.
-    hints: Vec<InlayHint>,
+    /// In the current text, in order.
+    items: Vec<T>,
     pending: Option<Task<()>>,
+}
+
+/// Each editor's answer to one kind of request.
+struct ViewportQueries<T>(Vec<ViewportQuery<T>>);
+
+impl<T> Default for ViewportQueries<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: Follows> ViewportQueries<T> {
+    fn get(&self, owner: &QueryOwner) -> Option<&ViewportQuery<T>> {
+        self.0.iter().find(|query| query.owner == *owner)
+    }
+
+    fn get_mut(&mut self, owner: &QueryOwner) -> Option<&mut ViewportQuery<T>> {
+        self.0.iter_mut().find(|query| query.owner == *owner)
+    }
+
+    /// Whether `owner` has nothing for `range` at `current`, and nothing on its way.
+    fn needed(&self, owner: &QueryOwner, range: &Range<usize>, current: &SourceStamp) -> bool {
+        self.get(owner).is_none_or(|query| {
+            query.pending.is_none()
+                && !query.requested.as_ref().is_some_and(|(asked, stamp)| {
+                    stamp == current && asked.start <= range.start && range.end <= asked.end
+                })
+        })
+    }
+
+    fn items(&self, owner: &QueryOwner) -> &[T] {
+        self.get(owner).map_or(&[], |query| &query.items)
+    }
+
+    /// Records that `owner` asked for `range` at `stamp`, with the answer on its way in `pending`.
+    fn start(
+        &mut self,
+        owner: QueryOwner,
+        range: Range<usize>,
+        stamp: SourceStamp,
+        pending: Task<()>,
+    ) {
+        self.0.retain(|query| query.owner.is_live());
+        let requested = Some((range, stamp));
+        match self.get_mut(&owner) {
+            Some(query) => {
+                query.requested = requested;
+                query.pending = Some(pending);
+            }
+            None => self.0.push(ViewportQuery {
+                owner,
+                requested,
+                items: Vec::new(),
+                pending: Some(pending),
+            }),
+        }
+    }
+
+    /// Takes `owner`'s answer, which follows `changes` into `text` when they're all still known.
+    fn answered(
+        &mut self,
+        owner: &QueryOwner,
+        result: anyhow::Result<Stamped<Vec<T>>>,
+        changes: Option<Vec<TextChange>>,
+        text: &TextSnapshot,
+    ) {
+        let Some(query) = self.get_mut(owner) else {
+            return;
+        };
+        query.pending = None;
+        match (result, changes) {
+            (Ok(Stamped { mut value, .. }), Some(changes)) => {
+                T::follow(&mut value, &changes, text);
+                query.items = value;
+            }
+            // Too old to follow, so ask again.
+            (Ok(_), None) => query.requested = None,
+            // Keep the items there are. It's asked again after the next edit.
+            (Err(_), _) => {}
+        }
+    }
+
+    fn follow(&mut self, changes: &[TextChange], text: &TextSnapshot) {
+        for query in &mut self.0 {
+            T::follow(&mut query.items, changes, text);
+        }
+    }
+
+    /// Asks again on the next request, keeping what's shown until the answer.
+    fn ask_again(&mut self) {
+        for query in &mut self.0 {
+            query.requested = None;
+        }
+    }
+
+    fn clear(&mut self) {
+        for query in &mut self.0 {
+            query.requested = None;
+            query.items.clear();
+            query.pending = None;
+        }
+    }
+
+    fn release(&mut self, owner: &QueryOwner) {
+        self.0.retain(|query| query.owner != *owner);
+    }
 }
 
 impl Document {
@@ -111,11 +256,9 @@ impl Document {
             return;
         }
         semantic.diagnostics.clear();
-        for query in &mut semantic.hints {
-            query.requested = None;
-            query.hints.clear();
-            query.pending = None;
-        }
+        semantic.hints.clear();
+        semantic.tokens.clear();
+        self.syntax.server_colors_changed();
         cx.notify();
     }
 
@@ -131,16 +274,17 @@ impl Document {
 
     /// Follows an edit: what's shown moves with the text, and the server gets the new text.
     pub(super) fn semantic_changed(&mut self, change: &TextChange, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot();
         let semantic = &mut self.semantic;
-        follow_diagnostics(&mut semantic.diagnostics, std::slice::from_ref(change));
-        for query in &mut semantic.hints {
-            follow_hints(&mut query.hints, std::slice::from_ref(change));
-        }
+        let changes = std::slice::from_ref(change);
+        follow_diagnostics(&mut semantic.diagnostics, changes);
+        semantic.hints.follow(changes, &snapshot);
+        semantic.tokens.follow(changes, &snapshot);
+        self.syntax.server_colors_changed();
         semantic.changes.push_back(change.clone());
         if semantic.changes.len() > CHANGE_HISTORY {
             semantic.changes.pop_front();
         }
-        let snapshot = self.snapshot();
         if let Some(attached) = &mut self.semantic.attached
             && let Err(error) = attached.file.change(snapshot)
         {
@@ -173,9 +317,8 @@ impl Document {
                 self.semantic.diagnostics = diagnostics;
             }
             FileEvent::Refresh => {
-                for query in &mut self.semantic.hints {
-                    query.requested = None;
-                }
+                self.semantic.hints.ask_again();
+                self.semantic.tokens.ask_again();
             }
             // The session reports why it stopped once, for every file.
             FileEvent::Stopped(_) => self.detach_language_server(cx),
@@ -227,104 +370,92 @@ impl Document {
         })
     }
 
-    /// Whether this viewport's hints for `range` are missing or out of date.
-    pub fn inlay_hints_needed(&self, viewport: &SyntaxViewport, range: &Range<usize>) -> bool {
+    /// Whether this viewport's hints or colors for `range` are missing or out of date.
+    pub fn language_server_needed(&self, viewport: &SyntaxViewport, range: &Range<usize>) -> bool {
         if self.semantic.attached.is_none() {
             return false;
         }
         let owner = QueryOwner::from(viewport);
         let current = self.text_stamp();
-        self.semantic
-            .hints
-            .iter()
-            .find(|query| query.owner == owner)
-            .is_none_or(|query| {
-                query.pending.is_none()
-                    && !query.requested.as_ref().is_some_and(|(asked, stamp)| {
-                        *stamp == current && asked.start <= range.start && range.end <= asked.end
-                    })
-            })
+        let semantic = &self.semantic;
+        semantic.hints.needed(&owner, range, &current)
+            || semantic.tokens.needed(&owner, range, &current)
     }
 
-    /// Asks for the hints in `range`, which replace this viewport's hints when they arrive. One
-    /// request runs at a time for each viewport; ask again once it lands.
-    pub fn request_viewport_inlay_hints(
+    /// Asks for whichever of the hints and colors in `range` this viewport needs. They replace
+    /// what it shows when they arrive. One request of each runs at a time for each viewport; ask
+    /// again once it lands.
+    pub fn request_viewport_analysis(
         &mut self,
         viewport: &SyntaxViewport,
         range: Range<usize>,
         cx: &mut Context<Self>,
     ) {
-        if !self.inlay_hints_needed(viewport, &range) {
+        let owner = QueryOwner::from(viewport);
+        self.request_viewport(
+            &owner,
+            range.clone(),
+            |semantic| &mut semantic.hints,
+            |file, range| file.inlay_hints(range),
+            cx,
+        );
+        self.request_viewport(
+            &owner,
+            range,
+            |semantic| &mut semantic.tokens,
+            |file, range| file.semantic_tokens(range),
+            cx,
+        );
+    }
+
+    fn request_viewport<T: Follows + 'static>(
+        &mut self,
+        owner: &QueryOwner,
+        range: Range<usize>,
+        queries: fn(&mut DocumentSemantic) -> &mut ViewportQueries<T>,
+        ask: fn(&dyn SessionFile, Range<usize>) -> Reply<Vec<T>>,
+        cx: &mut Context<Self>,
+    ) {
+        let stamp = self.text_stamp();
+        if !queries(&mut self.semantic).needed(owner, &range, &stamp) {
             return;
         }
         let Some(attached) = &self.semantic.attached else {
             return;
         };
-        let reply = attached.file.inlay_hints(range.clone());
-        let owner = QueryOwner::from(viewport);
-        let stamp = self.text_stamp();
-        let hints = &mut self.semantic.hints;
-        hints.retain(|query| query.owner.is_live());
-        let index = match hints.iter().position(|query| query.owner == owner) {
-            Some(index) => index,
-            None => {
-                hints.push(HintQuery {
-                    owner: owner.clone(),
-                    requested: None,
-                    hints: Vec::new(),
-                    pending: None,
-                });
-                hints.len() - 1
-            }
-        };
-        let query = &mut hints[index];
-        query.requested = Some((range, stamp));
-        query.pending = Some(cx.spawn(async move |this, cx| {
+        let reply = ask(attached.file.as_ref(), range.clone());
+        let answering = owner.clone();
+        let pending = cx.spawn(async move |this, cx| {
             let result = reply.await;
             this.update(cx, |this, cx| {
                 let changes = match &result {
                     Ok(Stamped { stamp, .. }) => this.changes_since(stamp),
                     Err(_) => None,
                 };
-                let Some(query) = this
-                    .semantic
-                    .hints
-                    .iter_mut()
-                    .find(|query| query.owner == owner)
-                else {
-                    return;
-                };
-                query.pending = None;
-                match (result, changes) {
-                    (Ok(Stamped { value, .. }), Some(changes)) => {
-                        let mut hints = value;
-                        follow_hints(&mut hints, &changes);
-                        query.hints = hints;
-                    }
-                    // Too old to follow, so ask again.
-                    (Ok(_), None) => query.requested = None,
-                    // Keep the hints there are. It's asked again after the next edit.
-                    (Err(_), _) => {}
-                }
+                let text = this.snapshot();
+                queries(&mut this.semantic).answered(&answering, result, changes, &text);
+                T::changed(&mut this.syntax);
                 cx.notify();
             })
             .ok();
-        }));
+        });
+        queries(&mut self.semantic).start(owner.clone(), range, stamp, pending);
     }
 
     /// This viewport's hints, ordered by offset, including its last ones while newer are on
     /// their way.
     pub fn inlay_hints(&self, viewport: &SyntaxViewport) -> &[InlayHint] {
-        let owner = QueryOwner::from(viewport);
-        self.semantic
-            .hints
-            .iter()
-            .find(|query| query.owner == owner)
-            .map_or(&[], |query| &query.hints)
+        self.semantic.hints.items(&QueryOwner::from(viewport))
     }
 
-    pub(super) fn release_inlay_hints(&mut self, owner: &QueryOwner) {
-        self.semantic.hints.retain(|query| query.owner != *owner);
+    /// This viewport's colors from the server, in order.
+    pub(super) fn server_colors(&self, owner: &QueryOwner) -> &[TokenSpan] {
+        self.semantic.tokens.items(owner)
+    }
+
+    pub(super) fn release_language_server_queries(&mut self, owner: &QueryOwner) {
+        self.semantic.hints.release(owner);
+        self.semantic.tokens.release(owner);
     }
 }
 
@@ -336,19 +467,6 @@ fn follow_diagnostics(diagnostics: &mut [Diagnostic], changes: &[TextChange]) {
     }
 }
 
-/// A hint whose surroundings were replaced has nothing left to describe, so it goes.
-fn follow_hints(hints: &mut Vec<InlayHint>, changes: &[TextChange]) {
-    for change in changes {
-        hints.retain_mut(|hint| match change.map_point(hint.offset, Bias::After) {
-            Some(offset) => {
-                hint.offset = offset;
-                true
-            }
-            None => false,
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -357,7 +475,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        DiagnosticSeverity, FileKey, InlayHintKind, Projects,
+        DiagnosticSeverity, FileKey, InlayHintKind, Projects, TokenRole,
         fixtures::{
             FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE,
         },
@@ -417,18 +535,28 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn diagnostics_and_hints_follow_typing_until_the_server_answers(cx: &mut TestAppContext) {
+    async fn diagnostics_hints_and_colors_follow_typing_until_the_server_answers(
+        cx: &mut TestAppContext,
+    ) {
         let document = open(Source::Uncommitted, LANGUAGE_SAMPLE, cx).await;
         let viewport = SyntaxViewport::default();
         let (unresolved, binding) = document.update(cx, |document, cx| {
             let len = document.text().len_bytes();
-            assert!(document.inlay_hints_needed(&viewport, &(0..len)));
-            document.request_viewport_inlay_hints(&viewport, 0..len, cx);
+            assert!(document.language_server_needed(&viewport, &(0..len)));
+            document.request_viewport_analysis(&viewport, 0..len, cx);
             let text = text(document);
             (text.find("nme").unwrap(), text.find("greeting =").unwrap())
         });
         cx.run_until_parked();
-        let (len, before) = document.read_with(cx, |document, _| {
+        let (len, before, colors) = document.read_with(cx, |document, _| {
+            // With no tree-sitter spans asked for, the server's colors show alone.
+            let colors = document.syntax_spans(&viewport, DocumentSide::New).to_vec();
+            let greeting = binding..binding + "greeting".len();
+            assert!(
+                colors
+                    .iter()
+                    .any(|span| span.bytes() == greeting && span.role() == TokenRole::Variable)
+            );
             let hints = document.inlay_hints(&viewport);
             let hint = hints
                 .iter()
@@ -436,15 +564,15 @@ mod tests {
                 .unwrap();
             assert_eq!(hint.offset, binding + "greeting".len());
             assert_eq!(hint.label, ": String");
-            assert!(!document.inlay_hints_needed(&viewport, &(0..10)));
-            (document.text().len_bytes(), hints.to_vec())
+            assert!(!document.language_server_needed(&viewport, &(0..10)));
+            (document.text().len_bytes(), hints.to_vec(), colors)
         });
 
         document.update(cx, |document, cx| {
             // Ask again, then type at the start before the answer lands. The answer is for the
             // text before the typing, and follows it.
             document.edit(0..0, "// ", cx);
-            document.request_viewport_inlay_hints(&viewport, 0..len + 3, cx);
+            document.request_viewport_analysis(&viewport, 0..len + 3, cx);
             document.edit(0..0, "é", cx);
             let error = document.diagnostics().last().unwrap();
             assert_eq!(error.range, unresolved + 5..unresolved + 8);
@@ -461,10 +589,72 @@ mod tests {
                 })
                 .collect();
             assert_eq!(document.inlay_hints(&viewport), moved);
-            // The answer was for the text before `é`, so the hints are asked for again.
-            assert!(document.inlay_hints_needed(&viewport, &(0..10)));
+            let moved: Vec<_> = colors
+                .iter()
+                .map(|span| {
+                    let bytes = span.bytes().start + 5..span.bytes().end + 5;
+                    (bytes, span.role())
+                })
+                .collect();
+            let shown: Vec<_> = document
+                .syntax_spans(&viewport, DocumentSide::New)
+                .iter()
+                .map(|span| (span.bytes(), span.role()))
+                .collect();
+            assert_eq!(shown, moved);
+            // The answer was for the text before `é`, so they're asked for again.
+            assert!(document.language_server_needed(&viewport, &(0..10)));
             let error = document.diagnostics().last().unwrap();
             assert_eq!(&text(document)[error.range.clone()], "nme");
+        });
+    }
+
+    #[gpui::test]
+    async fn server_colors_win_over_tree_sitters_until_a_refresh_brings_new_ones(
+        cx: &mut TestAppContext,
+    ) {
+        let document = open(Source::Uncommitted, LANGUAGE_SAMPLE, cx).await;
+        let viewport = SyntaxViewport::default();
+        let len = document.update(cx, |document, cx| {
+            let len = document.text().len_bytes();
+            let whole = 0..len;
+            document
+                .request_viewport_syntax(&viewport, DocumentSide::New, vec![whole], cx)
+                .unwrap();
+            document.request_viewport_analysis(&viewport, 0..len, cx);
+            len
+        });
+        cx.run_until_parked();
+        document.update(cx, |document, cx| {
+            let text = text(document);
+            let role_at = |document: &Document, side, at| {
+                let spans = document.syntax_spans(&viewport, side);
+                let span = spans.iter().find(|span| span.bytes().contains(&at));
+                span.map(TokenSpan::role)
+            };
+            // The parameter inside the format string, which tree-sitter colors as the string.
+            let inside = text.find("{name}").unwrap() + 1;
+            assert_eq!(
+                role_at(document, DocumentSide::New, inside),
+                Some(TokenRole::Parameter)
+            );
+            assert_eq!(
+                role_at(document, DocumentSide::New, inside - 1),
+                Some(TokenRole::String)
+            );
+            let keyword = text.find("fn greet").unwrap();
+            assert_eq!(
+                role_at(document, DocumentSide::New, keyword),
+                Some(TokenRole::Keyword)
+            );
+
+            document.language_server_event(FileEvent::Refresh, cx);
+            assert!(document.language_server_needed(&viewport, &(0..len)));
+            // What's shown stays until the new answer.
+            assert_eq!(
+                role_at(document, DocumentSide::New, inside),
+                Some(TokenRole::Parameter)
+            );
         });
     }
 

@@ -10,7 +10,7 @@ mod tokens;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 pub use syntax::{SyntaxCancellation, SyntaxState, validate_syntax_ranges};
-pub use tokens::{TokenRole, TokenSpan};
+pub use tokens::{TokenRole, TokenSpan, overlay};
 
 /// A canonical name, stable across registries and independent of source identity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

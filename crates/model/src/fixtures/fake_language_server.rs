@@ -4,9 +4,9 @@
 //! It knows a little Rust: `todo!` is a warning, names in [`UNRESOLVED`] are errors, a `let`
 //! bound to a literal or a few common calls gets a type, an argument to a function declared in
 //! the file gets its parameter's name, and a function or constant declared in the file has a
-//! hover with its signature and doc comment, and is where a name of it is defined. Every word
-//! that names a function declared in the file, its first parameter or a `let` binding is
-//! colored as one.
+//! hover with its signature and doc comment, and is where a name of it is defined. Outside
+//! comments, every word that names a function or constant declared in the file, a function's
+//! first parameter or a `let` binding is colored as one.
 
 use std::{
     collections::HashSet,
@@ -283,29 +283,39 @@ fn inlay_hints(text: &str) -> Vec<InlayHint> {
     hints
 }
 
-/// Each word naming a function declared in the file, its first parameter or a `let` binding, in
-/// order. A function is declared where `fn` comes before it, and called everywhere else.
+/// Each word outside comments naming a function or constant declared in the file, a function's
+/// first parameter or a `let` binding, in order. A function is declared where `fn` comes before
+/// it, and called everywhere else.
 fn semantic_tokens(text: &str) -> Vec<(Range<usize>, TokenRole)> {
     let mut found = Vec::new();
     let mut name = |word: &str, role: TokenRole| {
-        found.extend(occurrences(text, word).map(|at| {
+        found.extend(occurrences(text, word).filter_map(|at| {
+            let line_start = text[..at].rfind('\n').map_or(0, |end| end + 1);
+            if text[line_start..at].contains("//") {
+                return None;
+            }
             let role = match role {
                 TokenRole::Function if !text[..at].ends_with("fn ") => TokenRole::FunctionCall,
                 role => role,
             };
-            (at..at + word.len(), role)
+            Some((at..at + word.len(), role))
         }));
     };
     for (function, param) in functions(text) {
         name(function, TokenRole::Function);
         name(param, TokenRole::Parameter);
     }
-    for (at, _) in text.match_indices("let ") {
-        let rest = &text[at + 4..];
-        let rest = rest.strip_prefix("mut ").unwrap_or(rest);
-        let length = rest.bytes().take_while(|&byte| is_ident(byte)).count();
-        if length > 0 {
-            name(&rest[..length], TokenRole::Variable);
+    for (keyword, role) in [
+        ("let ", TokenRole::Variable),
+        ("const ", TokenRole::Constant),
+    ] {
+        for (at, _) in text.match_indices(keyword) {
+            let rest = &text[at + keyword.len()..];
+            let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+            let length = rest.bytes().take_while(|&byte| is_ident(byte)).count();
+            if length > 0 {
+                name(&rest[..length], role);
+            }
         }
     }
     found.sort_by_key(|(bytes, _)| bytes.start);

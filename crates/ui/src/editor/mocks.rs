@@ -42,6 +42,12 @@ pub(crate) fn mocks() -> Vec<Mock> {
             language(Mode::File, None, window, cx)
         })
         .size(760., 620.),
+        // The server's colors over tree-sitter's, in a theme that gives parameters their own.
+        Mock::new("editor", "language_colors_paper", |window, cx| {
+            cx.set_global(Theme::pensive_paper());
+            language(Mode::File, None, window, cx)
+        })
+        .size(760., 620.),
         Mock::new("editor", "language_hover", |window, cx| {
             language(
                 Mode::File,

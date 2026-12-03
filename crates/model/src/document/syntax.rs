@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     collections::VecDeque,
     ops::Range,
     rc::{Rc, Weak},
@@ -72,6 +73,16 @@ struct Query {
     answered: Option<Request>,
     /// The last answer's spans, moved along by any edits since.
     spans: Vec<TokenSpan>,
+    /// The spans with the language server's colors laid over them, worked out when first read
+    /// after either changes.
+    shown: OnceCell<Vec<TokenSpan>>,
+}
+
+impl Query {
+    fn set_spans(&mut self, spans: Vec<TokenSpan>) {
+        self.spans = spans;
+        self.shown = OnceCell::new();
+    }
 }
 
 #[derive(Default)]
@@ -131,6 +142,14 @@ impl Drop for Worker {
 }
 
 impl DocumentSyntax {
+    /// The language server's colors for the new side changed, so they're laid over tree-sitter's
+    /// again when next read.
+    pub(super) fn server_colors_changed(&mut self) {
+        for query in &mut self.new.queries {
+            query.shown = OnceCell::new();
+        }
+    }
+
     fn side(&self, side: DocumentSide) -> &Side {
         match side {
             DocumentSide::Base => &self.base,
@@ -225,7 +244,7 @@ impl Document {
         let request = Request { input, ranges };
         if plain {
             query.answered = Some(request);
-            query.spans = Vec::new();
+            query.set_spans(Vec::new());
             cx.notify();
         } else {
             query.pending = Some(request);
@@ -293,10 +312,11 @@ impl Document {
         self.request_syntax_for(viewport.into(), side, ranges, cx)
     }
 
-    /// Discard a detached editor's queued work, running query, spans and inlay hints.
+    /// Discard a detached editor's queued work, running query, spans, and what the language
+    /// server said for it.
     pub fn release_syntax_viewport(&mut self, viewport: &SyntaxViewport) {
         let owner = QueryOwner::from(viewport);
-        self.release_inlay_hints(&owner);
+        self.release_language_server_queries(&owner);
         for state in [&mut self.syntax.base, &mut self.syntax.new] {
             state.queries.retain(|query| query.owner != owner);
             if let Some(worker) = state.worker_for(&owner) {
@@ -306,12 +326,22 @@ impl Document {
     }
 
     /// Published spans for this viewport, including its last result while a
-    /// replacement query runs. Edits move them along, and other input changes clear them.
+    /// replacement query runs. Edits move them along, and other input changes clear them. On the
+    /// new side, the language server's colors win over tree-sitter's where they overlap.
     pub fn syntax_spans(&self, viewport: &SyntaxViewport, side: DocumentSide) -> &[TokenSpan] {
-        self.syntax
-            .side(side)
-            .query(&viewport.into())
-            .map_or(&[], |query| &query.spans)
+        let owner = QueryOwner::from(viewport);
+        let query = self.syntax.side(side).query(&owner);
+        let server = match side {
+            DocumentSide::Base => &[],
+            DocumentSide::New => self.server_colors(&owner),
+        };
+        match query {
+            None => server,
+            Some(query) if server.is_empty() => &query.spans,
+            Some(query) => query
+                .shown
+                .get_or_init(|| language::overlay(&query.spans, server)),
+        }
     }
 
     pub(super) fn record_syntax_change(&mut self, change: &TextChange) {
@@ -348,7 +378,8 @@ impl Document {
         for query in &mut state.queries {
             query.pending = None;
             query.answered = None;
-            query.spans = follow_spans(&query.spans, change, &input.text);
+            let spans = follow_spans(&query.spans, std::slice::from_ref(change), &input.text);
+            query.set_spans(spans);
         }
         state.input = Some(input);
     }
@@ -359,13 +390,14 @@ impl Document {
         if state
             .input
             .as_ref()
-            .is_some_and(|previous| !previous.same_input(&input))
+            .is_none_or(|previous| previous.same_input(&input))
         {
-            state.input = None;
-            state.queries.clear();
-            if let Some(worker) = &state.worker {
-                worker.cancel.cancel();
-            }
+            return;
+        }
+        state.input = None;
+        state.queries.clear();
+        if let Some(worker) = &state.worker {
+            worker.cancel.cancel();
         }
     }
 
@@ -431,7 +463,7 @@ impl Document {
                         .find(|query| query.owner == worker.owner)
                 {
                     query.answered = Some(worker.request.clone());
-                    query.spans = spans;
+                    query.set_spans(spans);
                     cx.notify();
                 }
                 document.start_syntax(side, cx);
@@ -447,15 +479,27 @@ impl Document {
     }
 }
 
-/// Text an edit inserts at either end of a span stays plain until it's parsed, and a span the
-/// edit replaced entirely goes.
-fn follow_spans(spans: &[TokenSpan], change: &TextChange, text: &TextSnapshot) -> Vec<TokenSpan> {
+/// Moves `spans` through `changes` into `text`, the text after them. Text an edit inserts at
+/// either end of a span stays plain until it's analyzed again, and a span the edit replaced
+/// entirely goes.
+pub(super) fn follow_spans(
+    spans: &[TokenSpan],
+    changes: &[TextChange],
+    text: &TextSnapshot,
+) -> Vec<TokenSpan> {
     spans
         .iter()
         .filter_map(|span| {
             let bytes = span.bytes();
-            let start = change.map(bytes.start, Bias::After);
-            let end = change.map(bytes.end, Bias::Before);
+            let (start, end) =
+                changes
+                    .iter()
+                    .fold((bytes.start, bytes.end), |(start, end), change| {
+                        (
+                            change.map(start, Bias::After),
+                            change.map(end, Bias::Before),
+                        )
+                    });
             (start < end)
                 .then(|| TokenSpan::new(text, start..end, span.role()).ok())
                 .flatten()
