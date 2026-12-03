@@ -38,10 +38,11 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
-/// doesn't exist yet. The checks write `settings.toml` and a theme.
+/// doesn't exist yet. The checks write `settings.toml`, `trusted.toml` and a theme.
 pub fn config(backend: &dyn ConfigBackend) {
     nothing_stored_reads_as_empty(backend);
     written_settings_read_back(backend);
+    written_trust_reads_back(backend);
     opening_settings_never_changes_them(backend);
     a_written_theme_reads_back_and_is_never_replaced(backend);
     a_project_file_is_replaced_by_each_write(backend);
@@ -551,7 +552,18 @@ fn resolved(path: &Path) -> PathBuf {
 
 fn nothing_stored_reads_as_empty(backend: &dyn ConfigBackend) {
     assert_eq!(backend.read_settings().unwrap(), "");
+    assert_eq!(backend.read_trusted().unwrap(), "");
     assert_eq!(backend.read_themes().unwrap(), []);
+}
+
+/// Each write replaces the whole file, and leaves the settings alone.
+fn written_trust_reads_back(backend: &dyn ConfigBackend) {
+    backend.write_settings("theme = \"nord\"\n").unwrap();
+    for text in ["repositories = [\"/code/a\"]\n", ""] {
+        backend.write_trusted(text).unwrap();
+        assert_eq!(backend.read_trusted().unwrap(), text, "{text:?}");
+    }
+    assert_eq!(backend.read_settings().unwrap(), "theme = \"nord\"\n");
 }
 
 /// Each write replaces the whole file, down to nothing, and keeps its line endings as written.

@@ -23,8 +23,9 @@ pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mu
             let problems = Settings::load(&source, cx);
             warn("Setting ignored", problems, cx);
         }
-        // Project files load once the projects they belong to are open.
-        ConfigEvent::ProjectsRead => {}
+        // Project files load once the projects they belong to are open, and `trust_sync`
+        // loads the trusted repositories.
+        ConfigEvent::ProjectsRead | ConfigEvent::TrustedRead => {}
         ConfigEvent::ThemesRead => {
             let files = files.read(cx);
             let (themes, folder) = (files.themes.clone(), files.themes_folder.clone());
@@ -53,8 +54,10 @@ pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mu
     };
     Settings::add_action(theme::THEME.key, duplicate, cx);
     crate::project_files::init(files.clone(), projects.clone(), cx);
+    crate::trust_sync::init(files.clone(), projects.clone(), cx);
     cx.subscribe(&projects, |projects, event, cx| match *event {
         ProjectsEvent::ThemesRead(project) => load_project_themes(project, &projects, cx),
+        ProjectsEvent::TrustChanged => {}
     })
     .detach();
     files.update(cx, |files, cx| files.load(cx));

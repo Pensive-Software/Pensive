@@ -8,6 +8,7 @@ mod desktop;
 #[cfg(all(feature = "demo", not(target_family = "wasm")))]
 mod mock_thumbnails;
 mod project_files;
+mod trust_sync;
 
 use gpui::{App, AppContext};
 use model::Notices;
@@ -43,8 +44,12 @@ fn main() {
             #[cfg(all(feature = "demo", not(target_family = "wasm")))]
             mock_thumbnails::start(cx);
             let projects = cx.new(|_| projects);
-            if let Some(config) = config {
-                config_sync::init(config, projects.clone(), cx);
+            match config {
+                Some(config) => config_sync::init(config, projects.clone(), cx),
+                // With nowhere to keep it, the list starts empty each launch.
+                None => projects.update(cx, |projects, cx| {
+                    projects.set_trusted_repositories(Default::default(), cx)
+                }),
             }
             let desktop = cx.background_executor().spawn(async { desktop::read() });
             cx.spawn(async move |cx| {

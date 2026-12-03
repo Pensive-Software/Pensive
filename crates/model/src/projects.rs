@@ -2,6 +2,7 @@
 
 mod language_servers;
 mod recent;
+mod trust;
 
 use std::{
     collections::HashMap,
@@ -13,6 +14,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use futures::channel::oneshot;
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
+pub use trust::TrustedRepositories;
 
 use crate::{
     Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Load,
@@ -91,6 +93,8 @@ pub enum Opened {
 pub enum ProjectsEvent {
     /// The themes the project shares were read, and changed.
     ThemesRead(ProjectId),
+    /// The user trusted a repository or stopped trusting one, so the list is saved.
+    TrustChanged,
 }
 
 impl EventEmitter<ProjectsEvent> for Projects {}
@@ -114,6 +118,8 @@ pub struct Projects {
     /// Those with each language server installed, which documents resolve with.
     languages: Arc<language::Registry>,
     language_servers: Option<language_servers::LanguageServers>,
+    /// The repositories code may run from, once known.
+    trusted: Option<TrustedRepositories>,
     git: Backend<dyn GitBackend>,
     /// Git commands that change the repository, such as staging, committing and pushing, one at
     /// a time, so each sees the one before it and two never both need the index's lock.
@@ -147,6 +153,7 @@ impl Projects {
             configured_languages: Arc::new(language::Registry::default()),
             languages: Arc::new(language::Registry::default()),
             language_servers: None,
+            trusted: None,
             git: Backend::new(git, Origin::Git),
             writes: Queue::default(),
             reads: HashMap::new(),

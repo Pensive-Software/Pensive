@@ -13,7 +13,7 @@ Pensive is a Cargo workspace. A crate can only use the crates it lists as depend
 | `text` | Immutable Rope snapshots, source stamps, validated byte coordinates and ordered edit records. No I/O or mutable document owner. | |
 | `language` | Language catalog, provider selection and syntax tokens. Java syntax is portable, and desktop builds also include Tree-sitter grammars. | `text` |
 | `git` | The Git backend, which runs the `git` command line. | `model` |
-| `config` | The backends for Pensive's folders on disk: the config folder, where it reads, writes and watches the settings and theme files, and `recent.toml` in the state folder, which lists the projects opened. | `model` |
+| `config` | The backends for Pensive's folders on disk: the config folder, where it reads, writes and watches the settings, theme and trusted repository files, and `recent.toml` in the state folder, which lists the projects opened. | `model` |
 | `lsp` | The language server backend, which starts rust-analyzer and tsgo over the Language Server Protocol, from pinned releases it installs in a cache folder of its own. | `model`, `text` |
 | `settings` | Declared settings, and the store that holds the settings file's text and the values in it. It does no I/O. | |
 | `theme` | Color, type and spacing roles, with user themes and the appearance settings. | `settings` |
@@ -54,8 +54,10 @@ caret at that offset sits before the text.
 
 A language server analyzes the uncommitted files open in one worktree. `Projects` makes each
 server the semantic provider for its languages in the registry, and starts it for a worktree
-the first time a document there selects it. A server that fails to start or stops isn't tried
-again until Pensive restarts. `Document` opens its new side in the session while the file is
+the first time a document there selects it, if its repository is trusted. `trusted.toml` in
+the config folder lists trusted repositories by the path of their root, never by the identity
+project settings follow, since a fork or a copied folder can match that. A server that fails
+to start or stops isn't tried again until Pensive restarts. `Document` opens its new side in the session while the file is
 on disk, sends each revision as the server's copy, and keeps what comes back: diagnostics,
 each viewport's inlay hints and semantic tokens, and hovers. Every result is stamped with the
 snapshot its byte offsets are in, follows edits made since, and is dropped once those edits

@@ -39,6 +39,10 @@ impl ConfigFolder {
         self.dir.join("settings.toml")
     }
 
+    fn trusted_path(&self) -> PathBuf {
+        self.dir.join("trusted.toml")
+    }
+
     fn themes_dir(&self) -> PathBuf {
         self.dir.join("themes")
     }
@@ -85,12 +89,17 @@ fn replace_file(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The text of the file at `path`, empty when there's no file.
+fn read_or_empty(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        result => Ok(result?),
+    }
+}
+
 impl ConfigBackend for ConfigFolder {
     fn read_settings(&self) -> Result<String> {
-        match fs::read_to_string(self.settings_path()) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-            result => Ok(result?),
-        }
+        read_or_empty(&self.settings_path())
     }
 
     fn write_settings(&self, text: &str) -> Result<()> {
@@ -113,6 +122,14 @@ impl ConfigBackend for ConfigFolder {
             created => drop(created?),
         }
         Ok(Some(file))
+    }
+
+    fn read_trusted(&self) -> Result<String> {
+        read_or_empty(&self.trusted_path())
+    }
+
+    fn write_trusted(&self, text: &str) -> Result<()> {
+        replace_file(&self.trusted_path(), text)
     }
 
     fn read_themes(&self) -> Result<Vec<(String, String)>> {
