@@ -292,7 +292,11 @@ impl GitBackend for FakeGit {
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions> {
         Self::sample_root(worktree, &key.path)?;
-        let show = format!("show HEAD:{}", key.path.display());
+        let revision = match &key.source {
+            Source::Commit(sha) => sha.as_ref(),
+            Source::Uncommitted => "HEAD",
+        };
+        let show = format!("show {revision}:{}", key.path.display());
         self.refuse(FailingRead::Versions, worktree, &show)?;
         if let Source::Commit(sha) = &key.source {
             let old_path = renamed_from.unwrap_or(&key.path);

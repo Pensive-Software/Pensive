@@ -1,13 +1,13 @@
 //! The main view: where the selected file is, how it's shown, then the file in the editor.
 
-use components::{Breadcrumb, DiffStat, Icon, IconName, SegmentedControl};
+use components::{Breadcrumb, DiffStat, Icon, IconName, PanelMessage, SegmentedControl};
 use gpui::{AnyElement, App, Context, div, prelude::*};
 use model::{FileChange, Load, Opened, Source, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, IconSize, Typeset, dp};
 
 use super::ProjectView;
-use crate::{editor::Mode, view_callback_with};
+use crate::{editor::Mode, view_callback, view_callback_with};
 
 impl ProjectView {
     pub(super) fn render_main_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -33,11 +33,24 @@ impl ProjectView {
         let unsaved = editor
             .document()
             .is_some_and(|document| document.read(cx).is_dirty());
-        let binary = matches!(
-            self.projects.read(cx).opened(&self.worktree, key),
-            Some(Load::Ready(Opened::Binary))
-        );
-        let editor = self.editor.clone();
+        let body = match self.projects.read(cx).opened(&self.worktree, key) {
+            Some(Load::Ready(Opened::Binary)) => div()
+                .p_3()
+                .typeset(density.small)
+                .text_color(colors.text_faint)
+                .child("Binary file")
+                .into_any_element(),
+            Some(Load::Failed(why)) => {
+                let title = format!("Couldn't open {}", file.name());
+                let key = key.clone();
+                PanelMessage::failed("file-message", title, why.clone())
+                    .on_retry(view_callback(cx, move |this: &mut Self, _, cx| {
+                        this.open(key.clone(), cx)
+                    }))
+                    .into_any_element()
+            }
+            _ => self.editor.clone().into_any_element(),
+        };
         div()
             .flex()
             .flex_col()
@@ -81,16 +94,7 @@ impl ProjectView {
                     )
                     .child(DiffStat::new(file.added, file.removed)),
             )
-            .child(div().flex_1().min_h_0().map(|body| {
-                if binary {
-                    body.p_3()
-                        .typeset(density.small)
-                        .text_color(colors.text_faint)
-                        .child("Binary file")
-                } else {
-                    body.child(editor)
-                }
-            }))
+            .child(div().flex_1().min_h_0().child(body))
     }
 
     /// The commit, if the file is in one, its folders, its name with whether it has unsaved

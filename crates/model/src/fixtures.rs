@@ -19,7 +19,7 @@ use std::{
 };
 
 use crate::{
-    Branch, GitBackend, Identity, ProjectId, Projects, Repository, Worktree, WorktreeFiles,
+    Branch, GitBackend, Identity, Load, ProjectId, Projects, Repository, Worktree, WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -53,7 +53,7 @@ pub fn projects() -> Projects {
             .expect("a sample repository");
         projects.want_earlier(root.clone(), usize::MAX);
         let files = samples.files(&root).expect("a sample repository");
-        projects.insert_changes(root.clone(), crate::Load::Ready(changes));
+        projects.insert_changes(root.clone(), Load::Ready(changes));
         projects.insert_files(root, files);
     }
     let file = crate::ProjectFile::parse(fake_git::SAMPLE_PROJECT_FILE).expect("the sample parses");
@@ -99,6 +99,20 @@ pub fn worktree_files() -> WorktreeFiles {
 /// The same projects with nothing changed in any worktree.
 pub fn clean_projects() -> Projects {
     projects_on(FakeGit::clean())
+}
+
+/// The same projects with each main worktree's changes still being read.
+pub fn loading_projects() -> Projects {
+    let mut projects = projects_on(FakeGit::default());
+    for (repository, _) in repositories() {
+        projects.insert_changes(repository.root, Load::Loading);
+    }
+    projects
+}
+
+/// The same projects, where Git fails `read`.
+pub fn failing_projects(read: FailingRead) -> Projects {
+    projects_on(FakeGit::failing(read))
 }
 
 fn projects_on(git: FakeGit) -> Projects {

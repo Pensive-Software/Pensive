@@ -25,7 +25,8 @@ use gpui::{
     Subscription, Task, Window, actions, div, prelude::*,
 };
 use model::{
-    Changes, Checkout, FileChange, FileKey, Notice, Origin, ProjectId, Projects, Source, Staging,
+    Changes, Checkout, FileChange, FileKey, Load, Notice, Origin, ProjectId, Projects, Source,
+    Staging,
 };
 use strum::VariantArray;
 
@@ -215,8 +216,9 @@ impl ProjectView {
         projects.update(cx, |projects, cx| {
             projects.set_earlier(worktree.clone(), EARLIER_FOLDED + 1, cx)
         });
-        if projects.read(cx).changes(&worktree).is_none() {
-            // A failure leaves the timeline empty, and Projects reports it.
+        let read = projects.read(cx).changes_load(&worktree);
+        if !matches!(read, Some(Load::Loading | Load::Ready(_))) {
+            // A failure shows in place of the timeline, and Projects reports it.
             projects
                 .update(cx, |projects, cx| {
                     projects.read_changes(worktree.clone(), cx)
@@ -302,6 +304,14 @@ impl ProjectView {
         if let Some(key) = first {
             self.select(key, None, cx);
         }
+    }
+
+    /// Reads the worktree's changes again, as Try again does after a read failed.
+    fn read_changes(&mut self, cx: &mut Context<Self>) {
+        let worktree = self.worktree.clone();
+        self.projects
+            .update(cx, |projects, cx| projects.read_changes(worktree, cx))
+            .detach();
     }
 
     /// The worktree's changes as cached, or none until they've been read. Shared with the cache,
@@ -467,13 +477,7 @@ impl ProjectView {
 
     /// Shows the file `key` names, opening it unless it's open.
     fn select(&mut self, key: FileKey, symbol: Option<usize>, cx: &mut Context<Self>) {
-        let worktree = self.worktree.clone();
-        // A failure leaves the main view empty, and Projects reports it.
-        self.projects
-            .update(cx, |projects, cx| {
-                projects.open_document(worktree, key.clone(), cx)
-            })
-            .detach();
+        self.open(key.clone(), cx);
         if key.source == Source::Uncommitted {
             self.follow(&key.path, cx);
         }
@@ -481,6 +485,15 @@ impl ProjectView {
         self.selected_symbol = symbol;
         self.show_selected(cx);
         cx.notify();
+    }
+
+    /// Opens the file `key` names unless it's open, or again after it failed to open. A failure
+    /// shows in the main view, and Projects reports it.
+    fn open(&mut self, key: FileKey, cx: &mut Context<Self>) {
+        let worktree = self.worktree.clone();
+        self.projects
+            .update(cx, |projects, cx| projects.open_document(worktree, key, cx))
+            .detach();
     }
 
     /// Puts the selected file's document in the editor, once it's open.
@@ -826,7 +839,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use model::{
         GitBackend,
-        fixtures::{FakeGit, PENSIVE_ROOT},
+        fixtures::{self, FailingRead, FakeGit, PENSIVE, PENSIVE_ROOT},
     };
 
     use super::*;
@@ -957,6 +970,38 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(changes(&projects, cx).ahead_of_upstream(), 0);
         view.read_with(cx, |view, _| assert!(!view.is_running(Control::Push)));
+    }
+
+    #[gpui::test]
+    async fn try_again_reads_the_changes_a_failed_read_left_out(cx: &mut TestAppContext) {
+        let failing = FakeGit::failing(FailingRead::Changes);
+        let (view, projects, git, cx) = project_window_on(failing, cx).await;
+        let root = Path::new(PENSIVE_ROOT);
+        let load = |cx: &mut VisualTestContext| {
+            projects.read_with(cx, |projects, _| projects.changes_load(root).cloned())
+        };
+        assert!(matches!(load(cx), Some(Load::Failed(_))));
+
+        git.fail(None);
+        view.update(cx, |view, cx| view.read_changes(cx));
+        cx.run_until_parked();
+        assert!(matches!(load(cx), Some(Load::Ready(_))));
+        let selected = view.read_with(cx, |view, _| view.selected.clone());
+        assert!(selected.is_some(), "the first file wasn't selected");
+    }
+
+    #[gpui::test]
+    fn a_view_waits_for_the_read_already_loading(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let projects = cx.new(|_| fixtures::loading_projects());
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            ProjectView::new(projects.clone(), PENSIVE, PENSIVE_ROOT.into(), window, cx)
+        });
+        cx.run_until_parked();
+        let load = projects.read_with(cx, |projects, _| {
+            projects.changes_load(Path::new(PENSIVE_ROOT)).cloned()
+        });
+        assert!(matches!(load, Some(Load::Loading)), "a second read started");
     }
 
     #[gpui::test]
