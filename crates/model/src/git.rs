@@ -96,6 +96,19 @@ pub struct Repository {
     pub identity: Identity,
 }
 
+impl Repository {
+    /// The worktree that `path` is in, or the root when it's in none of them. A linked worktree
+    /// can sit inside another, so the deepest one wins.
+    pub fn worktree_containing(&self, path: &Path) -> &Path {
+        self.worktrees
+            .iter()
+            .map(|worktree| worktree.path.as_path())
+            .filter(|worktree| path.starts_with(worktree))
+            .max_by_key(|worktree| worktree.components().count())
+            .unwrap_or(&self.root)
+    }
+}
+
 /// What tells a repository apart wherever it's cloned or moved, to find its settings by.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Identity {
@@ -145,5 +158,33 @@ mod tests {
             );
         }
         assert_eq!(remote_key("/srv/git/pensive.git"), "/srv/git/pensive");
+    }
+
+    #[test]
+    fn a_folder_belongs_to_the_deepest_worktree_around_it() {
+        let worktree = |path: &str| Worktree {
+            path: path.into(),
+            branch: None,
+            last_change: std::time::SystemTime::UNIX_EPOCH,
+        };
+        let repository = Repository {
+            root: "/code/app".into(),
+            worktrees: vec![
+                worktree("/code/app"),
+                worktree("/code/app/.worktrees/fix"),
+                worktree("/code/app-wt/feature"),
+            ],
+            branches: Vec::new(),
+            identity: Identity::default(),
+        };
+        for (picked, worktree) in [
+            ("/code/app/src", "/code/app"),
+            ("/code/app/.worktrees/fix/src", "/code/app/.worktrees/fix"),
+            ("/code/app-wt/feature", "/code/app-wt/feature"),
+            ("/elsewhere", "/code/app"),
+        ] {
+            let found = repository.worktree_containing(Path::new(picked));
+            assert_eq!(found, Path::new(worktree), "{picked}");
+        }
     }
 }
