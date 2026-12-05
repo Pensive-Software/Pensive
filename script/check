@@ -23,7 +23,8 @@ step clippy cargo clippy --all-targets --all-features -- -D warnings
 step web cargo clippy -p pensive --target wasm32-unknown-unknown --features demo -- -D warnings
 step test cargo test --no-fail-fast
 
-for name in "${failed[@]}"; do
+# The `+` form expands an empty array to nothing, which macOS's bash 3.2 otherwise calls unbound.
+for name in ${failed[@]+"${failed[@]}"}; do
   echo
   echo "── $name, last 40 lines ──"
   tail -n 40 "$log_dir/$name"
