@@ -14,7 +14,7 @@ use super::changes;
 use crate::{
     Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus,
     FileVersions, FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source,
-    Upstream, Version, WorktreeFiles,
+    TomlFile, Upstream, Version, WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -359,7 +359,7 @@ impl GitBackend for FakeGit {
     }
 
     /// The files saved in `folder`, and the pensive sample's shared theme unless it was saved over.
-    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<(String, String)>> {
+    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<TomlFile>> {
         self.repository(worktree)?;
         let saved = self.saved.lock().expect("not poisoned");
         let mut files: BTreeMap<String, String> = saved
@@ -375,7 +375,10 @@ impl GitBackend for FakeGit {
                 .entry("team-dusk".into())
                 .or_insert_with(|| SAMPLE_PROJECT_THEME.into());
         }
-        Ok(files.into_iter().collect())
+        Ok(files
+            .into_iter()
+            .map(|(name, text)| TomlFile::new(name, text))
+            .collect())
     }
 
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()> {

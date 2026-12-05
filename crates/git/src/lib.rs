@@ -19,8 +19,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, Version,
-    Worktree, WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, TomlFile,
+    Version, Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -120,7 +120,7 @@ impl GitBackend for GitCli {
         changes::write_file(worktree, path, text)
     }
 
-    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<(String, String)>> {
+    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<TomlFile>> {
         files::toml_files(&worktree.join(folder))
     }
 
@@ -838,8 +838,10 @@ mod tests {
         let files = GitCli::from_env()
             .toml_files(&repo.path(), Path::new("shared"))
             .unwrap();
-        let expected = [("a", "a\n"), ("b", "b\n")].map(|(a, b)| (a.to_string(), b.to_string()));
-        assert_eq!(files, expected);
+        assert_eq!(
+            files,
+            [TomlFile::new("a", "a\n"), TomlFile::new("b", "b\n")]
+        );
     }
 
     #[test]

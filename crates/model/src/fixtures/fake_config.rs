@@ -4,13 +4,13 @@ use std::{path::PathBuf, sync::Mutex};
 
 use anyhow::{Result, bail};
 
-use crate::ConfigBackend;
+use crate::{ConfigBackend, TomlFile};
 
 #[derive(Debug, Default)]
 pub struct FakeConfig {
     settings: Mutex<String>,
-    themes: Mutex<Vec<(String, String)>>,
-    projects: Mutex<Vec<(String, String)>>,
+    themes: Mutex<Vec<TomlFile>>,
+    projects: Mutex<Vec<TomlFile>>,
     trusted: Mutex<String>,
 }
 
@@ -21,7 +21,7 @@ impl FakeConfig {
             themes: Mutex::new(
                 themes
                     .iter()
-                    .map(|(name, text)| (name.to_string(), text.to_string()))
+                    .map(|(name, text)| TomlFile::new(*name, *text))
                     .collect(),
             ),
             projects: Mutex::default(),
@@ -78,18 +78,18 @@ impl ConfigBackend for FakeConfig {
         Ok(())
     }
 
-    fn read_themes(&self) -> Result<Vec<(String, String)>> {
+    fn read_themes(&self) -> Result<Vec<TomlFile>> {
         Ok(self.themes.lock().unwrap().clone())
     }
 
-    fn read_projects(&self) -> Result<Vec<(String, String)>> {
+    fn read_projects(&self) -> Result<Vec<TomlFile>> {
         Ok(self.projects.lock().unwrap().clone())
     }
 
     fn write_project(&self, name: &str, text: &str) -> Result<()> {
         let mut projects = self.projects.lock().unwrap();
-        projects.retain(|(taken, _)| taken != name);
-        projects.push((name.into(), text.into()));
+        projects.retain(|taken| taken.name != name);
+        projects.push(TomlFile::new(name, text));
         projects.sort();
         Ok(())
     }
@@ -100,10 +100,10 @@ impl ConfigBackend for FakeConfig {
 
     fn write_theme(&self, name: &str, text: &str) -> Result<()> {
         let mut themes = self.themes.lock().unwrap();
-        if themes.iter().any(|(taken, _)| taken == name) {
+        if themes.iter().any(|taken| taken.name == name) {
             bail!("{name}.toml already exists");
         }
-        themes.push((name.into(), text.into()));
+        themes.push(TomlFile::new(name, text));
         themes.sort();
         Ok(())
     }
