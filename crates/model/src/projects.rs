@@ -19,8 +19,12 @@ pub use trust::TrustedRepositories;
 use crate::{
     Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Load,
     Notice, Notices, Origin, PROJECT_FILE, ProjectFile, RecentProject, Repository, RunConfig,
-    Severity, Source, Version, WorktreeFiles, clock, document::Contents, queue::Queue,
+    Severity, Source, Ticket, Version, WorktreeFiles, clock, document::Contents,
+    generation::Generation, queue::Queue,
 };
+
+/// One read of a worktree's changes. Only the latest one's result is kept.
+enum ChangesRead {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProjectId(pub usize);
@@ -124,8 +128,7 @@ pub struct Projects {
     /// Git commands that change the repository, such as staging, committing and pushing, one at
     /// a time, so each sees the one before it and two never both need the index's lock.
     writes: Queue,
-    /// How many reads of each worktree's changes have started.
-    reads: HashMap<PathBuf, u64>,
+    reads: HashMap<PathBuf, Generation<ChangesRead>>,
     /// How many of the base's commits each worktree's changes are read with. None until asked.
     earlier: HashMap<PathBuf, usize>,
     /// Each worktree's files, by its path, once read.
@@ -443,7 +446,7 @@ impl Projects {
     /// files never change. Reads can finish in any order, so one that finishes after a newer one
     /// started is dropped.
     pub fn read_changes(&mut self, worktree: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
-        let number = self.start_read(&worktree);
+        let ticket = self.start_read(&worktree);
         if self.changes(&worktree).is_none() {
             self.changes.insert(worktree.clone(), Load::Loading);
             cx.notify();
@@ -487,7 +490,7 @@ impl Projects {
                     unknown_base_notice(changes)
                         .filter(|_| before.as_ref() != Some(&changes.unknown_base))
                 });
-                if this.finish_read(&worktree, number, read) {
+                if this.finish_read(&worktree, ticket, read) {
                     if let Some(notice) = notice {
                         Notices::post(notice, cx);
                     }
@@ -518,17 +521,22 @@ impl Projects {
         count > before
     }
 
-    /// Counts a read of the worktree's changes, and returns its number.
-    fn start_read(&mut self, worktree: &Path) -> u64 {
-        let started = self.reads.entry(worktree.to_path_buf()).or_default();
-        *started += 1;
-        *started
+    fn start_read(&mut self, worktree: &Path) -> Ticket<ChangesRead> {
+        self.reads
+            .entry(worktree.to_path_buf())
+            .or_default()
+            .advance()
     }
 
-    /// Caches what read `number` found, unless a newer read started since, or it failed after
+    /// Caches what read `ticket` found, unless a newer read started since, or it failed after
     /// changes were read. Returns whether it did.
-    fn finish_read(&mut self, worktree: &Path, number: u64, read: Load<Changes>) -> bool {
-        let replaced = self.reads.get(worktree) != Some(&number);
+    fn finish_read(
+        &mut self,
+        worktree: &Path,
+        ticket: Ticket<ChangesRead>,
+        read: Load<Changes>,
+    ) -> bool {
+        let replaced = self.reads.get(worktree).map(Generation::current) != Some(ticket);
         let failed_again = matches!(read, Load::Failed(_)) && self.changes(worktree).is_some();
         if replaced || failed_again {
             return false;

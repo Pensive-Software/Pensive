@@ -21,7 +21,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Subscription, Task, Window, px,
 };
 use hover::{HOVER_DELAY, HoverState};
-use model::{Document, Rope, SyntaxViewport};
+use model::{DiffRun, Document, Rope, SyntaxViewport, Ticket};
 use theme::ActiveTheme;
 
 pub use definition::OpenDefinition;
@@ -56,7 +56,7 @@ pub struct Editor {
     revealed: Vec<Range<usize>>,
     rows: Vec<Row>,
     /// The model inputs last used to build the rows. A syntax completion only repaints them.
-    row_input: Option<(usize, usize, usize)>,
+    row_input: Option<(Ticket<DiffRun>, usize, usize)>,
     list: ListState,
     syntax_viewport: SyntaxViewport,
     /// Glides `list` for the wheel.
@@ -261,7 +261,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn row_input(&self, cx: &App) -> Option<(usize, usize, usize)> {
+    fn row_input(&self, cx: &App) -> Option<(Ticket<DiffRun>, usize, usize)> {
         let document = self.document.as_ref()?.read(cx);
         Some((
             document.diff_revision(),

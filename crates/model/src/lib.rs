@@ -9,6 +9,7 @@ mod diff;
 mod document;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
+mod generation;
 mod git;
 mod git_problem;
 mod language_server;
@@ -31,7 +32,10 @@ pub use desktop::Desktop;
 pub use diff::{
     ChangedLines, FileOrigin, FileSource, FileVersions, LineDiff, Version, changed_words,
 };
-pub use document::{Document, DocumentEvent, DocumentSide, DocumentSnapshot, SyntaxViewport};
+pub use document::{
+    DiffRun, Document, DocumentEvent, DocumentSide, DocumentSnapshot, SyntaxViewport,
+};
+pub use generation::Ticket;
 pub use git::{Checkout, GitBackend, Identity, Repository, remote_key};
 pub use git_problem::{GitProblem, GitVersion, Platform};
 pub use language::{TokenRole, TokenSpan};

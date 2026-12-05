@@ -1,8 +1,11 @@
 //! A changed file open in the main view: its text, the committed text it's compared with, and,
 //! for an uncommitted file, editing with undo and saving it back to the worktree.
 
+mod diff;
+mod history;
 mod semantic;
 mod syntax;
+pub use diff::DiffRun;
 pub use syntax::SyntaxViewport;
 
 use std::{
@@ -18,8 +21,10 @@ use text::{Rope, SourceId, SourceStamp, TextChange, TextEdit, TextSnapshot};
 
 use crate::{
     Backend, FileKey, FileSource, FileVersions, GitBackend, LineDiff, Notice, Notices, Origin,
-    Severity, Source, Version, diff::line_ranges, queue::Queue,
+    Severity, Source, Ticket, Version, diff::line_ranges, generation::Generation, queue::Queue,
 };
+use diff::DocumentDiff;
+use history::{Edit, History};
 
 pub enum DocumentEvent {
     /// One ordered text transaction; consumers must match its `before` stamp.
@@ -31,10 +36,8 @@ pub enum DocumentEvent {
 pub struct Document {
     worktree: PathBuf,
     key: FileKey,
-    base_source: FileSource,
-    new_source: FileSource,
-    base_present: bool,
-    new_present: bool,
+    base_file: SideFile,
+    new_file: SideFile,
     languages: Arc<Registry>,
     /// The committed text the diff compares with.
     base: Arc<str>,
@@ -49,25 +52,16 @@ pub struct Document {
     /// Counts edits, so a save knows which text it was for.
     revision: usize,
     saved_revision: usize,
-    /// Counts updates to `on_disk`, so reads started before one are dropped.
-    disk_generation: usize,
-    /// Counts reload requests so a newer request supersedes any still in flight.
-    reload_generation: usize,
-    refresh_generation: usize,
+    disk_versions: Generation<DiskVersion>,
+    reloads: Generation<Reload>,
+    refreshes: Generation<Refresh>,
     /// Set when the file changed on disk since it was read, which stops saving until the
     /// document is reloaded or the file is overwritten.
     conflict: Option<Version>,
-    diff: LineDiff,
-    diff_revision: usize,
-    /// The diff running. Replacing it cancels it; stamps also guard publication.
-    diffing: Option<Task<()>>,
-    diff_generation: usize,
+    diff: DocumentDiff,
     syntax: syntax::DocumentSyntax,
     semantic: semantic::DocumentSemantic,
-    undo: Vec<Vec<Edit>>,
-    redo: Vec<Vec<Edit>>,
-    /// Whether the next edit may join the last undo step.
-    grouping: bool,
+    history: History,
     /// Writes of the text, one at a time.
     saves: Queue,
     save_timer: Option<Task<()>>,
@@ -100,45 +94,47 @@ impl DocumentSnapshot {
     }
 }
 
-/// One replacement, as applied: `old` at `start` became `new`.
-#[derive(Clone, Debug)]
-struct Edit {
-    start: usize,
-    old: String,
-    new: String,
+/// The file one side shows: where its text came from, and whether the file exists there.
+struct SideFile {
+    source: FileSource,
+    present: bool,
 }
 
-/// Both inputs and the particular request must still match before a diff can land.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DiffStamp {
-    base: SourceStamp,
-    text: SourceStamp,
-    generation: usize,
+impl SideFile {
+    fn new(source: FileSource, version: &Version) -> Self {
+        Self {
+            source,
+            present: *version != Version::Missing,
+        }
+    }
 }
+
+/// An update to `on_disk`.
+enum DiskVersion {}
+enum Reload {}
+enum Refresh {}
 
 #[derive(PartialEq, Eq)]
 struct ReloadStamp {
     revision: usize,
-    disk_generation: usize,
-    reload_generation: usize,
+    disk: Ticket<DiskVersion>,
+    reload: Ticket<Reload>,
 }
 
-/// A disk generation plus the latest requested versions read. Unlike text stamps,
-/// this also distinguishes overlapping reads of identical bytes and metadata.
+/// The file on disk and the refresh request a read started at. Unlike text stamps, this also
+/// distinguishes overlapping reads of identical bytes and metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RefreshStamp {
-    disk: usize,
-    request: usize,
+    disk: Ticket<DiskVersion>,
+    request: Ticket<Refresh>,
 }
 
 impl EventEmitter<DocumentEvent> for Document {}
 
 /// A file's text and diff, prepared off the UI thread for a [`Document`] to open with.
 pub(crate) struct Contents {
-    base_source: FileSource,
-    new_source: FileSource,
-    base_present: bool,
-    new_present: bool,
+    base_file: SideFile,
+    new_file: SideFile,
     base: String,
     base_rope: Rope,
     base_lines: Vec<Range<usize>>,
@@ -151,8 +147,8 @@ impl Contents {
     /// The file read as `versions`, or `None` when either version is binary, since there are no
     /// lines to show. A deleted file is empty. Diffs the whole file, so it's slow on a big one.
     pub(crate) fn new(versions: FileVersions) -> Option<Self> {
-        let base_present = versions.old != Version::Missing;
-        let new_present = versions.new != Version::Missing;
+        let base_file = SideFile::new(versions.old_source, &versions.old);
+        let new_file = SideFile::new(versions.new_source, &versions.new);
         let base = match versions.old {
             Version::Text(text) => text,
             Version::Missing => String::new(),
@@ -164,10 +160,8 @@ impl Contents {
             Version::Binary => return None,
         };
         Some(Self {
-            base_source: versions.old_source,
-            new_source: versions.new_source,
-            base_present,
-            new_present,
+            base_file,
+            new_file,
             base_rope: Rope::from_str(&base),
             base_lines: line_ranges(&base),
             diff: LineDiff::new(&base, &text),
@@ -192,10 +186,8 @@ impl Document {
         Self {
             worktree,
             key,
-            base_source: contents.base_source,
-            new_source: contents.new_source,
-            base_present: contents.base_present,
-            new_present: contents.new_present,
+            base_file: contents.base_file,
+            new_file: contents.new_file,
             languages: Arc::new(Registry::default()),
             base: contents.base.into(),
             base_snapshot: TextSnapshot::new(
@@ -211,19 +203,14 @@ impl Document {
             text_source: SourceId::default(),
             revision: 0,
             saved_revision: 0,
-            disk_generation: 0,
-            reload_generation: 0,
-            refresh_generation: 0,
+            disk_versions: Generation::default(),
+            reloads: Generation::default(),
+            refreshes: Generation::default(),
             conflict: None,
-            diff: contents.diff,
-            diff_revision: 0,
-            diffing: None,
-            diff_generation: 0,
+            diff: DocumentDiff::new(contents.diff),
             syntax: syntax::DocumentSyntax::default(),
             semantic: semantic::DocumentSemantic::default(),
-            undo: Vec::new(),
-            redo: Vec::new(),
-            grouping: false,
+            history: History::default(),
             saves: Queue::default(),
             save_timer: None,
             git,
@@ -260,15 +247,15 @@ impl Document {
     /// Resolves each original path independently, including missing/empty sides.
     /// No selection is reused solely because the text revision stayed unchanged.
     pub fn source_snapshot(&self, side: DocumentSide) -> DocumentSnapshot {
-        let (text, source, present) = match side {
-            DocumentSide::Base => (self.base_snapshot(), &self.base_source, self.base_present),
-            DocumentSide::New => (self.snapshot(), &self.new_source, self.new_present),
+        let (text, file) = match side {
+            DocumentSide::Base => (self.base_snapshot(), &self.base_file),
+            DocumentSide::New => (self.snapshot(), &self.new_file),
         };
         DocumentSnapshot {
             text,
-            language: self.languages.resolve(&source.path.to_string_lossy()),
-            source: source.clone(),
-            present,
+            language: self.languages.resolve(&file.source.path.to_string_lossy()),
+            source: file.source.clone(),
+            present: file.present,
         }
     }
 
@@ -285,17 +272,6 @@ impl Document {
             source: self.text_source.clone(),
             revision: self.revision,
         }
-    }
-
-    /// Which lines differ from the committed text. Recomputed off the UI thread after each edit,
-    /// so it can lag the text by an edit or two.
-    pub fn diff(&self) -> &LineDiff {
-        &self.diff
-    }
-
-    /// Changes when a new diff is published, even when the edit revision stays the same.
-    pub fn diff_revision(&self) -> usize {
-        self.diff_revision
     }
 
     /// The source bytes of a committed line, without its line ending.
@@ -337,32 +313,24 @@ impl Document {
         if range.is_empty() && text.is_empty() {
             return;
         }
-        let (edit, change) = self.apply(range, text);
-        self.redo.clear();
-        match self.undo.last_mut() {
-            Some(step)
-                if self.grouping && joins(step.last().expect("steps aren't empty"), &edit) =>
-            {
-                step.push(edit)
-            }
-            _ => self.undo.push(vec![edit]),
-        }
-        self.grouping = true;
+        let (edit, change) = Edit::apply(&mut self.text, range, text);
+        self.history.record(edit);
         self.changed(vec![change], cx);
     }
 
     /// Starts a new undo step with the next edit, as moving the cursor does.
     pub fn break_undo_group(&mut self) {
-        self.grouping = false;
+        self.history.break_group();
     }
 
     /// Reverts the last undo step. Returns where the cursor goes: the end of what it restored.
     pub fn undo(&mut self, cx: &mut Context<Self>) -> Option<usize> {
-        let step = self.undo.pop()?;
+        let step = self.history.undo()?;
         let mut cursor: Option<usize> = None;
         let mut changes = Vec::with_capacity(step.len());
         for edit in step.iter().rev() {
-            let (_, change) = self.apply(edit.start..edit.start + edit.new.len(), &edit.old);
+            let range = edit.start..edit.start + edit.new.len();
+            let (_, change) = Edit::apply(&mut self.text, range, &edit.old);
             changes.push(change);
             let end = edit.start + edit.old.len();
             // Text restored at or before the cursor moves it along.
@@ -376,44 +344,23 @@ impl Document {
             cursor = Some(moved.map_or(end, |moved| moved.max(end)));
         }
         let cursor = cursor.unwrap_or(0);
-        self.redo.push(step);
-        self.grouping = false;
         self.changed(changes, cx);
         Some(cursor)
     }
 
     /// Applies the last step undone again. Returns where the cursor goes.
     pub fn redo(&mut self, cx: &mut Context<Self>) -> Option<usize> {
-        let step = self.redo.pop()?;
+        let step = self.history.redo()?;
         let mut cursor = 0;
         let mut changes = Vec::with_capacity(step.len());
-        for edit in &step {
-            let (_, change) = self.apply(edit.start..edit.start + edit.old.len(), &edit.new);
+        for edit in step {
+            let range = edit.start..edit.start + edit.old.len();
+            let (_, change) = Edit::apply(&mut self.text, range, &edit.new);
             changes.push(change);
             cursor = edit.start + edit.new.len();
         }
-        self.undo.push(step);
-        self.grouping = false;
         self.changed(changes, cx);
         Some(cursor)
-    }
-
-    fn apply(&mut self, range: Range<usize>, text: &str) -> (Edit, TextEdit) {
-        let change = TextEdit::replacement(&self.text, range.clone(), text)
-            .expect("edits use valid UTF-8 byte ranges");
-        let start = self.text.byte_to_char(range.start);
-        let end = self.text.byte_to_char(range.end);
-        let old = self.text.slice(start..end).to_string();
-        self.text.remove(start..end);
-        self.text.insert(start, text);
-        (
-            Edit {
-                start: range.start,
-                old,
-                new: text.to_owned(),
-            },
-            change,
-        )
     }
 
     /// Bumps the revision and diffs the new text.
@@ -431,46 +378,6 @@ impl Document {
         self.semantic_changed(&change, cx);
         cx.emit(DocumentEvent::Changed(change));
         self.rediff(cx);
-    }
-
-    fn diff_stamp(&self) -> DiffStamp {
-        DiffStamp {
-            base: self.base_snapshot.stamp().clone(),
-            text: self.text_stamp(),
-            generation: self.diff_generation,
-        }
-    }
-
-    fn accept_diff(&mut self, stamp: &DiffStamp, diff: LineDiff) -> bool {
-        if *stamp != self.diff_stamp() {
-            return false;
-        }
-        self.diff = diff;
-        self.diff_revision = stamp.generation;
-        true
-    }
-
-    /// Diffs the text off the UI thread. A newer diff drops the one still running.
-    fn rediff(&mut self, cx: &mut Context<Self>) {
-        self.diff_generation = self
-            .diff_generation
-            .checked_add(1)
-            .expect("diff generation exhausted");
-        let stamp = self.diff_stamp();
-        let (base, text) = (self.base.clone(), self.text.clone());
-        self.diffing = Some(cx.spawn(async move |this, cx| {
-            let diff = cx
-                .background_executor()
-                .spawn(async move { LineDiff::new(&base, &text.to_string()) })
-                .await;
-            this.update(cx, |this, cx| {
-                if this.accept_diff(&stamp, diff) {
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
-        cx.notify();
     }
 
     /// Saves once `delay` passes without another call, as auto-save does while typing.
@@ -565,10 +472,7 @@ impl Document {
         if self.key.source != Source::Uncommitted {
             return;
         }
-        self.reload_generation = self
-            .reload_generation
-            .checked_add(1)
-            .expect("reload generation exhausted");
+        self.reloads.advance();
         let stamp = self.reload_stamp();
         let (worktree, path) = (self.worktree.clone(), self.key.path.clone());
         let title = format!("Couldn't read {}", self.key.path.display());
@@ -588,8 +492,8 @@ impl Document {
     fn reload_stamp(&self) -> ReloadStamp {
         ReloadStamp {
             revision: self.revision,
-            disk_generation: self.disk_generation,
-            reload_generation: self.reload_generation,
+            disk: self.disk_versions.current(),
+            reload: self.reloads.current(),
         }
     }
 
@@ -607,20 +511,17 @@ impl Document {
         }
     }
 
-    fn advance_refresh_generation(&mut self) {
-        self.refresh_generation = self
-            .refresh_generation
-            .checked_add(1)
-            .expect("refresh generation exhausted");
-    }
-
     /// Marks the newest requested versions read. An older read must not restore
     /// its paths/commit origins even when all text revisions remain equal.
     pub(crate) fn start_refresh(&mut self) -> RefreshStamp {
-        self.advance_refresh_generation();
+        self.refreshes.advance();
+        self.refresh_stamp()
+    }
+
+    fn refresh_stamp(&self) -> RefreshStamp {
         RefreshStamp {
-            disk: self.disk_generation,
-            request: self.refresh_generation,
+            disk: self.disk_versions.current(),
+            request: self.refreshes.current(),
         }
     }
 
@@ -634,16 +535,11 @@ impl Document {
         cx: &mut Context<Self>,
     ) {
         // A superseded read cannot restore old source metadata or base contents.
-        if stamp.disk != self.disk_generation
-            || stamp.request != self.refresh_generation
-            || self.saves.is_busy()
-        {
+        if stamp != self.refresh_stamp() || self.saves.is_busy() {
             return;
         }
-        self.base_source = versions.old_source;
-        self.new_source = versions.new_source;
-        self.base_present = versions.old != Version::Missing;
-        self.new_present = versions.new != Version::Missing;
+        self.base_file = SideFile::new(versions.old_source, &versions.old);
+        self.new_file = SideFile::new(versions.new_source, &versions.new);
         let base = match versions.old {
             Version::Text(text) => text,
             _ => String::new(),
@@ -663,21 +559,18 @@ impl Document {
         self.invalidate_syntax(DocumentSide::New);
         self.check_language_server(cx);
         // Retire the request even when it only updated base or source metadata.
-        self.advance_refresh_generation();
+        self.refreshes.advance();
         cx.notify();
     }
 
     fn set_on_disk(&mut self, on_disk: Version) {
-        let was_present = self.new_present;
-        self.new_present = on_disk != Version::Missing;
-        if self.new_present != was_present {
+        let was_present = self.new_file.present;
+        self.new_file.present = on_disk != Version::Missing;
+        if self.new_file.present != was_present {
             self.invalidate_syntax(DocumentSide::New);
         }
         self.on_disk = on_disk;
-        self.disk_generation = self
-            .disk_generation
-            .checked_add(1)
-            .expect("disk generation exhausted");
+        self.disk_versions.advance();
     }
 
     fn take_disk_text(&mut self, on_disk: Version, cx: &mut Context<Self>) {
@@ -705,31 +598,19 @@ impl Document {
                 .take_while(|(old, new)| old == new)
                 .map(|(char, _)| char.len_utf8())
                 .sum();
-            self.grouping = false;
+            self.history.break_group();
             self.replace(
                 start..self.text.len_bytes() - suffix,
                 &text[start..text.len() - suffix],
                 cx,
             );
-            self.grouping = false;
+            self.history.break_group();
         }
         self.set_on_disk(on_disk);
         self.saved_revision = self.revision;
         self.check_language_server(cx);
         cx.notify();
     }
-}
-
-/// Whether `next` continues typing or deleting where `last` left off.
-fn joins(last: &Edit, next: &Edit) -> bool {
-    let typing = last.old.is_empty()
-        && next.old.is_empty()
-        && next.start == last.start + last.new.len()
-        && !next.new.contains('\n');
-    let deleting = last.new.is_empty()
-        && next.new.is_empty()
-        && (next.start + next.old.len() == last.start || next.start == last.start);
-    typing || deleting
 }
 
 #[cfg(test)]
