@@ -7,11 +7,12 @@ use std::{
 };
 
 use anyhow::Result;
+use disk::replace_file;
 use etcetera::BaseStrategy;
 use model::{RecentBackend, RecentProject};
 use serde::{Deserialize, Serialize};
 
-use crate::{FOLDER, replace_file};
+use crate::FOLDER;
 
 #[derive(Debug)]
 pub struct RecentFile {

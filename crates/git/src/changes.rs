@@ -1,12 +1,6 @@
 //! A worktree's uncommitted files and its branch's commits, and the two versions of one file.
 
-use std::{
-    collections::HashSet,
-    ffi::OsString,
-    fs,
-    io::{self, Write as _},
-    path::Path,
-};
+use std::{collections::HashSet, ffi::OsString, fs, io, path::Path};
 
 use anyhow::{Context as _, Result};
 use model::{
@@ -324,29 +318,6 @@ pub(crate) fn read_file(worktree: &Path, path: &Path) -> Result<Version> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Version::Missing),
         Err(error) => Err(error).with_context(|| format!("couldn't read {}", path.display())),
     }
-}
-
-/// Replaces the file in one step, so a crash never leaves half of it. A symlink's target is
-/// replaced, so the link survives, and the file keeps its permissions. A file that's gone is
-/// written as any new file is, with the default permissions.
-pub(crate) fn write_file(worktree: &Path, path: &Path, text: &str) -> Result<()> {
-    let link = worktree.join(path);
-    let target = fs::canonicalize(&link).unwrap_or(link);
-    let Ok(metadata) = fs::metadata(&target) else {
-        fs::write(&target, text)?;
-        return Ok(());
-    };
-    let folder = target
-        .parent()
-        .with_context(|| format!("{} has no folder", target.display()))?;
-    let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
-    temporary.write_all(text.as_bytes())?;
-    temporary
-        .as_file()
-        .set_permissions(metadata.permissions())?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(&target)?;
-    Ok(())
 }
 
 /// The file at `path` in commit `revision`, as checkout would write it, so its line endings

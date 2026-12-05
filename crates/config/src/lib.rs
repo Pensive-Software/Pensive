@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::Result;
+use disk::{link_target, replace_file, toml_files};
 use etcetera::BaseStrategy;
 use model::{ConfigBackend, TomlFile};
 use notify::{RecursiveMode, Watcher};
@@ -50,43 +51,6 @@ impl ConfigFolder {
     fn projects_dir(&self) -> PathBuf {
         self.dir.join("projects")
     }
-}
-
-/// Each `.toml` file in `folder`, sorted by name. Unreadable files are left out, and a folder
-/// that doesn't exist has none.
-fn toml_files(folder: &Path) -> Result<Vec<TomlFile>> {
-    let entries = match fs::read_dir(folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
-    };
-    let mut files: Vec<_> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "toml")
-        })
-        .filter_map(|path| {
-            let name = path.file_stem()?.to_string_lossy();
-            Some(TomlFile::new(name, fs::read_to_string(&path).ok()?))
-        })
-        .collect();
-    files.sort();
-    Ok(files)
-}
-
-/// Replaces the file at `path` in one step, so a crash never leaves half a file. When it's a
-/// symlink, even one whose target doesn't exist yet, this replaces the target, so the link
-/// survives.
-fn replace_file(path: &Path, text: &str) -> Result<()> {
-    let target = link_target(path);
-    if let Some(folder) = target.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    let temporary = target.with_extension("toml.saving");
-    fs::write(&temporary, text)?;
-    fs::rename(&temporary, &target)?;
-    Ok(())
 }
 
 /// The text of the file at `path`, empty when there's no file.
@@ -186,23 +150,6 @@ impl ConfigBackend for ConfigFolder {
     }
 }
 
-/// Where `path` ends up after following its symlinks. Unlike `fs::canonicalize`, the end doesn't
-/// have to exist.
-fn link_target(path: &Path) -> PathBuf {
-    let mut path = path.to_path_buf();
-    // A loop of links stops here and fails when it's written.
-    for _ in 0..32 {
-        let Ok(target) = fs::read_link(&path) else {
-            break;
-        };
-        path = match path.parent() {
-            Some(folder) => folder.join(target),
-            None => target,
-        };
-    }
-    path
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,45 +159,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let not_created_yet = dir.path().join("pensive");
         model::fixtures::contract::config(&ConfigFolder::new(not_created_yet));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn saving_through_a_symlink_keeps_the_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let dotfiles = dir.path().join("dotfiles.toml");
-        let link = dir.path().join("settings.toml");
-        fs::write(&dotfiles, "density = \"calm\"\n").unwrap();
-        std::os::unix::fs::symlink(&dotfiles, &link).unwrap();
-
-        ConfigFolder::new(dir.path().into())
-            .write_settings("density = \"dense\"\n")
-            .unwrap();
-
-        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
-        assert_eq!(
-            fs::read_to_string(&dotfiles).unwrap(),
-            "density = \"dense\"\n"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn saving_through_a_dangling_symlink_creates_its_target() {
-        let dir = tempfile::tempdir().unwrap();
-        let dotfiles = dir.path().join("dotfiles").join("pensive.toml");
-        let link = dir.path().join("settings.toml");
-        std::os::unix::fs::symlink(&dotfiles, &link).unwrap();
-
-        ConfigFolder::new(dir.path().into())
-            .write_settings("density = \"dense\"\n")
-            .unwrap();
-
-        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
-        assert_eq!(
-            fs::read_to_string(&dotfiles).unwrap(),
-            "density = \"dense\"\n"
-        );
     }
 
     #[test]
@@ -280,19 +188,5 @@ mod tests {
         assert_eq!(file, Some(link.clone()));
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(fs::read_to_string(&dotfiles).unwrap(), "");
-    }
-
-    #[test]
-    fn themes_are_the_toml_files_by_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let themes = dir.path().join("themes");
-        fs::create_dir(&themes).unwrap();
-        fs::write(themes.join("nord.toml"), "[colors]").unwrap();
-        fs::write(themes.join("notes.md"), "").unwrap();
-
-        assert_eq!(
-            ConfigFolder::new(dir.path().into()).read_themes().unwrap(),
-            [TomlFile::new("nord", "[colors]")]
-        );
     }
 }
