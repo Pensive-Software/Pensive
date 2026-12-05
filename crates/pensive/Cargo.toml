@@ -33,6 +33,10 @@ model = { workspace = true, features = ["fixtures"] }
 web-sys = { workspace = true, features = ["Location", "UrlSearchParams", "Window"] }
 
 [features]
+default = ["runtime-shaders"]
+# macOS compiles gpui's Metal shaders when the app starts, so building needs no Xcode. A release
+# turns it off with `--no-default-features` to compile them at build time instead.
+runtime-shaders = ["gpui_platform/runtime_shaders"]
 # The sample projects in place of real ones, and the mock browser on Ctrl Shift M, with thumbnails
 # rendered at launch on the desktop. `cargo demo` and the browser build turn it on. The desktop app
 # never does, and the browser build is never released.
