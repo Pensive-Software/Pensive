@@ -31,7 +31,7 @@ Pensive also loads the Wayland or X11 and Vulkan libraries when it starts. Any d
 
 **macOS**
 
-Install Xcode from the App Store, open it once to finish setup, then run `xcode-select --install`.
+Run `xcode-select --install` for Apple's Command Line Tools. Full Xcode is only needed to build a release, which compiles the Metal shaders ahead of time.
 
 ### 3. Build and run
 
@@ -73,7 +73,7 @@ The entry also adds Pensive to your app launcher. The launcher runs `pensive` fr
 | Rust toolchain: `rustc`, `cargo`, `rustfmt`, `clippy` | Compiler, build tool, formatter, linter | rustup, automatically, at the version in `rust-toolchain.toml` |
 | Rust libraries such as `gpui` | Code Pensive depends on | cargo, automatically, from [crates.io](https://crates.io) or the Zed Git repo at the versions in `Cargo.lock` |
 | System libraries | Your OS's desktop and graphics stack | Your package manager (step 2) |
-| Git, 2.36 or newer | Runs every Git command Pensive makes, so it must be on your `PATH` | You, or your package manager. macOS includes it with Xcode |
+| Git, 2.36 or newer | Runs every Git command Pensive makes, so it must be on your `PATH` | You, or your package manager. macOS includes it with the Command Line Tools |
 | Trunk | Builds Pensive for the browser and serves it | You, with `cargo install trunk --locked` |
 | rust-analyzer and tsgo | Language servers for Rust and for JavaScript and TypeScript, which report problems, types and docs in the files you review | Nothing to install: Pensive downloads the release it pins, checks its checksum and keeps it in your user cache folder, under `Pensive/language-servers`. It never runs a server from a project or your `PATH`, since a repository under review could plant one. To keep them somewhere else, pick a Cache folder in Settings, under Storage, and they go in its `language-servers` folder |
 
