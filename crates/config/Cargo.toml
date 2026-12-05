@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+disk.workspace = true
 etcetera.workspace = true
 model.workspace = true
 notify.workspace = true

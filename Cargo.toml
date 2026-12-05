@@ -11,6 +11,7 @@ repository = "https://github.com/inglettronald/Pensive"
 assets = { path = "crates/assets" }
 components = { path = "crates/components" }
 config = { path = "crates/config" }
+disk = { path = "crates/disk" }
 git = { path = "crates/git" }
 language = { path = "crates/language" }
 lsp = { path = "crates/lsp" }

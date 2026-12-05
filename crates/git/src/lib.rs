@@ -117,11 +117,11 @@ impl GitBackend for GitCli {
     }
 
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()> {
-        changes::write_file(worktree, path, text)
+        disk::replace_file(&worktree.join(path), text)
     }
 
     fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<TomlFile>> {
-        files::toml_files(&worktree.join(folder))
+        disk::toml_files(&worktree.join(folder))
     }
 
     fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()> {
@@ -798,49 +798,6 @@ mod tests {
             GitCli::from_env()
                 .versions(&repo.path(), &key, None)
                 .is_err()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn writing_keeps_permissions_and_symlinks() {
-        use std::os::unix::fs::{PermissionsExt as _, symlink};
-
-        let repo = Repo::new();
-        repo.write("run.sh", "echo old\n");
-        let script = repo.path().join("run.sh");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        symlink("run.sh", repo.path().join("link.sh")).unwrap();
-        GitCli::from_env()
-            .write_file(&repo.path(), Path::new("link.sh"), "echo new\n")
-            .unwrap();
-        assert!(
-            fs::symlink_metadata(repo.path().join("link.sh"))
-                .unwrap()
-                .is_symlink()
-        );
-        assert_eq!(fs::read_to_string(&script).unwrap(), "echo new\n");
-        let mode = fs::metadata(&script).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o755);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn toml_files_follow_links_and_leave_out_what_cant_be_read() {
-        let repo = Repo::new();
-        repo.write("shared/b.toml", "b\n");
-        repo.write("shared/notes.md", "no\n");
-        repo.write("shared/folder.toml/inside.toml", "no\n");
-        repo.write("elsewhere", "a\n");
-        let folder = repo.path().join("shared");
-        fs::write(folder.join("bad.toml"), [0xff]).unwrap();
-        std::os::unix::fs::symlink("../elsewhere", folder.join("a.toml")).unwrap();
-        let files = GitCli::from_env()
-            .toml_files(&repo.path(), Path::new("shared"))
-            .unwrap();
-        assert_eq!(
-            files,
-            [TomlFile::new("a", "a\n"), TomlFile::new("b", "b\n")]
         );
     }
 
