@@ -8,7 +8,7 @@ use std::{
 use anyhow::Result;
 use gpui::SharedString;
 
-use crate::{Branch, Changes, FileKey, FileVersions, Version, Worktree, WorktreeFiles};
+use crate::{Branch, Changes, FileKey, FileVersions, TomlFile, Version, Worktree, WorktreeFiles};
 
 /// Calls block, so models run them off the UI thread.
 pub trait GitBackend: Send + Sync + Debug {
@@ -41,9 +41,8 @@ pub trait GitBackend: Send + Sync + Debug {
     /// Reads the file at `path` in the worktree as it is on disk.
     fn read_file(&self, worktree: &Path, path: &Path) -> Result<Version>;
 
-    /// Each `.toml` file in the worktree's `folder`, as its name without `.toml` and its text,
-    /// sorted by name. Unreadable files are left out, and a folder that doesn't exist has none.
-    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<(String, String)>>;
+    /// Each `.toml` file in the worktree's `folder`, sorted by name. Unreadable files are left out, and a folder that doesn't exist has none.
+    fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<TomlFile>>;
 
     /// Replaces the file at `path` in the worktree with `text`.
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()>;

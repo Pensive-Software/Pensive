@@ -12,7 +12,7 @@ use text::{Rope, SourceId, SourceStamp, TextSnapshot};
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
     FileVersions, GitBackend, LanguageServerBackend, RecentBackend, RecentProject, SessionFile,
-    Source, Staging, Started, TokenRole, Version,
+    Source, Staging, Started, TokenRole, TomlFile, Version,
 };
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
@@ -203,7 +203,7 @@ fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, workt
         for file in ["listed.toml", "listed.txt"] {
             backend.write_file(worktree, Path::new(file), text).unwrap();
         }
-        assert_eq!(listed(""), [("listed".to_string(), text.to_string())]);
+        assert_eq!(listed(""), [TomlFile::new("listed", text)]);
     }
 }
 
@@ -592,16 +592,16 @@ fn a_project_file_is_replaced_by_each_write(backend: &dyn ConfigBackend) {
     assert_eq!(backend.read_projects().unwrap(), []);
     for text in ["theme = \"pensive-paper\"\n", "density = \"dense\"\n"] {
         backend.write_project("pensive", text).unwrap();
-        let project = ("pensive".to_string(), text.to_string());
+        let project = TomlFile::new("pensive", text);
         assert_eq!(backend.read_projects().unwrap(), [project]);
     }
 }
 
 fn a_written_theme_reads_back_and_is_never_replaced(backend: &dyn ConfigBackend) {
-    let theme = ("nord-copy".to_string(), "extends = \"nord\"\n".to_string());
-    backend.write_theme(&theme.0, &theme.1).unwrap();
+    let theme = TomlFile::new("nord-copy", "extends = \"nord\"\n");
+    backend.write_theme(&theme.name, &theme.text).unwrap();
     assert_eq!(backend.read_themes().unwrap(), std::slice::from_ref(&theme));
-    assert!(backend.write_theme(&theme.0, "").is_err());
+    assert!(backend.write_theme(&theme.name, "").is_err());
     assert_eq!(backend.read_themes().unwrap(), [theme]);
 }
 

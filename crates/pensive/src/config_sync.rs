@@ -28,7 +28,12 @@ pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mu
         ConfigEvent::ProjectsRead | ConfigEvent::TrustedRead => {}
         ConfigEvent::ThemesRead => {
             let files = files.read(cx);
-            let (themes, folder) = (files.themes.clone(), files.themes_folder.clone());
+            let themes: Vec<_> = files
+                .themes
+                .iter()
+                .map(|theme| (theme.name.clone(), theme.text.clone()))
+                .collect();
+            let folder = files.themes_folder.clone();
             let problems = cx.default_global::<UserThemes>().load(themes, folder);
             warn("Theme problem", problems, cx);
             apply_theme(cx);
@@ -98,7 +103,11 @@ fn load_project_themes(id: ProjectId, projects: &Entity<Projects>, cx: &mut App)
     let (Some(project), Some(themes)) = (projects.project(id), projects.themes(id)) else {
         return;
     };
-    let (name, themes) = (project.name.clone(), themes.to_vec());
+    let name = project.name.clone();
+    let themes: Vec<_> = themes
+        .iter()
+        .map(|theme| (theme.name.clone(), theme.text.clone()))
+        .collect();
     let folder = project.repository.root.join(PROJECT_THEMES);
     let problems = cx
         .default_global::<UserThemes>()
@@ -131,7 +140,10 @@ pub(crate) fn warn(title: &'static str, problems: impl IntoIterator<Item = Strin
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use model::fixtures::{FakeConfig, PENSIVE};
+    use model::{
+        TomlFile,
+        fixtures::{FakeConfig, PENSIVE},
+    };
     use theme::ActiveTheme;
 
     use super::*;
@@ -166,7 +178,7 @@ mod tests {
             project.repository.identity.id.clone().unwrap()
         });
         let saved = config.read_projects().unwrap();
-        let (_, saved) = saved.iter().find(|(name, _)| name == "mine").unwrap();
+        let saved = &saved.iter().find(|file| file.name == "mine").unwrap().text;
         assert!(saved.contains(&format!("id = \"{id}\"")), "{saved}");
         assert!(saved.contains("first_commit = "), "{saved}");
     }
@@ -196,7 +208,7 @@ mod tests {
         assert_eq!(config.settings(), "");
         let saved = config.read_projects().unwrap();
         assert!(
-            saved[0].1.contains("theme = \"project/team-dusk\""),
+            saved[0].text.contains("theme = \"project/team-dusk\""),
             "{saved:?}"
         );
     }
@@ -212,7 +224,7 @@ mod tests {
         cx.run_until_parked();
         let saved = config.read_projects().unwrap();
         assert_eq!(saved.len(), 1, "{saved:?}");
-        let (name, text) = &saved[0];
+        let TomlFile { name, text } = &saved[0];
         assert_eq!(name, "pensive");
         assert!(
             text.contains("[project]") && text.contains("density = "),
@@ -246,7 +258,7 @@ mod tests {
         cx.run_until_parked();
         let themes = config.read_themes().unwrap();
         assert_eq!(themes.len(), 1);
-        assert_eq!(themes[0].0, "pensive-dark-copy");
+        assert_eq!(themes[0].name, "pensive-dark-copy");
         assert!(config.settings().contains("theme = \"pensive-dark-copy\""));
         cx.update(|cx| assert_eq!(cx.theme().name, "pensive-dark-copy"));
     }
@@ -264,7 +276,7 @@ mod tests {
             Scope::Everywhere.while_reading(cx, |cx| theme.run_action(0, cx));
         });
         cx.run_until_parked();
-        let (name, text) = config.read_themes().unwrap().remove(0);
+        let TomlFile { name, text } = config.read_themes().unwrap().remove(0);
         assert_eq!(name, "pensive-dark-copy");
         assert!(text.contains("# A copy of Pensive Dark."), "{text}");
         assert!(config.settings().contains("theme = \"pensive-dark-copy\""));
@@ -312,9 +324,9 @@ mod tests {
         }
         let themes =
             projects.read_with(cx, |projects, _| projects.themes(PENSIVE).unwrap().to_vec());
-        let names: Vec<_> = themes.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<_> = themes.iter().map(|theme| theme.name.as_str()).collect();
         assert_eq!(names, ["team-dusk", "team-dusk-copy", "team-dusk-copy-2"]);
-        let (_, copy) = &themes[1];
+        let copy = &themes[1].text;
         assert!(copy.contains("extends = \"project/team-dusk\""), "{copy}");
         assert_eq!(config.read_themes().unwrap(), []);
         assert_eq!(config.settings(), "");

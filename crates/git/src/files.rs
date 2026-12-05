@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::Result;
-use model::WorktreeFiles;
+use model::{TomlFile, WorktreeFiles};
 
 use crate::GitCli;
 
@@ -29,7 +29,7 @@ const IGNORED: &[&str] = &[
     "--directory",
 ];
 
-pub(crate) fn toml_files(folder: &Path) -> Result<Vec<(String, String)>> {
+pub(crate) fn toml_files(folder: &Path) -> Result<Vec<TomlFile>> {
     let entries = match fs::read_dir(folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
@@ -37,12 +37,9 @@ pub(crate) fn toml_files(folder: &Path) -> Result<Vec<(String, String)>> {
     let mut files: Vec<_> = entries
         .flatten()
         .filter_map(|entry| {
-            let name = entry
-                .file_name()
-                .to_str()?
-                .strip_suffix(".toml")?
-                .to_owned();
-            Some((name, fs::read_to_string(entry.path()).ok()?))
+            let file_name = entry.file_name();
+            let name = file_name.to_str()?.strip_suffix(".toml")?;
+            Some(TomlFile::new(name, fs::read_to_string(entry.path()).ok()?))
         })
         .collect();
     files.sort();

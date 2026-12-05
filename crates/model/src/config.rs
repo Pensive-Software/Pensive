@@ -7,7 +7,7 @@ use anyhow::Result;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Context, Entity, EventEmitter, Global, Task};
 
-use crate::{Backend, Notice, Notices, Origin, Severity, queue::Queue};
+use crate::{Backend, Notice, Notices, Origin, Severity, TomlFile, queue::Queue};
 
 /// Calls block, so models run them off the UI thread.
 pub trait ConfigBackend: Send + Sync + Debug {
@@ -18,8 +18,8 @@ pub trait ConfigBackend: Send + Sync + Debug {
     /// Where `settings.toml` is, for an editor to open. Creates it empty when there's no file
     /// yet, and never changes one that exists. `None` when the settings aren't on disk.
     fn settings_file(&self) -> Result<Option<PathBuf>>;
-    /// Each theme file, as its name without `.toml` and its text.
-    fn read_themes(&self) -> Result<Vec<(String, String)>>;
+    /// Each theme file.
+    fn read_themes(&self) -> Result<Vec<TomlFile>>;
     /// The folder the theme files are in, to show and open. `None` when they aren't on disk.
     fn themes_folder(&self) -> Option<PathBuf>;
     /// The text of `trusted.toml`, the repositories Pensive may run code from. Empty when there's
@@ -27,8 +27,8 @@ pub trait ConfigBackend: Send + Sync + Debug {
     fn read_trusted(&self) -> Result<String>;
     /// Replaces `trusted.toml` with `text`.
     fn write_trusted(&self, text: &str) -> Result<()>;
-    /// Each project's settings file, as its name without `.toml` and its text.
-    fn read_projects(&self) -> Result<Vec<(String, String)>>;
+    /// Each project's settings file.
+    fn read_projects(&self) -> Result<Vec<TomlFile>>;
     /// Replaces the project settings file called `name`, without `.toml`, creating it when it's
     /// new.
     fn write_project(&self, name: &str, text: &str) -> Result<()>;
@@ -54,9 +54,9 @@ pub enum ConfigEvent {
 /// The settings and theme files as last read from the config folder or written to it.
 pub struct ConfigFiles {
     pub settings: String,
-    pub themes: Vec<(String, String)>,
-    /// Each project's settings file, by name.
-    pub projects: Vec<(String, String)>,
+    pub themes: Vec<TomlFile>,
+    /// Each project's settings file.
+    pub projects: Vec<TomlFile>,
     /// The text of `trusted.toml`, once read.
     pub trusted: Option<String>,
     /// Where `themes` are on disk, when they are.
@@ -204,7 +204,7 @@ impl ConfigFiles {
     fn read(
         &mut self,
         settings: Option<String>,
-        themes: Option<Vec<(String, String)>>,
+        themes: Option<Vec<TomlFile>>,
         cx: &mut Context<Self>,
     ) {
         if let Some(settings) = settings
@@ -222,7 +222,7 @@ impl ConfigFiles {
     }
 
     /// Keeps the project files read, unless the read failed.
-    fn read_projects(&mut self, projects: Option<Vec<(String, String)>>, cx: &mut Context<Self>) {
+    fn read_projects(&mut self, projects: Option<Vec<TomlFile>>, cx: &mut Context<Self>) {
         if let Some(projects) = projects
             && projects != self.projects
         {
@@ -256,11 +256,12 @@ impl ConfigFiles {
 
     /// Writes the project settings file called `name`, off the UI thread.
     pub fn save_project(&mut self, name: String, text: String, cx: &mut Context<Self>) {
-        match self.projects.iter_mut().find(|(taken, _)| *taken == name) {
-            Some((_, kept)) if *kept == text => return,
-            Some((_, kept)) => *kept = text.clone(),
+        match self.projects.iter_mut().find(|taken| taken.name == name) {
+            Some(kept) if kept.text == text => return,
+            Some(kept) => kept.text = text.clone(),
             None => {
-                self.projects.push((name.clone(), text.clone()));
+                self.projects
+                    .push(TomlFile::new(name.clone(), text.clone()));
                 self.projects.sort();
             }
         }
@@ -461,7 +462,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.foreground_executor().block_test(added).is_ok());
         files.read_with(cx, |files, _| {
-            assert_eq!(files.themes[0].0, "nord");
+            assert_eq!(files.themes[0].name, "nord");
         });
         assert_eq!(*events.borrow(), ["themes read"]);
     }

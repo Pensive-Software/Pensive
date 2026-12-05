@@ -9,7 +9,7 @@ use std::{
 };
 
 use gpui::{App, Entity, Global};
-use model::{ConfigEvent, ConfigFiles, ProjectId, Projects, Repository};
+use model::{ConfigEvent, ConfigFiles, ProjectId, Projects, Repository, TomlFile};
 use settings::{PROJECT_TABLE, Settings};
 use toml_edit::DocumentMut;
 
@@ -119,20 +119,14 @@ fn save(files: &Entity<ConfigFiles>, projects: &Entity<Projects>, cx: &mut App) 
     }
 }
 
-/// The file among `texts` that names `repository`, by the strongest match any file has. Files
+/// The file among `files` that names `repository`, by the strongest match any file has. Files
 /// that tie go by name.
-fn find<'a>(
-    texts: &'a [(String, String)],
-    repository: &Repository,
-) -> Option<(String, &'a str, Match)> {
-    texts
+fn find<'a>(files: &'a [TomlFile], repository: &Repository) -> Option<(String, &'a str, Match)> {
+    files
         .iter()
-        .filter_map(|(name, text)| {
-            let found = matched(text, repository)?;
-            Some((found, name, text))
-        })
-        .min_by_key(|(found, name, _)| (*found, *name))
-        .map(|(found, name, text)| (name.clone(), text.as_str(), found))
+        .filter_map(|file| Some((matched(&file.text, repository)?, file)))
+        .min_by_key(|(found, file)| (*found, &file.name))
+        .map(|(found, file)| (file.name.clone(), file.text.as_str(), found))
 }
 
 /// How strongly the `[project]` table in `text` names `repository`, if it does.
@@ -187,7 +181,7 @@ fn recorded(text: &str, repository: &Repository) -> (String, String) {
 }
 
 /// A name for a new project's file: its folder's name, then with `-2`, `-3` and on when taken.
-fn free_name(repository: &Repository, texts: &[(String, String)]) -> String {
+fn free_name(repository: &Repository, files: &[TomlFile]) -> String {
     let folder = repository
         .root
         .file_name()
@@ -197,7 +191,7 @@ fn free_name(repository: &Repository, texts: &[(String, String)]) -> String {
             1 => folder.clone(),
             count => format!("{folder}-{count}"),
         })
-        .find(|name| texts.iter().all(|(taken, _)| taken != name))
+        .find(|name| files.iter().all(|taken| taken.name != *name))
         .expect("some count is free")
 }
 
@@ -222,9 +216,9 @@ mod tests {
         }
     }
 
-    fn file(name: &str, project: &str) -> (String, String) {
+    fn file(name: &str, project: &str) -> TomlFile {
         let text = format!("theme = \"pensive-paper\"\n\n[project]\n{project}\n");
-        (name.into(), text)
+        TomlFile::new(name, text)
     }
 
     #[test]
@@ -241,7 +235,7 @@ mod tests {
             file("by-commit-b", "first_commit = \"826ac3b\""),
             file("by-commit-a", "first_commit = \"826ac3b\""),
         ];
-        let found = |texts: &[(String, String)]| find(texts, &moved).map(|(name, _, m)| (name, m));
+        let found = |files: &[TomlFile]| find(files, &moved).map(|(name, _, m)| (name, m));
         assert_eq!(
             found(&texts),
             Some(("by-commit-a".into(), Match::FirstCommit))

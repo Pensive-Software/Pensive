@@ -19,6 +19,7 @@ mod project_file;
 mod projects;
 mod queue;
 mod recent;
+mod toml_file;
 mod worktree_files;
 
 pub use backend::Backend;
@@ -50,4 +51,5 @@ pub use projects::{
 };
 pub use recent::{RecentBackend, RecentProject};
 pub use text::Rope;
+pub use toml_file::TomlFile;
 pub use worktree_files::WorktreeFiles;

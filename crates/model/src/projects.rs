@@ -19,7 +19,7 @@ pub use trust::TrustedRepositories;
 use crate::{
     Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Load,
     Notice, Notices, Origin, PROJECT_FILE, ProjectFile, RecentProject, Repository, RunConfig,
-    Severity, Source, Version, WorktreeFiles, clock, document::Contents, queue::Queue,
+    Severity, Source, TomlFile, Version, WorktreeFiles, clock, document::Contents, queue::Queue,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -102,17 +102,52 @@ impl EventEmitter<ProjectsEvent> for Projects {}
 /// Where a repository shares its themes, which only apply in that project.
 pub const PROJECT_THEMES: &str = ".pensive/themes";
 
+/// What Pensive has read and the user has chosen for one project.
+#[derive(Default)]
+struct ProjectState {
+    run_configs: Vec<RunConfig>,
+    /// Picked by the user, over the one the project file names.
+    chosen_base: Option<SharedString>,
+    /// None until read.
+    themes: Option<Vec<TomlFile>>,
+}
+
+/// What Pensive has read and opened in one worktree.
+#[derive(Default)]
+struct WorktreeState {
+    /// None until a read starts.
+    changes: Option<Load<Arc<Changes>>>,
+    /// How many reads of the changes have started.
+    reads: u64,
+    /// How many of the base's commits the changes are read with.
+    earlier: usize,
+    files: Option<Arc<WorktreeFiles>>,
+    /// Files that have been shown. They stay open, so edits that aren't saved survive switching
+    /// files, and one being opened makes a second request wait for it.
+    documents: HashMap<FileKey, Load<Opened>>,
+}
+
+impl WorktreeState {
+    fn open_documents(&self) -> impl Iterator<Item = (&FileKey, &Entity<Document>)> {
+        self.documents
+            .iter()
+            .filter_map(|(key, opened)| match opened {
+                Load::Ready(Opened::Document(document)) => Some((key, document)),
+                _ => None,
+            })
+    }
+}
+
 /// Every known project, cached so that reading it never runs Git.
 pub struct Projects {
     pub projects: Vec<Project>,
     /// The time ages are measured from, fixed in fixtures so mocks don't change. The clock
     /// otherwise.
     pub as_of: Option<SystemTime>,
-    /// Each worktree's changes, by its path, once a read has started.
-    changes: HashMap<PathBuf, Load<Arc<Changes>>>,
-    /// Files that have been shown, by worktree and file. They stay open, so edits that aren't
-    /// saved survive switching files, and one being opened makes a second request wait for it.
-    documents: HashMap<(PathBuf, FileKey), Load<Opened>>,
+    /// By path, once something about the worktree is asked for.
+    worktrees: HashMap<PathBuf, WorktreeState>,
+    /// Once something about the project is read or chosen.
+    project_states: HashMap<ProjectId, ProjectState>,
     /// The languages [`Self::set_languages`] was given.
     configured_languages: Arc<language::Registry>,
     /// Those with each language server installed, which documents resolve with.
@@ -124,19 +159,6 @@ pub struct Projects {
     /// Git commands that change the repository, such as staging, committing and pushing, one at
     /// a time, so each sees the one before it and two never both need the index's lock.
     writes: Queue,
-    /// How many reads of each worktree's changes have started.
-    reads: HashMap<PathBuf, u64>,
-    /// How many of the base's commits each worktree's changes are read with. None until asked.
-    earlier: HashMap<PathBuf, usize>,
-    /// Each worktree's files, by its path, once read.
-    files: HashMap<PathBuf, Arc<WorktreeFiles>>,
-    /// Each project's run configurations, once read.
-    run_configs: HashMap<ProjectId, Vec<RunConfig>>,
-    /// The base branch the user picked for each project, over the one its project file names.
-    chosen_bases: HashMap<ProjectId, SharedString>,
-    /// The themes each project shares in `PROJECT_THEMES`, as each file's name without `.toml`
-    /// and its text.
-    themes: HashMap<ProjectId, Vec<(String, String)>>,
     /// The projects remembered for the next launch, once [`Self::launch`] gives a backend.
     recent: Option<recent::Recent>,
     _saves: Vec<Subscription>,
@@ -148,20 +170,14 @@ impl Projects {
         Self {
             projects: Vec::new(),
             as_of: None,
-            changes: HashMap::new(),
-            documents: HashMap::new(),
+            worktrees: HashMap::new(),
+            project_states: HashMap::new(),
             configured_languages: Arc::new(language::Registry::default()),
             languages: Arc::new(language::Registry::default()),
             language_servers: None,
             trusted: None,
             git: Backend::new(git, Origin::Git),
             writes: Queue::default(),
-            reads: HashMap::new(),
-            earlier: HashMap::new(),
-            files: HashMap::new(),
-            run_configs: HashMap::new(),
-            chosen_bases: HashMap::new(),
-            themes: HashMap::new(),
             recent: None,
             _saves: Vec::new(),
         }
@@ -263,7 +279,7 @@ impl Projects {
 
     /// The files in the worktree at `worktree`, once read. Shared, as the changes are.
     pub fn files(&self, worktree: &Path) -> Option<&Arc<WorktreeFiles>> {
-        self.files.get(worktree)
+        self.worktree_state(worktree)?.files.as_ref()
     }
 
     /// Lists the files in the worktree at `worktree` off the UI thread, replacing what's cached.
@@ -282,12 +298,12 @@ impl Projects {
     }
 
     pub(crate) fn insert_files(&mut self, worktree: PathBuf, files: WorktreeFiles) {
-        self.files.insert(worktree, Arc::new(files));
+        self.worktree_state_mut(&worktree).files = Some(Arc::new(files));
     }
 
     /// The themes `project` shares, once they're read.
-    pub fn themes(&self, project: ProjectId) -> Option<&[(String, String)]> {
-        self.themes.get(&project).map(Vec::as_slice)
+    pub fn themes(&self, project: ProjectId) -> Option<&[TomlFile]> {
+        self.project_state(project)?.themes.as_deref()
     }
 
     /// Reads the themes in `project`'s `PROJECT_THEMES` again, off the UI thread.
@@ -303,8 +319,8 @@ impl Projects {
         cx.spawn(async move |this, cx| {
             let themes = read.await?;
             this.update(cx, |this, cx| {
-                if this.themes.get(&project) != Some(&themes) {
-                    this.themes.insert(project, themes);
+                if this.themes(project) != Some(themes.as_slice()) {
+                    this.project_state_mut(project).themes = Some(themes);
                     cx.emit(ProjectsEvent::ThemesRead(project));
                 }
             })
@@ -347,7 +363,8 @@ impl Projects {
 
     /// The run configurations `project` saves, once read. None until then.
     pub fn run_configs(&self, project: ProjectId) -> &[RunConfig] {
-        self.run_configs.get(&project).map_or(&[], Vec::as_slice)
+        self.project_state(project)
+            .map_or(&[], |state| state.run_configs.as_slice())
     }
 
     /// Reads the run configurations in the project's `.pensive/project.toml` off the UI thread.
@@ -383,18 +400,34 @@ impl Projects {
     }
 
     pub(crate) fn insert_run_configs(&mut self, project: ProjectId, configs: Vec<RunConfig>) {
-        self.run_configs.insert(project, configs);
+        self.project_state_mut(project).run_configs = configs;
+    }
+
+    fn project_state(&self, project: ProjectId) -> Option<&ProjectState> {
+        self.project_states.get(&project)
+    }
+
+    fn project_state_mut(&mut self, project: ProjectId) -> &mut ProjectState {
+        self.project_states.entry(project).or_default()
+    }
+
+    fn worktree_state(&self, worktree: &Path) -> Option<&WorktreeState> {
+        self.worktrees.get(worktree)
+    }
+
+    fn worktree_state_mut(&mut self, worktree: &Path) -> &mut WorktreeState {
+        self.worktrees.entry(worktree.to_path_buf()).or_default()
     }
 
     /// The changes in the worktree at `worktree`, once read. They're shared, so a view can keep
     /// them without copying every file and commit.
     pub fn changes(&self, worktree: &Path) -> Option<&Arc<Changes>> {
-        self.changes.get(worktree).and_then(Load::ready)
+        self.changes_load(worktree).and_then(Load::ready)
     }
 
     /// How reading the changes in the worktree at `worktree` went, or none before a read starts.
     pub fn changes_load(&self, worktree: &Path) -> Option<&Load<Arc<Changes>>> {
-        self.changes.get(worktree)
+        self.worktree_state(worktree)?.changes.as_ref()
     }
 
     /// Reads `project`'s changes against `base` from now on, over the base branch its project
@@ -406,20 +439,22 @@ impl Projects {
         base: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        let before = match base.filter(|base| !base.is_empty()) {
-            Some(base) => self.chosen_bases.insert(project, base),
-            None => self.chosen_bases.remove(&project),
-        };
-        if before.as_ref() == self.chosen_bases.get(&project) {
+        let base = base.filter(|base| !base.is_empty());
+        let chosen = &mut self.project_state_mut(project).chosen_base;
+        if *chosen == base {
             return;
         }
+        *chosen = base;
         let worktrees = self.project(project).into_iter().flat_map(|project| {
             let worktrees = project.repository.worktrees.iter();
             worktrees.map(|worktree| worktree.path.clone())
         });
         // A read still running would finish against the old base.
         let read: Vec<_> = worktrees
-            .filter(|path| self.changes.contains_key(path) || self.reads.contains_key(path))
+            .filter(|path| {
+                self.worktree_state(path)
+                    .is_some_and(|state| state.changes.is_some() || state.reads > 0)
+            })
             .collect();
         for worktree in read {
             self.read_changes(worktree, cx).detach();
@@ -445,14 +480,16 @@ impl Projects {
     pub fn read_changes(&mut self, worktree: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
         let number = self.start_read(&worktree);
         if self.changes(&worktree).is_none() {
-            self.changes.insert(worktree.clone(), Load::Loading);
+            self.worktree_state_mut(&worktree).changes = Some(Load::Loading);
             cx.notify();
         }
         let path = worktree.clone();
-        let earlier = self.earlier.get(&worktree).copied().unwrap_or(0);
+        let earlier = self
+            .worktree_state(&worktree)
+            .map_or(0, |state| state.earlier);
         let chosen = self
             .project_at(&worktree)
-            .and_then(|project| self.chosen_bases.get(&project).cloned());
+            .and_then(|project| self.project_state(project)?.chosen_base.clone());
         let read = self.git.call(
             "Couldn't read changes",
             move |git| {
@@ -514,21 +551,21 @@ impl Projects {
     /// Notes that reads of `worktree` want `count` earlier commits, and returns whether that's
     /// more than before.
     pub(crate) fn want_earlier(&mut self, worktree: PathBuf, count: usize) -> bool {
-        let before = self.earlier.insert(worktree, count).unwrap_or(0);
+        let before = std::mem::replace(&mut self.worktree_state_mut(&worktree).earlier, count);
         count > before
     }
 
     /// Counts a read of the worktree's changes, and returns its number.
     fn start_read(&mut self, worktree: &Path) -> u64 {
-        let started = self.reads.entry(worktree.to_path_buf()).or_default();
-        *started += 1;
-        *started
+        let state = self.worktree_state_mut(worktree);
+        state.reads += 1;
+        state.reads
     }
 
     /// Caches what read `number` found, unless a newer read started since, or it failed after
     /// changes were read. Returns whether it did.
     fn finish_read(&mut self, worktree: &Path, number: u64, read: Load<Changes>) -> bool {
-        let replaced = self.reads.get(worktree) != Some(&number);
+        let replaced = self.worktree_state(worktree).map(|state| state.reads) != Some(number);
         let failed_again = matches!(read, Load::Failed(_)) && self.changes(worktree).is_some();
         if replaced || failed_again {
             return false;
@@ -538,7 +575,7 @@ impl Projects {
     }
 
     pub(crate) fn insert_changes(&mut self, worktree: PathBuf, changes: Load<Changes>) {
-        self.changes.insert(worktree, changes.map(Arc::new));
+        self.worktree_state_mut(&worktree).changes = Some(changes.map(Arc::new));
     }
 
     /// The file `key` names, once [`Self::open_document`] has read it as a document.
@@ -551,19 +588,22 @@ impl Projects {
 
     /// How opening the file `key` names went, or none before [`Self::open_document`] is asked.
     pub fn opened(&self, worktree: &Path, key: &FileKey) -> Option<&Load<Opened>> {
-        self.documents.get(&(worktree.to_path_buf(), key.clone()))
+        self.worktree_state(worktree)?.documents.get(key)
     }
 
     /// The documents open, with the worktree each is in.
     fn open_documents(&self) -> impl Iterator<Item = (&Path, &FileKey, &Entity<Document>)> {
-        self.documents
-            .iter()
-            .filter_map(|((worktree, key), opened)| match opened {
-                Load::Ready(Opened::Document(document)) => {
-                    Some((worktree.as_path(), key, document))
-                }
-                _ => None,
-            })
+        self.worktrees.iter().flat_map(|(worktree, state)| {
+            state
+                .open_documents()
+                .map(|(key, document)| (worktree.as_path(), key, document))
+        })
+    }
+
+    fn insert_opened(&mut self, worktree: &Path, key: FileKey, opened: Load<Opened>) {
+        self.worktree_state_mut(worktree)
+            .documents
+            .insert(key, opened);
     }
 
     /// Reads both versions of the file `key` names, off the UI thread, as a document: editable
@@ -575,16 +615,15 @@ impl Projects {
         key: FileKey,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let entry = (worktree, key);
         if matches!(
-            self.documents.get(&entry),
+            self.opened(&worktree, &key),
             Some(Load::Loading | Load::Ready(_))
         ) {
             return Task::ready(Ok(()));
         }
-        self.documents.insert(entry.clone(), Load::Loading);
+        self.insert_opened(&worktree, key.clone(), Load::Loading);
         cx.notify();
-        let read = self.read_versions(&entry.0, &entry.1, cx);
+        let read = self.read_versions(&worktree, &key, cx);
         cx.spawn(async move |this, cx| {
             let contents = match read.await {
                 Ok(versions) => Ok(cx
@@ -598,18 +637,17 @@ impl Projects {
                 let contents = match contents {
                     Ok(contents) => contents,
                     Err(error) => {
-                        this.documents.insert(entry, Load::failed(&error));
+                        this.insert_opened(&worktree, key, Load::failed(&error));
                         return Err(error);
                     }
                 };
-                let (worktree, key) = entry.clone();
                 let Some(contents) = contents else {
-                    this.documents.insert(entry, Load::Ready(Opened::Binary));
+                    this.insert_opened(&worktree, key, Load::Ready(Opened::Binary));
                     return Ok(());
                 };
                 let git = this.git.clone();
                 let document = cx.new(|cx| {
-                    let mut document = Document::new(worktree.clone(), key, contents, git);
+                    let mut document = Document::new(worktree.clone(), key.clone(), contents, git);
                     document.set_languages(this.languages.clone(), cx);
                     document
                 });
@@ -620,7 +658,7 @@ impl Projects {
                 });
                 this._saves.push(saved);
                 let opened = Load::Ready(Opened::Document(document.clone()));
-                this.documents.insert(entry, opened);
+                this.insert_opened(&worktree, key, opened);
                 this.attach_language_server(&worktree, &document, cx);
                 Ok(())
             })?
@@ -663,10 +701,13 @@ impl Projects {
 
     /// Reads each open uncommitted file in `worktree` again, for its document to follow the disk.
     fn refresh_documents(&mut self, worktree: &Path, cx: &mut Context<Self>) {
-        let open: Vec<_> = self
+        let Some(state) = self.worktree_state(worktree) else {
+            return;
+        };
+        let open: Vec<_> = state
             .open_documents()
-            .filter(|(path, key, _)| *path == worktree && key.source == Source::Uncommitted)
-            .map(|(_, key, document)| {
+            .filter(|(key, _)| key.source == Source::Uncommitted)
+            .map(|(key, document)| {
                 let stamp = document.update(cx, |document, _| document.start_refresh());
                 (key.clone(), document.downgrade(), stamp)
             })
@@ -724,7 +765,8 @@ impl Projects {
         staged: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(Load::Ready(changes)) = self.changes.get_mut(worktree) else {
+        let changes = self.worktrees.get_mut(worktree);
+        let Some(Load::Ready(changes)) = changes.and_then(|state| state.changes.as_mut()) else {
             return;
         };
         let changes = Arc::make_mut(changes);

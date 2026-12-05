@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::Result;
 use etcetera::BaseStrategy;
-use model::ConfigBackend;
+use model::{ConfigBackend, TomlFile};
 use notify::{RecursiveMode, Watcher};
 pub use recent::RecentFile;
 
@@ -52,9 +52,9 @@ impl ConfigFolder {
     }
 }
 
-/// Each `.toml` file in `folder`, as its name without `.toml` and its text, sorted by name.
-/// Unreadable files are left out, and a folder that doesn't exist has none.
-fn toml_files(folder: &Path) -> Result<Vec<(String, String)>> {
+/// Each `.toml` file in `folder`, sorted by name. Unreadable files are left out, and a folder
+/// that doesn't exist has none.
+fn toml_files(folder: &Path) -> Result<Vec<TomlFile>> {
     let entries = match fs::read_dir(folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
@@ -67,8 +67,8 @@ fn toml_files(folder: &Path) -> Result<Vec<(String, String)>> {
                 .is_some_and(|extension| extension == "toml")
         })
         .filter_map(|path| {
-            let name = path.file_stem()?.to_string_lossy().into_owned();
-            Some((name, fs::read_to_string(&path).ok()?))
+            let name = path.file_stem()?.to_string_lossy();
+            Some(TomlFile::new(name, fs::read_to_string(&path).ok()?))
         })
         .collect();
     files.sort();
@@ -132,11 +132,11 @@ impl ConfigBackend for ConfigFolder {
         replace_file(&self.trusted_path(), text)
     }
 
-    fn read_themes(&self) -> Result<Vec<(String, String)>> {
+    fn read_themes(&self) -> Result<Vec<TomlFile>> {
         toml_files(&self.themes_dir())
     }
 
-    fn read_projects(&self) -> Result<Vec<(String, String)>> {
+    fn read_projects(&self) -> Result<Vec<TomlFile>> {
         toml_files(&self.projects_dir())
     }
 
@@ -292,7 +292,7 @@ mod tests {
 
         assert_eq!(
             ConfigFolder::new(dir.path().into()).read_themes().unwrap(),
-            [("nord".to_string(), "[colors]".to_string())]
+            [TomlFile::new("nord", "[colors]")]
         );
     }
 }
