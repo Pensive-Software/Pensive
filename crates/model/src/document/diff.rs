@@ -1,0 +1,93 @@
+//! A document's line diff against its committed text, recomputed off the UI thread after each
+//! change.
+
+use gpui::{Context, Task};
+use text::SourceStamp;
+
+use super::Document;
+use crate::{
+    LineDiff,
+    generation::{Generation, Ticket},
+};
+
+/// One computation of a document's diff. Only the latest run's result is shown.
+pub enum DiffRun {}
+
+pub(super) struct DocumentDiff {
+    shown: LineDiff,
+    /// The run that computed `shown`.
+    revision: Ticket<DiffRun>,
+    /// Replacing it cancels it; stamps also guard publication.
+    running: Option<Task<()>>,
+    runs: Generation<DiffRun>,
+}
+
+impl DocumentDiff {
+    pub(super) fn new(shown: LineDiff) -> Self {
+        let runs = Generation::default();
+        Self {
+            shown,
+            revision: runs.current(),
+            running: None,
+            runs,
+        }
+    }
+}
+
+/// Both inputs and the particular request must still match before a diff can land.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DiffStamp {
+    pub(super) base: SourceStamp,
+    pub(super) text: SourceStamp,
+    run: Ticket<DiffRun>,
+}
+
+impl Document {
+    /// Which lines differ from the committed text. Recomputed off the UI thread after each edit,
+    /// so it can lag the text by an edit or two.
+    pub fn diff(&self) -> &LineDiff {
+        &self.diff.shown
+    }
+
+    /// Changes when a new diff is published, even when the edit revision stays the same.
+    pub fn diff_revision(&self) -> Ticket<DiffRun> {
+        self.diff.revision
+    }
+
+    pub(super) fn diff_stamp(&self) -> DiffStamp {
+        DiffStamp {
+            base: self.base_snapshot.stamp().clone(),
+            text: self.text_stamp(),
+            run: self.diff.runs.current(),
+        }
+    }
+
+    pub(super) fn accept_diff(&mut self, stamp: &DiffStamp, diff: LineDiff) -> bool {
+        if *stamp != self.diff_stamp() {
+            return false;
+        }
+        self.diff.shown = diff;
+        self.diff.revision = stamp.run;
+        true
+    }
+
+    /// Diffs the text off the UI thread. A newer diff drops the one still running.
+    pub(super) fn rediff(&mut self, cx: &mut Context<Self>) {
+        self.diff.runs.advance();
+        let stamp = self.diff_stamp();
+        let (base, text) = (self.base.clone(), self.text.clone());
+        self.diff.running = Some(cx.spawn(async move |this, cx| {
+            let diff = cx
+                .background_executor()
+                .spawn(async move { LineDiff::new(&base, &text.to_string()) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.accept_diff(&stamp, diff) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+}

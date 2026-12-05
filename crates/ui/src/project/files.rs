@@ -28,51 +28,57 @@ pub(super) enum FileRow {
     Symbol { file: usize, symbol: usize },
 }
 
-impl ProjectView {
-    /// The rows `files` from `source` lay out as.
-    pub(super) fn file_rows(&self, source: &Source, files: &[FileChange]) -> Vec<FileRow> {
-        match self.layout {
-            FileLayout::List => (0..files.len())
-                .map(|index| FileRow::File { index, depth: 0 })
-                .collect(),
-            FileLayout::Tree => {
-                let shape = Shape {
-                    open: Open::All,
-                    fold: true,
-                    sort: None,
-                };
-                rows(files.iter().map(|file| Entry::file(&file.path)), &shape)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(position, row)| match row.kind {
-                        RowKind::Folder { .. } => FileRow::Folder {
-                            name: row.name,
-                            depth: row.depth,
-                            position,
-                        },
-                        RowKind::File { index } => FileRow::File {
-                            index,
-                            depth: row.depth,
-                        },
-                    })
-                    .collect()
-            }
-            FileLayout::Symbols => {
-                let mut rows = Vec::new();
-                for (index, file) in files.iter().enumerate() {
-                    rows.push(FileRow::File { index, depth: 0 });
-                    if !self.folded.contains(&file_key(source, file)) {
-                        rows.extend((0..file.symbols.len()).map(|symbol| FileRow::Symbol {
-                            file: index,
-                            symbol,
-                        }));
-                    }
+/// The rows `files` from `source` lay out as in `layout`, with the symbols of files in `folded`
+/// hidden.
+pub(super) fn file_rows(
+    layout: FileLayout,
+    folded: &[FileKey],
+    source: &Source,
+    files: &[FileChange],
+) -> Vec<FileRow> {
+    match layout {
+        FileLayout::List => (0..files.len())
+            .map(|index| FileRow::File { index, depth: 0 })
+            .collect(),
+        FileLayout::Tree => {
+            let shape = Shape {
+                open: Open::All,
+                fold: true,
+                sort: None,
+            };
+            rows(files.iter().map(|file| Entry::file(&file.path)), &shape)
+                .into_iter()
+                .enumerate()
+                .map(|(position, row)| match row.kind {
+                    RowKind::Folder { .. } => FileRow::Folder {
+                        name: row.name,
+                        depth: row.depth,
+                        position,
+                    },
+                    RowKind::File { index } => FileRow::File {
+                        index,
+                        depth: row.depth,
+                    },
+                })
+                .collect()
+        }
+        FileLayout::Symbols => {
+            let mut rows = Vec::new();
+            for (index, file) in files.iter().enumerate() {
+                rows.push(FileRow::File { index, depth: 0 });
+                if !folded.contains(&file_key(source, file)) {
+                    rows.extend((0..file.symbols.len()).map(|symbol| FileRow::Symbol {
+                        file: index,
+                        symbol,
+                    }));
                 }
-                rows
             }
+            rows
         }
     }
+}
 
+impl ProjectView {
     /// Draws `row` of the list `files` from `source`.
     pub(super) fn render_file_row(
         &self,
@@ -97,14 +103,15 @@ impl ProjectView {
                 };
                 let key = file_key(source, file);
                 let row = self.file_row(key.clone(), file, *depth, cx);
-                if self.layout != FileLayout::Symbols {
+                if self.changes_panel.layout() != FileLayout::Symbols {
                     return row.into_any_element();
                 }
-                let open = !self.folded.contains(&key);
+                let open = !self.changes_panel.is_folded(&key);
                 let toggle = view_callback(
                     cx,
                     move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                        this.toggle_folded(key.clone(), cx)
+                        this.changes_panel.toggle_folded(key.clone());
+                        cx.notify()
                     },
                 );
                 row.disclosure(open)

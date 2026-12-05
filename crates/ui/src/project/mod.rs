@@ -14,7 +14,7 @@ mod side_panel;
 mod tree;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -22,24 +22,24 @@ use std::{
 
 use components::{IconName, Rail, RailItem};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Task, Window, actions, div, prelude::*,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
+    Window, actions, deferred, div, prelude::*,
 };
 use model::{
     Changes, Checkout, FileChange, FileKey, Load, Notice, Origin, ProjectId, Projects, Source,
-    Staging,
+    Staging, WorktreeFiles,
 };
 use strum::VariantArray;
 use theme::Dp;
 
-use self::{changes_panel::Timeline, files_panel::FileTree};
+use self::{changes_panel::ChangesPanel, files_panel::FilesPanel};
 use crate::{
     NOTICE_FOR, PANEL, clear_after,
     editor::{Editor, OpenDefinition},
     key_binding, notices,
     rail_gear::{GearClicked, rail_gear},
-    text_input::{Changed, TextInput},
-    view_callback_with,
+    text_input::TextInput,
+    view_callback, view_callback_with,
 };
 
 #[cfg(feature = "mocks")]
@@ -52,8 +52,6 @@ const CONTEXT: &str = "ProjectView";
 const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 /// How long the tooltip says the path was copied before showing the path again.
 const COPIED_FOR: Duration = Duration::from_secs(1);
-/// The base's commits shown under the branch's until Expand, the last of them fading.
-const EARLIER_FOLDED: usize = 4;
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -160,20 +158,12 @@ pub struct ProjectView {
     project: ProjectId,
     /// The worktree shown, the project's main one or a linked one.
     worktree: PathBuf,
-    layout: FileLayout,
-    uncommitted_open: bool,
-    /// Whether every earlier commit read shows, rather than the first few.
-    earlier_expanded: bool,
-    open_commit: Option<SharedString>,
-    /// The Changes panel's rows.
-    timeline: Timeline,
+    changes_panel: ChangesPanel,
+    files_panel: FilesPanel,
     selected: Option<FileKey>,
     /// A symbol of the selected file, picked in the symbol layout.
     selected_symbol: Option<usize>,
-    /// Files whose symbols are hidden in the symbol layout.
-    folded: Vec<FileKey>,
     hovered: Option<FileKey>,
-    hovered_commit: Option<SharedString>,
     tooltip: Option<FileKey>,
     tooltip_delay: Option<Task<()>>,
     /// Set after Ctrl Shift C, until the tooltip goes back to the path.
@@ -188,17 +178,11 @@ pub struct ProjectView {
     panel_width: Dp,
     rail_hovered: Option<usize>,
     gear_hovered: bool,
-    /// The Files panel's open folders, by their paths.
-    files_open: HashSet<PathBuf>,
-    files_hovered: bool,
-    /// The Files panel's rows.
-    tree: FileTree,
-    file_filter: Entity<TextInput>,
     message: Entity<TextInput>,
     /// Shows the selected file.
     editor: Entity<Editor>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 4],
 }
 
 impl ProjectView {
@@ -216,9 +200,10 @@ impl ProjectView {
             input.set_placeholder("Commit message", cx);
             input
         });
-        // One more than shows, to tell whether there are more to expand.
+        let changes_panel = ChangesPanel::new();
+        let earlier = changes_panel.earlier_to_read();
         projects.update(cx, |projects, cx| {
-            projects.set_earlier(worktree.clone(), EARLIER_FOLDED + 1, cx)
+            projects.set_earlier(worktree.clone(), earlier, cx)
         });
         let read = projects.read(cx).changes_load(&worktree);
         if !matches!(read, Some(Load::Loading | Load::Ready(_))) {
@@ -243,12 +228,6 @@ impl ProjectView {
                 .update(cx, |projects, cx| projects.read_files(worktree.clone(), cx))
                 .detach();
         }
-        let file_filter = cx.new(|cx| {
-            let mut input = TextInput::new(cx);
-            input.set_placeholder("Filter files", cx);
-            input
-        });
-        let filtered = cx.subscribe(&file_filter, |_, _, _: &Changed, cx| cx.notify());
         let editor = cx.new(|cx| Editor::new(window, cx));
         // The header shows whether the file has unsaved edits.
         let editing = cx.observe(&editor, |_, _, cx| cx.notify());
@@ -268,16 +247,11 @@ impl ProjectView {
             projects,
             project,
             worktree,
-            layout: FileLayout::List,
-            uncommitted_open: true,
-            earlier_expanded: false,
-            open_commit: None,
-            timeline: Timeline::new(),
+            changes_panel,
+            files_panel: FilesPanel::new(cx),
             selected: None,
             selected_symbol: None,
-            folded: Vec::new(),
             hovered: None,
-            hovered_commit: None,
             tooltip: None,
             tooltip_delay: None,
             copied: None,
@@ -287,14 +261,10 @@ impl ProjectView {
             panel_width: PANEL,
             rail_hovered: None,
             gear_hovered: false,
-            files_open: HashSet::new(),
-            files_hovered: false,
-            tree: FileTree::default(),
-            file_filter,
             message,
             editor,
             focus_handle: cx.focus_handle(),
-            _subscriptions: [subscription, editing, definition, filtered, refocused],
+            _subscriptions: [subscription, editing, definition, refocused],
         };
         view.select_first(cx);
         view
@@ -332,56 +302,9 @@ impl ProjectView {
             .unwrap_or_default()
     }
 
-    pub fn set_layout(&mut self, layout: FileLayout, cx: &mut Context<Self>) {
-        self.layout = layout;
-        self.selected_symbol = None;
-        cx.notify();
-    }
-
-    pub fn set_uncommitted_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.uncommitted_open = open;
-        cx.notify();
-    }
-
-    /// Shows every earlier commit, up to as many as Git lists, or folds them back to the first
-    /// few.
-    pub fn set_earlier_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
-        self.earlier_expanded = expanded;
-        let count = if expanded {
-            usize::MAX
-        } else {
-            EARLIER_FOLDED + 1
-        };
-        let worktree = self.worktree.clone();
-        self.projects
-            .update(cx, |projects, cx| projects.set_earlier(worktree, count, cx));
-        cx.notify();
-    }
-
-    /// Opens the commit with `sha`, or closes it when it's already open. Opening one folds the
-    /// uncommitted files and selects its first file.
-    pub fn toggle_commit(&mut self, sha: SharedString, cx: &mut Context<Self>) {
-        if self.open_commit.as_ref() == Some(&sha) {
-            self.open_commit = None;
-        } else {
-            let first = self
-                .changes(cx)
-                .commit(&sha)
-                .and_then(|commit| commit.files.first().map(|file| file.path.clone()));
-            self.uncommitted_open = false;
-            if let Some(path) = first {
-                self.select(
-                    FileKey {
-                        source: Source::Commit(sha.clone()),
-                        path,
-                    },
-                    None,
-                    cx,
-                );
-            }
-            self.open_commit = Some(sha);
-        }
-        cx.notify();
+    /// The worktree's files as cached, or none until they've been read.
+    fn files(&self, cx: &App) -> Option<Arc<WorktreeFiles>> {
+        self.projects.read(cx).files(&self.worktree).cloned()
     }
 
     pub fn set_all_staged(&mut self, staged: bool, cx: &mut Context<Self>) {
@@ -487,7 +410,7 @@ impl ProjectView {
     fn select(&mut self, key: FileKey, symbol: Option<usize>, cx: &mut Context<Self>) {
         self.open(key.clone(), cx);
         if key.source == Source::Uncommitted {
-            self.follow(&key.path, cx);
+            self.files_panel.follow(&key.path, cx);
         }
         self.selected = Some(key);
         self.selected_symbol = symbol;
@@ -514,16 +437,6 @@ impl ProjectView {
         });
         self.editor
             .update(cx, |editor, cx| editor.set_document(document, cx));
-    }
-
-    fn toggle_folded(&mut self, key: FileKey, cx: &mut Context<Self>) {
-        match self.folded.iter().position(|folded| *folded == key) {
-            Some(position) => {
-                self.folded.remove(position);
-            }
-            None => self.folded.push(key),
-        }
-        cx.notify();
     }
 
     /// Stages all of the file at `path`, or unstages it once it's fully staged.
@@ -575,16 +488,6 @@ impl ProjectView {
         }));
     }
 
-    /// Tracks the commit title under the pointer, whose fade must end in the hover color.
-    fn hover_commit(&mut self, sha: SharedString, hovered: bool, cx: &mut Context<Self>) {
-        if hovered {
-            self.hovered_commit = Some(sha);
-        } else if self.hovered_commit.as_ref() == Some(&sha) {
-            self.hovered_commit = None;
-        }
-        cx.notify();
-    }
-
     /// The change to the file `key` names. An uncommitted file with no changes, opened from the
     /// Files panel, has an empty one.
     fn file(&self, key: &FileKey, cx: &App) -> Option<FileChange> {
@@ -592,9 +495,7 @@ impl ProjectView {
             return Some(change.clone());
         }
         let listed = self
-            .projects
-            .read(cx)
-            .files(&self.worktree)
+            .files(cx)
             .is_some_and(|files| files.files.contains(&key.path));
         (key.source == Source::Uncommitted && listed).then(|| FileChange {
             path: key.path.clone(),
@@ -627,6 +528,46 @@ impl ProjectView {
     /// Answers a control with nothing behind it yet.
     fn use_control(&mut self, control: Control, cx: &mut Context<Self>) {
         self.show_notice(control, Notice::not_wired(control.name()), cx);
+    }
+
+    pub(super) fn on_use(
+        &self,
+        control: Control,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&mut Window, &mut App) + 'static {
+        view_callback(cx, move |this: &mut Self, _, cx| {
+            this.use_control(control, cx)
+        })
+    }
+
+    /// `control` with its notice in a tooltip, right-aligned to it: below in the header, above at
+    /// the bottom of the panel.
+    pub(super) fn with_notice(
+        &self,
+        control: Control,
+        element: impl IntoElement,
+    ) -> impl IntoElement {
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|(shown, ..)| *shown == control)
+            .map(|(_, notice, _)| notices::tooltip(notice));
+        div()
+            .relative()
+            .child(element)
+            .children(notice.map(|tooltip| {
+                div()
+                    .absolute()
+                    .right_0()
+                    .map(|anchor| {
+                        if control == Control::Commit {
+                            anchor.bottom_full().mb_1()
+                        } else {
+                            anchor.top_full().mt_1()
+                        }
+                    })
+                    .child(deferred(tooltip).priority(1))
+            }))
     }
 
     /// Commits what's staged with the message typed, then clears the message. With nothing
@@ -736,7 +677,7 @@ impl ProjectView {
         cx.spawn(async move |this, cx| {
             if change.await.is_ok() {
                 this.update(cx, |this, cx| {
-                    this.open_commit = None;
+                    this.changes_panel.close_commit();
                     this.selected = None;
                     this.select_first(cx);
                     this.show_selected(cx);
@@ -767,7 +708,7 @@ impl ProjectView {
 
     fn filter_files(&mut self, _: &FilterFiles, window: &mut Window, cx: &mut Context<Self>) {
         self.show_panel(Panel::Files, cx);
-        window.focus(&self.file_filter.focus_handle(cx), cx);
+        self.files_panel.focus_filter(window, cx);
     }
 
     /// The panels on the rail, those with nothing in them yet answering with a notice, and the
