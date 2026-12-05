@@ -10,8 +10,8 @@ use std::{
 
 use components::{FileIcon, Icon, IconButton, IconName, Kbd, ListRow, StatusMark};
 use gpui::{
-    AnyElement, App, Context, Focusable, ScrollStrategy, UniformListScrollHandle, Window, div,
-    prelude::*, uniform_list,
+    AnyElement, App, Context, Entity, Focusable, ScrollStrategy, Subscription,
+    UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
 use model::{Changes, FileKey, FileStatus, Source, WorktreeFiles};
 use theme::{ActiveTheme, ColorRole, IconSize, Typeset, dp};
@@ -25,11 +25,117 @@ use super::{
     },
     tree::{Row, RowKind},
 };
-use crate::{shortcut::shortcut, smooth_scroll::SmoothScroll, view_callback, view_callback_with};
+use crate::{
+    shortcut::shortcut,
+    smooth_scroll::SmoothScroll,
+    text_input::{Changed, TextInput},
+    view_callback, view_callback_with,
+};
+
+/// What the Files panel shows: its open folders, its filter and the rows laid out from them.
+pub(super) struct FilesPanel {
+    /// The open folders, by their paths.
+    open: HashSet<PathBuf>,
+    hovered: bool,
+    filter: Entity<TextInput>,
+    tree: FileTree,
+    /// Draws the panel again as the filter is typed in.
+    _filtered: Subscription,
+}
+
+impl FilesPanel {
+    pub(super) fn new(cx: &mut Context<ProjectView>) -> Self {
+        let filter = cx.new(|cx| {
+            let mut input = TextInput::new(cx);
+            input.set_placeholder("Filter files", cx);
+            input
+        });
+        Self {
+            open: HashSet::new(),
+            hovered: false,
+            _filtered: cx.subscribe(&filter, |_, _, _: &Changed, cx| cx.notify()),
+            filter,
+            tree: FileTree::default(),
+        }
+    }
+
+    pub(super) fn focus_filter(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.filter.focus_handle(cx), cx);
+    }
+
+    /// Lays out the tree's rows again when `files`, the open folders, filter or settings
+    /// changed, and the statuses again when `changes` did.
+    fn update_tree(&mut self, files: Option<Arc<WorktreeFiles>>, changes: Arc<Changes>, cx: &App) {
+        let Some(files) = files else {
+            self.tree.rows.clear();
+            self.tree.inputs = None;
+            return;
+        };
+        let inputs = TreeInputs {
+            files,
+            open: self.open.clone(),
+            filter: self.filter.read(cx).text().to_string(),
+            options: tree_options(cx),
+        };
+        if self.tree.inputs.as_ref() != Some(&inputs) {
+            self.tree.rows = rows(&inputs.files, &inputs.open, &inputs.filter, &inputs.options);
+            self.tree.inputs = Some(inputs);
+        }
+        if !self
+            .tree
+            .statuses_of
+            .as_ref()
+            .is_some_and(|of| Arc::ptr_eq(of, &changes))
+        {
+            self.tree.statuses = file_statuses(&changes);
+            self.tree.folder_statuses = folder_statuses(&self.tree.statuses);
+            self.tree.statuses_of = Some(changes);
+        }
+    }
+
+    fn toggle_folder(&mut self, path: PathBuf) {
+        if !self.open.remove(&path) {
+            self.open.insert(path);
+        }
+    }
+
+    /// Closes every folder, or opens all of `files`' when none is open.
+    fn fold_all(&mut self, files: Option<&WorktreeFiles>) {
+        if !self.open.is_empty() {
+            self.open.clear();
+        } else if let Some(files) = files {
+            self.open = folders(files);
+        }
+    }
+
+    fn open_to(&mut self, path: &Path) {
+        self.open.extend(ancestors(path));
+    }
+
+    /// Scrolls the tree to `path` in `files`, once the folders down to it are open.
+    fn scroll_to(&mut self, path: &Path, files: &WorktreeFiles, cx: &App) {
+        let index = rows(files, &self.open, "", &tree_options(cx))
+            .iter()
+            .position(|row| row.path == path);
+        if let Some(index) = index {
+            self.tree.glide.stop();
+            self.tree
+                .scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// When following the open file, opens the folders down to the file just selected.
+    pub(super) fn follow(&mut self, path: &Path, cx: &App) {
+        if FOLLOW.get(cx) {
+            self.open_to(path);
+        }
+    }
+}
 
 /// The Files panel's rows, laid out again only when what they show changes, and drawn only
 /// while they're on screen, so a worktree with tens of thousands of files stays quick.
-pub(super) struct FileTree {
+struct FileTree {
     scroll: UniformListScrollHandle,
     /// Glides `scroll` for the wheel.
     glide: SmoothScroll,
@@ -82,7 +188,9 @@ impl ProjectView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        self.update_tree(cx);
+        let files = self.files(cx);
+        let changes = self.changes(cx);
+        self.files_panel.update_tree(files, changes, cx);
         let colors = &cx.theme().colors;
         div()
             .id("files-panel")
@@ -94,7 +202,7 @@ impl ProjectView {
             .border_color(colors.border_subtle)
             .bg(colors.surface_panel)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.files_hovered = *hovered;
+                this.files_panel.hovered = *hovered;
                 cx.notify();
             }))
             .child(self.files_header(cx))
@@ -107,47 +215,16 @@ impl ProjectView {
                     .child(
                         uniform_list(
                             "file-tree",
-                            self.tree.rows.len(),
+                            self.files_panel.tree.rows.len(),
                             cx.processor(|this, range, _, cx| this.tree_rows(range, cx)),
                         )
                         .size_full()
                         .px_2()
                         .pt_1()
-                        .track_scroll(&self.tree.scroll),
+                        .track_scroll(&self.files_panel.tree.scroll),
                     )
-                    .child(self.tree.glide.wheel_layer(cx)),
+                    .child(self.files_panel.tree.glide.wheel_layer(cx)),
             )
-    }
-
-    /// Lays out the tree's rows again when the files, open folders, filter or settings changed,
-    /// and the statuses again when the changes did.
-    fn update_tree(&mut self, cx: &App) {
-        let Some(files) = self.projects.read(cx).files(&self.worktree).cloned() else {
-            self.tree.rows.clear();
-            self.tree.inputs = None;
-            return;
-        };
-        let inputs = TreeInputs {
-            files,
-            open: self.files_open.clone(),
-            filter: self.file_filter.read(cx).text().to_string(),
-            options: tree_options(cx),
-        };
-        if self.tree.inputs.as_ref() != Some(&inputs) {
-            self.tree.rows = rows(&inputs.files, &inputs.open, &inputs.filter, &inputs.options);
-            self.tree.inputs = Some(inputs);
-        }
-        let changes = self.changes(cx);
-        if !self
-            .tree
-            .statuses_of
-            .as_ref()
-            .is_some_and(|of| Arc::ptr_eq(of, &changes))
-        {
-            self.tree.statuses = file_statuses(&changes);
-            self.tree.folder_statuses = folder_statuses(&self.tree.statuses);
-            self.tree.statuses_of = Some(changes);
-        }
     }
 
     /// The worktree's name, then new file, select the open file and collapse or expand all.
@@ -164,7 +241,7 @@ impl ProjectView {
                 .color(|colors| colors.text_faint)
                 .tooltip(tooltip)
         };
-        let (fold_icon, fold_tooltip) = if self.files_open.is_empty() {
+        let (fold_icon, fold_tooltip) = if self.files_panel.open.is_empty() {
             (IconName::ChevronsUpDown, "Expand all")
         } else {
             (IconName::ChevronsDownUp, "Collapse all")
@@ -212,7 +289,7 @@ impl ProjectView {
     fn file_filter(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let density = cx.density();
-        let focused = self.file_filter.focus_handle(cx).is_focused(window);
+        let focused = self.files_panel.filter.focus_handle(cx).is_focused(window);
         div()
             .flex()
             .flex_none()
@@ -238,27 +315,29 @@ impl ProjectView {
                     .size(IconSize::Medium)
                     .color(colors.text_faint),
             )
-            .child(div().flex_1().min_w_0().child(self.file_filter.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.files_panel.filter.clone()),
+            )
             .children(shortcut(&super::FilterFiles, cx).map(Kbd::new))
     }
 
     /// Draws the tree's rows in `range`, which the list asks for only while they're on screen.
     fn tree_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (statuses, folder_statuses) = (&self.tree.statuses, &self.tree.folder_statuses);
+        let tree = &self.files_panel.tree;
+        let (statuses, folder_statuses) = (&tree.statuses, &tree.folder_statuses);
         let style = GIT_STATUS.get(cx);
         let icons = ICONS.get(cx);
         let guides = match GUIDES.get(cx) {
             Guides::Always => true,
-            Guides::OnHover => self.files_hovered,
+            Guides::OnHover => self.files_panel.hovered,
             Guides::Off => false,
         };
-        let selected = self
-            .selected
-            .as_ref()
-            .filter(|key| key.source == Source::Uncommitted)
-            .map(|key| key.path.clone());
+        let selected = self.selected_uncommitted();
         let start = range.start;
-        self.tree.rows[range.start..range.end.min(self.tree.rows.len())]
+        tree.rows[range.start..range.end.min(tree.rows.len())]
             .iter()
             .enumerate()
             .map(|(offset, row)| {
@@ -294,7 +373,8 @@ impl ProjectView {
                             folder.on_click(view_callback_with(
                                 cx,
                                 move |this: &mut Self, _: usize, _, cx| {
-                                    this.toggle_folder(path.clone(), cx)
+                                    this.files_panel.toggle_folder(path.clone());
+                                    cx.notify()
                                 },
                             ))
                         }),
@@ -303,7 +383,7 @@ impl ProjectView {
                             file.disclosure_space()
                                 .leading(icon(FileIcon::file(&row.name)))
                         })
-                        .selected(selected.as_ref() == Some(&row.path))
+                        .selected(selected == Some(row.path.as_path()))
                         .on_click(view_callback_with(
                             cx,
                             move |this: &mut Self, clicks: usize, _, cx| {
@@ -328,21 +408,19 @@ impl ProjectView {
             .collect()
     }
 
-    fn toggle_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !self.files_open.remove(&path) {
-            self.files_open.insert(path);
-        }
+    /// Closes every folder, or opens them all when none is open.
+    pub(super) fn fold_all(&mut self, cx: &mut Context<Self>) {
+        let files = self.files(cx);
+        self.files_panel.fold_all(files.as_deref());
         cx.notify();
     }
 
-    /// Closes every folder, or opens them all when none is open.
-    pub(super) fn fold_all(&mut self, cx: &mut Context<Self>) {
-        if !self.files_open.is_empty() {
-            self.files_open.clear();
-        } else if let Some(files) = self.projects.read(cx).files(&self.worktree) {
-            self.files_open = folders(files);
-        }
-        cx.notify();
+    /// The selected file's path, unless it's a commit's, which the tree doesn't list.
+    fn selected_uncommitted(&self) -> Option<&Path> {
+        self.selected
+            .as_ref()
+            .filter(|key| key.source == Source::Uncommitted)
+            .map(|key| key.path.as_path())
     }
 
     fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -355,42 +433,22 @@ impl ProjectView {
 
     /// Opens the folders down to the file the editor shows, and scrolls the tree to it.
     pub(super) fn locate_open_file(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self
-            .selected
-            .as_ref()
-            .filter(|key| key.source == Source::Uncommitted)
-            .map(|key| key.path.clone())
-        else {
+        let Some(path) = self.selected_uncommitted().map(Path::to_path_buf) else {
             return;
         };
-        self.files_open.extend(ancestors(&path));
-        let Some(files) = self.projects.read(cx).files(&self.worktree) else {
+        self.files_panel.open_to(&path);
+        let Some(files) = self.files(cx) else {
             return;
         };
-        let options = tree_options(cx);
-        let index = rows(files, &self.files_open, "", &options)
-            .iter()
-            .position(|row| row.path == path);
-        if let Some(index) = index {
-            self.tree.glide.stop();
-            self.tree
-                .scroll
-                .scroll_to_item(index, ScrollStrategy::Nearest);
-        }
+        self.files_panel.scroll_to(&path, &files, cx);
         cx.notify();
     }
 
     #[cfg(feature = "mocks")]
     pub fn set_file_filter(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.file_filter
+        self.files_panel
+            .filter
             .update(cx, |input, cx| input.set_text(text.to_string(), cx));
-    }
-
-    /// When following the open file, opens the folders down to the file just selected.
-    pub(super) fn follow(&mut self, path: &Path, cx: &App) {
-        if FOLLOW.get(cx) {
-            self.files_open.extend(ancestors(path));
-        }
     }
 }
 
