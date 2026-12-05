@@ -195,7 +195,7 @@ impl<T: Follows> ViewportQueries<T> {
 impl Document {
     /// The language server that should analyze this document, if one should.
     pub(crate) fn wanted_language_server(&self) -> Option<String> {
-        if self.key.source != Source::Uncommitted || !self.new_present {
+        if self.key.source != Source::Uncommitted || !self.new_file.present {
             return None;
         }
         self.source_snapshot(DocumentSide::New).language.semantic
@@ -691,8 +691,8 @@ mod tests {
             let mut versions = crate::FileVersions {
                 old: crate::Version::Text(text(document)),
                 new: crate::Version::Missing,
-                old_source: document.base_source.clone(),
-                new_source: document.new_source.clone(),
+                old_source: document.base_file.source.clone(),
+                new_source: document.new_file.source.clone(),
             };
             versions.new_source.path = LANGUAGE_SAMPLE.into();
             let stamp = document.start_refresh();
