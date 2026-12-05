@@ -8,17 +8,20 @@ use components::{
     SegmentedControl, StatusRing, TimelineLine, TimelineNode, TimelineRow,
 };
 use gpui::{
-    AnyElement, App, Context, ListAlignment, ListState, Pixels, SharedString, Window, deferred,
-    div, list, prelude::*, px,
+    AnyElement, App, Context, ListAlignment, ListState, Pixels, SharedString, Window, div, list,
+    prelude::*, px,
 };
 use model::{Changes, Commit, FileKey, Load, Staging, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
-use super::{Control, EARLIER_FOLDED, FileLayout, ProjectView, Source, files::FileRow};
+use super::{
+    Control, FileLayout, ProjectView, Source,
+    files::{FileRow, file_rows},
+};
 use crate::{
-    list_splice::splice_keyed, notices, shortcut::shortcut, smooth_scroll::SmoothScroll,
-    view_callback, view_callback_with,
+    list_splice::splice_keyed, shortcut::shortcut, smooth_scroll::SmoothScroll, view_callback,
+    view_callback_with,
 };
 
 /// How far past the panel the timeline lays out rows, so scrolling doesn't show gaps.
@@ -27,6 +30,182 @@ use crate::{
     reason = "measured against the viewport in pixels"
 )]
 const OVERDRAW: Pixels = px(200.);
+/// The base's commits shown under the branch's until Expand, the last of them fading.
+const EARLIER_FOLDED: usize = 4;
+
+/// What the Changes panel shows, and the timeline's rows laid out from it.
+pub(super) struct ChangesPanel {
+    layout: FileLayout,
+    uncommitted_open: bool,
+    /// Whether every earlier commit read shows, rather than the first few.
+    earlier_expanded: bool,
+    open_commit: Option<SharedString>,
+    hovered_commit: Option<SharedString>,
+    /// Files whose symbols are hidden in the symbol layout.
+    folded: Vec<FileKey>,
+    timeline: Timeline,
+}
+
+impl ChangesPanel {
+    pub(super) fn new() -> Self {
+        Self {
+            layout: FileLayout::List,
+            uncommitted_open: true,
+            earlier_expanded: false,
+            open_commit: None,
+            hovered_commit: None,
+            folded: Vec::new(),
+            timeline: Timeline::new(),
+        }
+    }
+
+    /// How many of the base's commits Git lists: all of them when expanded, or else one more
+    /// than shows, to tell whether there are more to expand.
+    pub(super) fn earlier_to_read(&self) -> usize {
+        if self.earlier_expanded {
+            usize::MAX
+        } else {
+            EARLIER_FOLDED + 1
+        }
+    }
+
+    pub(super) fn layout(&self) -> FileLayout {
+        self.layout
+    }
+
+    pub(super) fn is_folded(&self, key: &FileKey) -> bool {
+        self.folded.contains(key)
+    }
+
+    pub(super) fn toggle_folded(&mut self, key: FileKey) {
+        match self.folded.iter().position(|folded| *folded == key) {
+            Some(position) => {
+                self.folded.remove(position);
+            }
+            None => self.folded.push(key),
+        }
+    }
+
+    pub(super) fn close_commit(&mut self) {
+        self.open_commit = None;
+    }
+
+    fn is_open(&self, sha: &SharedString) -> bool {
+        self.open_commit.as_ref() == Some(sha)
+    }
+
+    /// Tracks the commit title under the pointer, whose fade must end in the hover color.
+    fn hover_commit(&mut self, sha: SharedString, hovered: bool) {
+        if hovered {
+            self.hovered_commit = Some(sha);
+        } else if self.hovered_commit.as_ref() == Some(&sha) {
+            self.hovered_commit = None;
+        }
+    }
+
+    /// Lays out the timeline's rows again when what they show changed, and tells the list which
+    /// ones to measure again.
+    fn update_timeline(&mut self, changes: &Arc<Changes>, window: &Window, cx: &App) {
+        let metrics = RowMetrics::of(window, cx);
+        if self
+            .timeline
+            .measured_at
+            .replace(metrics)
+            .is_some_and(|measured| measured != metrics)
+        {
+            self.timeline.list.remeasure();
+        }
+        let inputs = TimelineInputs {
+            changes: changes.clone(),
+            layout: self.layout,
+            uncommitted_open: self.uncommitted_open,
+            earlier_expanded: self.earlier_expanded,
+            open_commit: self.open_commit.clone(),
+            folded: self.folded.clone(),
+        };
+        if self.timeline.inputs.as_ref() == Some(&inputs) {
+            return;
+        }
+        let items = self.timeline_items(changes);
+        splice_keyed(&self.timeline.list, &self.timeline.items, &items);
+        self.timeline.items = items;
+        self.timeline.inputs = Some(inputs);
+    }
+
+    /// The uncommitted work and its files, then HEAD, the branch's commits newest first with
+    /// origin where pushed work starts, then the base's from before the branch, as the line
+    /// fades out.
+    fn timeline_items(&self, changes: &Changes) -> Vec<Item> {
+        let mut items = vec![Item::Uncommitted];
+        if self.uncommitted_open && !changes.uncommitted.is_empty() {
+            items.extend(
+                file_rows(
+                    self.layout,
+                    &self.folded,
+                    &Source::Uncommitted,
+                    &changes.uncommitted,
+                )
+                .into_iter()
+                .map(Item::UncommittedFile),
+            );
+        }
+        items.push(Item::Head);
+        let mut origin_shown = changes.upstream.is_none();
+        for commit in &changes.commits {
+            if commit.pushed && !origin_shown {
+                items.push(Item::Origin);
+                origin_shown = true;
+            }
+            self.commit_items(commit, Era::Branch, &mut items);
+        }
+        let folded = !self.earlier_expanded;
+        let more = changes.earlier.len() > EARLIER_FOLDED;
+        let shown = if folded {
+            EARLIER_FOLDED
+        } else {
+            changes.earlier.len()
+        };
+        for (index, commit) in changes.earlier.iter().take(shown).enumerate() {
+            let era = if folded && more && index + 1 == shown {
+                Era::Fading
+            } else {
+                Era::Earlier
+            };
+            self.commit_items(commit, era, &mut items);
+        }
+        // A fading commit already ends the line.
+        if !(folded && more) {
+            items.push(Item::End);
+        }
+        if more {
+            items.push(Item::EarlierToggle);
+        }
+        items
+    }
+
+    /// The commit's row, then its files while it's open.
+    fn commit_items(&self, commit: &Commit, era: Era, items: &mut Vec<Item>) {
+        let open = self.is_open(&commit.sha);
+        items.push(Item::Commit {
+            sha: commit.sha.clone(),
+            era,
+            open,
+        });
+        if open {
+            let source = Source::Commit(commit.sha.clone());
+            items.extend(
+                file_rows(self.layout, &self.folded, &source, &commit.files)
+                    .into_iter()
+                    .map(|row| Item::CommitFile {
+                        sha: commit.sha.clone(),
+                        era,
+                        row,
+                    }),
+            );
+            items.push(Item::CommitFilesEnd { era });
+        }
+    }
+}
 
 /// One row of the timeline. The list draws only the rows on screen, so thousands of files cost
 /// no more than a screenful. Rows that compare equal keep their height, so a change measures
@@ -62,26 +241,44 @@ enum Item {
 }
 
 /// The timeline's rows, and what they were laid out from.
-pub(super) struct Timeline {
+struct Timeline {
     list: ListState,
     /// Glides `list` for the wheel.
     scroll: SmoothScroll<ListState>,
     items: Vec<Item>,
     /// What `items` came from, to lay them out again only when it changes.
     inputs: Option<TimelineInputs>,
-    /// The sizes the rows were measured at: the rem size, row height and body line height.
-    metrics: Option<(Pixels, Dp, Dp)>,
+    measured_at: Option<RowMetrics>,
 }
 
 impl Timeline {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         let list = ListState::new(0, ListAlignment::Top, OVERDRAW);
         Self {
             scroll: SmoothScroll::of(list.clone()),
             list,
             items: Vec::new(),
             inputs: None,
-            metrics: None,
+            measured_at: None,
+        }
+    }
+}
+
+/// The sizes that set how tall the timeline's rows measure.
+#[derive(Clone, Copy, PartialEq)]
+struct RowMetrics {
+    rem_size: Pixels,
+    row_height: Dp,
+    body_line_height: Dp,
+}
+
+impl RowMetrics {
+    fn of(window: &Window, cx: &App) -> Self {
+        let density = cx.density();
+        Self {
+            rem_size: window.rem_size(),
+            row_height: density.row_height,
+            body_line_height: density.body.line_height,
         }
     }
 }
@@ -110,13 +307,61 @@ impl PartialEq for TimelineInputs {
 }
 
 impl ProjectView {
+    pub fn set_layout(&mut self, layout: FileLayout, cx: &mut Context<Self>) {
+        self.changes_panel.layout = layout;
+        self.selected_symbol = None;
+        cx.notify();
+    }
+
+    pub fn set_uncommitted_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.changes_panel.uncommitted_open = open;
+        cx.notify();
+    }
+
+    /// Shows every earlier commit, up to as many as Git lists, or folds them back to the first
+    /// few.
+    pub fn set_earlier_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        self.changes_panel.earlier_expanded = expanded;
+        let count = self.changes_panel.earlier_to_read();
+        let worktree = self.worktree.clone();
+        self.projects
+            .update(cx, |projects, cx| projects.set_earlier(worktree, count, cx));
+        cx.notify();
+    }
+
+    /// Opens the commit with `sha`, or closes it when it's already open. Opening one folds the
+    /// uncommitted files and selects its first file.
+    pub fn toggle_commit(&mut self, sha: SharedString, cx: &mut Context<Self>) {
+        if self.changes_panel.is_open(&sha) {
+            self.changes_panel.close_commit();
+        } else {
+            let first = self
+                .changes(cx)
+                .commit(&sha)
+                .and_then(|commit| commit.files.first().map(|file| file.path.clone()));
+            self.changes_panel.uncommitted_open = false;
+            if let Some(path) = first {
+                self.select(
+                    FileKey {
+                        source: Source::Commit(sha.clone()),
+                        path,
+                    },
+                    None,
+                    cx,
+                );
+            }
+            self.changes_panel.open_commit = Some(sha);
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_changes_panel(
         &mut self,
         changes: &Arc<Changes>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        self.update_timeline(changes, window, cx);
+        self.changes_panel.update_timeline(changes, window, cx);
         let colors = &cx.theme().colors;
         div()
             .flex()
@@ -165,7 +410,7 @@ impl ProjectView {
             .size_full()
             .child(
                 list(
-                    self.timeline.list.clone(),
+                    self.changes_panel.timeline.list.clone(),
                     cx.processor(|this, index, _, cx| {
                         // The list lays each row out on its own, so it must ask for the
                         // width.
@@ -179,115 +424,12 @@ impl ProjectView {
                 )
                 .size_full(),
             )
-            .child(self.timeline.scroll.wheel_layer(cx))
-    }
-
-    /// Lays out the timeline's rows again when what they show changed, and tells the list which
-    /// ones to measure again.
-    fn update_timeline(&mut self, changes: &Arc<Changes>, window: &Window, cx: &App) {
-        let density = cx.density();
-        let metrics = (
-            window.rem_size(),
-            density.row_height,
-            density.body.line_height,
-        );
-        if self
-            .timeline
-            .metrics
-            .replace(metrics)
-            .is_some_and(|measured| measured != metrics)
-        {
-            self.timeline.list.remeasure();
-        }
-        let inputs = TimelineInputs {
-            changes: changes.clone(),
-            layout: self.layout,
-            uncommitted_open: self.uncommitted_open,
-            earlier_expanded: self.earlier_expanded,
-            open_commit: self.open_commit.clone(),
-            folded: self.folded.clone(),
-        };
-        if self.timeline.inputs.as_ref() == Some(&inputs) {
-            return;
-        }
-        let items = self.timeline_items(changes);
-        splice_keyed(&self.timeline.list, &self.timeline.items, &items);
-        self.timeline.items = items;
-        self.timeline.inputs = Some(inputs);
-    }
-
-    /// The uncommitted work and its files, then HEAD, the branch's commits newest first with
-    /// origin where pushed work starts, then the base's from before the branch, as the line
-    /// fades out.
-    fn timeline_items(&self, changes: &Changes) -> Vec<Item> {
-        let mut items = vec![Item::Uncommitted];
-        if self.uncommitted_open && !changes.uncommitted.is_empty() {
-            items.extend(
-                self.file_rows(&Source::Uncommitted, &changes.uncommitted)
-                    .into_iter()
-                    .map(Item::UncommittedFile),
-            );
-        }
-        items.push(Item::Head);
-        let mut origin_shown = changes.upstream.is_none();
-        for commit in &changes.commits {
-            if commit.pushed && !origin_shown {
-                items.push(Item::Origin);
-                origin_shown = true;
-            }
-            self.commit_items(commit, Era::Branch, &mut items);
-        }
-        let folded = !self.earlier_expanded;
-        let more = changes.earlier.len() > EARLIER_FOLDED;
-        let shown = if folded {
-            EARLIER_FOLDED
-        } else {
-            changes.earlier.len()
-        };
-        for (index, commit) in changes.earlier.iter().take(shown).enumerate() {
-            let era = if folded && more && index + 1 == shown {
-                Era::Fading
-            } else {
-                Era::Earlier
-            };
-            self.commit_items(commit, era, &mut items);
-        }
-        // A fading commit already ends the line.
-        if !(folded && more) {
-            items.push(Item::End);
-        }
-        if more {
-            items.push(Item::EarlierToggle);
-        }
-        items
-    }
-
-    /// The commit's row, then its files while it's open.
-    fn commit_items(&self, commit: &Commit, era: Era, items: &mut Vec<Item>) {
-        let open = self.open_commit.as_ref() == Some(&commit.sha);
-        items.push(Item::Commit {
-            sha: commit.sha.clone(),
-            era,
-            open,
-        });
-        if open {
-            let source = Source::Commit(commit.sha.clone());
-            items.extend(
-                self.file_rows(&source, &commit.files)
-                    .into_iter()
-                    .map(|row| Item::CommitFile {
-                        sha: commit.sha.clone(),
-                        era,
-                        row,
-                    }),
-            );
-            items.push(Item::CommitFilesEnd { era });
-        }
+            .child(self.changes_panel.timeline.scroll.wheel_layer(cx))
     }
 
     /// Draws the timeline's row at `index`, which the list asks for only while it's on screen.
     fn render_item(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = self.timeline.items.get(index).cloned() else {
+        let Some(item) = self.changes_panel.timeline.items.get(index).cloned() else {
             return div().into_any_element();
         };
         let changes = self.changes(cx);
@@ -420,46 +562,6 @@ impl ProjectView {
         view_callback(cx, move |this: &mut Self, _, cx| this.sync(control, cx))
     }
 
-    pub(super) fn on_use(
-        &self,
-        control: Control,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&mut Window, &mut App) + 'static {
-        view_callback(cx, move |this: &mut Self, _, cx| {
-            this.use_control(control, cx)
-        })
-    }
-
-    /// `control` with its notice in a tooltip, right-aligned to it: below in the header, above at
-    /// the bottom of the panel.
-    pub(super) fn with_notice(
-        &self,
-        control: Control,
-        element: impl IntoElement,
-    ) -> impl IntoElement {
-        let notice = self
-            .notice
-            .as_ref()
-            .filter(|(shown, ..)| *shown == control)
-            .map(|(_, notice, _)| notices::tooltip(notice));
-        div()
-            .relative()
-            .child(element)
-            .children(notice.map(|tooltip| {
-                div()
-                    .absolute()
-                    .right_0()
-                    .map(|anchor| {
-                        if control == Control::Commit {
-                            anchor.bottom_full().mb_1()
-                        } else {
-                            anchor.top_full().mt_1()
-                        }
-                    })
-                    .child(deferred(tooltip).priority(1))
-            }))
-    }
-
     /// The node that stages everything, the label that folds the files, and the layout switcher.
     fn uncommitted(&self, changes: &Changes, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
@@ -480,10 +582,10 @@ impl ProjectView {
         } else {
             ring
         };
-        let open = self.uncommitted_open;
+        let open = self.changes_panel.uncommitted_open;
         let layout = FileLayout::VARIANTS
             .iter()
-            .position(|layout| *layout == self.layout);
+            .position(|layout| *layout == self.changes_panel.layout);
         TimelineRow::new()
             .items_center()
             .h(density.row_height + dp(8.))
@@ -554,7 +656,7 @@ impl ProjectView {
 
     /// Expand under the first few earlier commits, or Collapse under all of them.
     fn earlier_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
-        let expanded = self.earlier_expanded;
+        let expanded = self.changes_panel.earlier_expanded;
         TimelineRow::new()
             .pt_1()
             .pb_2()
@@ -574,8 +676,8 @@ impl ProjectView {
     fn commit_row(&self, commit: &Commit, era: Era, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let density = cx.density().clone();
-        let open = self.open_commit.as_ref() == Some(&commit.sha);
-        let hovered = self.hovered_commit.as_ref() == Some(&commit.sha);
+        let open = self.changes_panel.is_open(&commit.sha);
+        let hovered = self.changes_panel.hovered_commit.as_ref() == Some(&commit.sha);
         let sha = commit.sha.clone();
         let title = div()
             .id(sha.clone())
@@ -590,7 +692,8 @@ impl ProjectView {
                 move |this, _, _, cx| this.toggle_commit(sha.clone(), cx)
             }))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                this.hover_commit(sha.clone(), *hovered, cx)
+                this.changes_panel.hover_commit(sha.clone(), *hovered);
+                cx.notify()
             }))
             .typeset(density.body)
             .text_color(match era {
