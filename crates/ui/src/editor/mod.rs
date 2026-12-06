@@ -198,7 +198,7 @@ impl Editor {
 
     /// Shows the hover card for the text at `offset` at once, as resting the pointer there
     /// would, with the card's left edge `x` from the editor's.
-    #[cfg(feature = "mocks")]
+    #[cfg(any(test, feature = "mocks"))]
     pub fn hover(&mut self, offset: usize, x: Pixels, cx: &mut Context<Self>) {
         self.hover_offset(offset, x, std::time::Duration::ZERO, cx);
     }
