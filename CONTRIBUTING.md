@@ -110,7 +110,6 @@ Each slot is locked with `git worktree lock`, so a tool that deletes a worktree 
 
 ```toml
 [build]
-jobs = 8                   # leaves cores free for the desktop while agents build
 rustc-wrapper = "sccache"  # compiles each dependency once for every worktree
 ```
 

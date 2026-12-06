@@ -1,4 +1,4 @@
-# Settings for this machine only, such as `build.jobs`. Ignored by Git. See CONTRIBUTING.md.
+# Settings for this machine only, such as sccache. Ignored by Git. See CONTRIBUTING.md.
 include = [{ path = "local.toml", optional = true }]
 
 [alias]
