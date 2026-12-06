@@ -69,7 +69,7 @@ impl GitCli {
     }
 }
 
-/// Runs Git for one repository. A restricted repository's commands run nothing its config names.
+/// Runs Git for one repository, as far as it's trusted.
 #[derive(Clone, Copy)]
 pub(crate) struct Runner<'a> {
     cli: &'a GitCli,

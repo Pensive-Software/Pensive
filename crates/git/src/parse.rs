@@ -62,7 +62,7 @@ pub(crate) const COMMIT_TIMES: &[&str] = &[
     "log",
     "--no-walk=unsorted",
     "--format=%H%x00%ct",
-    // `log.showSignature` would run the signing program on every commit and print what it says.
+    // As in `LOG`.
     "--no-show-signature",
     "--end-of-options",
 ];

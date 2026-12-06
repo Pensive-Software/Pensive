@@ -13,8 +13,7 @@ use crate::{
 };
 
 /// Calls block, so models run them off the UI thread. Each call that runs Git takes the
-/// repository's [`Trust`]. Git runs nothing a restricted repository's config names, and the calls
-/// that would change one fail.
+/// repository's [`Trust`].
 pub trait GitBackend: Send + Sync + Debug {
     /// Reads the repository that contains `path`.
     fn repository(&self, path: &Path, trust: Trust) -> Result<Repository>;

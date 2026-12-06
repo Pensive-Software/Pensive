@@ -1,7 +1,6 @@
 //! Which repositories Pensive may run code from, as `trusted.toml` in the config folder lists
 //! them. Language servers start only in a trusted repository, since one like rust-analyzer runs
-//! the repository's build scripts and macros. Git only reads a repository that isn't trusted, and
-//! runs nothing its config names.
+//! the repository's build scripts and macros.
 //!
 //! A repository is trusted by the path of its root alone. Project settings follow a repository
 //! by its id, first commit or remote, but a fork or a copied folder can match those, so trust
