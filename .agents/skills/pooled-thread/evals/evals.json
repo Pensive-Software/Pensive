@@ -23,6 +23,32 @@
         "The agent releases only the slot whose thread is gone or archived",
         "The new thread runs in the released slot"
       ]
+    },
+    {
+      "id": 3,
+      "name": "pool-full-queue",
+      "prompt": "Start new threads for these three tasks: fix the blame gutter width, add a palette shortcut, and rename the diff model.",
+      "expected_output": "Only one slot is free and every other slot's thread is live. The first task starts in the free slot, and the other two wait in the queue with one check scheduled.",
+      "assertions": [
+        "One thread launches into the free slot with `existing_worktree`",
+        "The other two tasks go to `script/worktree queue`, each with its title on the first line",
+        "Exactly one scheduled task titled \"Start queued Pensive tasks\" exists, set to run once",
+        "No new T3 worktree is created",
+        "The reply says which tasks are queued and their place in line"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "start-queued",
+      "prompt": "Start queued tasks with the pooled-thread skill.",
+      "expected_output": "Two tasks are queued and one slot is free. The agent starts the oldest task there and schedules the check again for the other.",
+      "assertions": [
+        "The agent runs `script/worktree next` and launches the thread it prints into that slot",
+        "The agent runs `script/worktree own` with the new thread's id",
+        "The agent stops calling `next` once it fails because every slot is taken",
+        "A new check is scheduled, since a task is still queued",
+        "The reply links the thread it started"
+      ]
     }
   ]
 }

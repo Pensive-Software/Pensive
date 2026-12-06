@@ -21,7 +21,7 @@ Pensive is a review-first Git client written in Rust with GPUI.
 ## Worktrees
 
 - To start a new thread for a task in its own worktree, use the `pooled-thread` skill. It reuses a worktree with a warm build.
-- If your checkout is a slot in that pool (`script/worktree list` shows it), run `script/worktree release` when the user says the work is done. It keeps the branch, so delete the branch after releasing if it's merged.
+- If your checkout is a slot in that pool (`script/worktree list` shows it), run `script/worktree release` when the user says the work is done. It keeps the branch, so delete the branch after releasing if it's merged. Then start any queued tasks with the `pooled-thread` skill.
 
 ## Skills
 
