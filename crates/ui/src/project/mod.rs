@@ -308,7 +308,7 @@ impl ProjectView {
     }
 
     pub fn set_all_staged(&mut self, staged: bool, cx: &mut Context<Self>) {
-        if !self.may_change(cx) {
+        if !self.trusted_or_ask(cx) {
             return;
         }
         let worktree = self.worktree.clone();
@@ -448,7 +448,7 @@ impl ProjectView {
         let Some(staging) = self.changes(cx).file(path).map(FileChange::staging) else {
             return;
         };
-        if !self.may_change(cx) {
+        if !self.trusted_or_ask(cx) {
             return;
         }
         let worktree = self.worktree.clone();
@@ -457,9 +457,9 @@ impl ProjectView {
         });
     }
 
-    /// Whether the repository may be changed. One that isn't trusted, or not yet known to be, is
-    /// only read, so the window asks for trust instead.
-    fn may_change(&self, cx: &mut Context<Self>) -> bool {
+    /// Whether the repository is trusted, so it may be changed. Otherwise the window asks for
+    /// trust, even before the list of trusted repositories is read.
+    fn trusted_or_ask(&self, cx: &mut Context<Self>) -> bool {
         let trusted = self.projects.read(cx).trusts(self.project) == Some(true);
         if !trusted {
             cx.emit(TrustWanted);
@@ -635,7 +635,7 @@ impl ProjectView {
         done: fn(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) {
-        if self.is_running(control) || !self.may_change(cx) {
+        if self.is_running(control) || !self.trusted_or_ask(cx) {
             return;
         }
         let worktree = self.worktree.clone();
@@ -687,7 +687,7 @@ impl ProjectView {
     /// Checks out a branch, then shows its changes from the top. Git's refusal shows in the
     /// notices.
     pub(crate) fn check_out(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
-        if !self.may_change(cx) {
+        if !self.trusted_or_ask(cx) {
             return;
         }
         let (project, worktree) = (self.project, self.worktree.clone());

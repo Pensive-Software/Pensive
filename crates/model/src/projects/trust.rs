@@ -94,6 +94,11 @@ impl Projects {
         Some(trusted.contains(&project.repository.root))
     }
 
+    /// Whether `project` is known not to be trusted, which it isn't until the list is read.
+    pub fn untrusted(&self, project: ProjectId) -> bool {
+        self.trusts(project) == Some(false)
+    }
+
     /// The repositories trusted, once known.
     pub fn trusted_repositories(&self) -> Option<&TrustedRepositories> {
         self.trusted.as_ref()

@@ -386,7 +386,7 @@ impl Pensive {
             return None;
         }
         let shown = self.screen.project().filter(|_| self.settings.is_none())?;
-        let untrusted = self.projects.read(cx).trusts(shown.id) == Some(false);
+        let untrusted = self.projects.read(cx).untrusted(shown.id);
         (untrusted && !shown.not_now).then_some(shown.id)
     }
 
@@ -665,8 +665,8 @@ impl Pensive {
         let Some(shown) = self.screen.project().filter(|_| has_project) else {
             return title_bar;
         };
-        let restricted = self.projects.read(cx).trusts(shown.id) == Some(false)
-            && self.asking_trust(cx).is_none();
+        let restricted =
+            self.projects.read(cx).untrusted(shown.id) && self.asking_trust(cx).is_none();
         let title_bar = title_bar
             .run(self.run_button(shown, cx))
             .restricted(restricted)
@@ -710,7 +710,7 @@ impl Pensive {
                 cx,
                 move |this: &mut Self, action: RunAction, window, cx| {
                     let runs = matches!(action, RunAction::Run | RunAction::Restart);
-                    if runs && this.projects.read(cx).trusts(project) == Some(false) {
+                    if runs && this.projects.read(cx).untrusted(project) {
                         return this.ask_trust(window, cx);
                     }
                     let notice = match action {
