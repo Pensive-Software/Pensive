@@ -1,3 +1,6 @@
+# Settings for this machine only, such as sccache. Ignored by Git. See CONTRIBUTING.md.
+include = [{ path = "local.toml", optional = true }]
+
 [alias]
 # `cargo mocks [FILTER]` renders mocks to target/mocks. `cargo mocks --matrix FILTER...` renders
 # the window mocks that match at many window sizes, zooms and densities to target/mocks-matrix.

@@ -89,6 +89,36 @@ cargo build --profile debug-deps
 
 Then point your debugger at `target/debug-deps/pensive` (`pensive.exe` on Windows). The profile builds into its own directory, so switching back to a plain `cargo build` doesn't rebuild anything.
 
+## Running several agents at once
+
+A new Git worktree builds Pensive from scratch: several minutes at full CPU, and about 12 GB in its `target/` folder. When each agent gets a fresh worktree, those builds pile up. `script/worktree` keeps a small pool of worktrees and hands them out again, so a new task starts with a warm build and only recompiles what its branch changed.
+
+```sh
+script/worktree claim fix/scroll-jank          # puts a free slot on a new branch from origin/master and prints its path
+script/worktree claim fix/scroll-jank my-base  # the same, from another base
+script/worktree release <path>                 # frees the slot. The branch and its commits stay
+script/worktree list
+```
+
+Slots live next to your checkout in `pensive-pool/`, four at most. Set `PENSIVE_POOL_DIR` or `PENSIVE_POOL_SIZE` to change either. A slot with uncommitted or untracked files is never handed out or released, so nobody's work gets overwritten. Claiming a branch that already exists picks it up where it left off.
+
+Each slot is locked with `git worktree lock`, so a tool that deletes a worktree along with its task leaves slots alone. To shrink the pool, unlock and remove a slot yourself: `git worktree unlock <path> && git worktree remove <path>`.
+
+### Settings for your machine
+
+`.cargo/local.toml` holds Cargo settings for one machine. Git ignores it, and every pool slot links to the one in your main checkout. Keep it to settings that change how fast Pensive builds, not what it builds, so your builds match CI:
+
+```toml
+[build]
+rustc-wrapper = "sccache"  # compiles each dependency once for every worktree
+```
+
+`.cargo/config.toml` wins where both set a value, so this file can add settings but not change the repo's.
+
+[sccache](https://github.com/mozilla/sccache) needs `cargo install sccache --locked` first. Keep incremental compilation on. sccache can't cache Pensive's own crates, which incremental compilation already rebuilds in seconds, and it caches the dependencies, which are most of a cold build.
+
+Old builds pile up in `target/` folders. [cargo-sweep](https://github.com/holmgr/cargo-sweep) deletes the ones not used for a number of days, for example `cargo sweep --recursive --time 7 ../pensive-pool`.
+
 ## Before opening a pull request
 
 CI rejects formatting differences, any compiler or clippy warning, and failing tests. To run the same checks locally:

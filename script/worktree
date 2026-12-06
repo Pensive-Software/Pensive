@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Hands out reusable worktrees that keep their build cache, so parallel work doesn't build from scratch.
+#
+#   script/worktree claim <branch> [<base>]   puts a free slot on <branch> and prints its path
+#   script/worktree release [<path>]          frees the slot at <path>, or the current one
+#   script/worktree list                      shows every slot
+#
+# Slots live in PENSIVE_POOL_DIR (default: <main checkout>-pool), at most PENSIVE_POOL_SIZE (default 4).
+set -euo pipefail
+
+lock_reason="pensive pool"
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+pool=${PENSIVE_POOL_DIR:-$main-pool}
+size=${PENSIVE_POOL_SIZE:-4}
+
+die() {
+  echo "script/worktree: $*" >&2
+  exit 1
+}
+
+# The claim marker sits in the slot's Git metadata, so it never shows up in the working tree.
+# Making it is atomic, which keeps two claims from taking the same slot.
+marker() {
+  echo "$(git -C "$1" rev-parse --absolute-git-dir)/pensive-claim"
+}
+
+unclaim() {
+  rm -r "$(marker "$1")"
+}
+
+is_dirty() {
+  [ -n "$(git -C "$1" status --porcelain)" ]
+}
+
+# A linked worktree has a `.git` file. Anything else in the pool folder isn't a slot, and Git
+# commands there could reach a repository further up.
+is_slot() {
+  [ -f "$1/.git" ]
+}
+
+# Points the slot's `.cargo/local.toml` at the main checkout's, so per-machine settings are written once.
+# Branches from before the file was ignored would show the link as an uncommitted change, so they go without.
+link_local_config() {
+  local link=$1/.cargo/local.toml
+  if [ -e "$main/.cargo/local.toml" ] && git -C "$1" check-ignore --quiet --no-index .cargo/local.toml; then
+    ln -sfn "$main/.cargo/local.toml" "$link"
+  elif [ -L "$link" ]; then
+    rm "$link"
+  fi
+}
+
+fetch_base() {
+  local remote=${1%%/*}
+  if [ "$remote" != "$1" ] && git remote | grep -qx "$remote"; then
+    git fetch --quiet "$remote" "${1#*/}"
+  fi
+}
+
+claim() {
+  local branch=${1:?usage: script/worktree claim <branch> [<base>]}
+  local base
+  base=${2:-$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD)} ||
+    die "no default base. Pass one, or run git remote set-head origin --auto."
+  local existing=false
+  if git show-ref --quiet --verify "refs/heads/$branch"; then
+    existing=true
+  else
+    fetch_base "$base"
+  fi
+
+  mkdir -p "$pool"
+  local n slot
+  for n in $(seq 1 "$size"); do
+    slot=$pool/pool-$n
+    if [ ! -e "$slot" ]; then
+      git worktree add --quiet --detach --lock --reason "$lock_reason" "$slot" "$base" 2>/dev/null || continue
+    fi
+    is_slot "$slot" || continue
+    mkdir "$(marker "$slot")" 2>/dev/null || continue
+    if is_dirty "$slot"; then
+      unclaim "$slot"
+      continue
+    fi
+    date +%s >"$(marker "$slot")/since"
+
+    link_local_config "$slot"
+    if $existing; then
+      git -C "$slot" switch --quiet "$branch"
+    else
+      git -C "$slot" switch --quiet --no-track -c "$branch" "$base"
+    fi || {
+      unclaim "$slot"
+      die "could not switch $slot to $branch"
+    }
+    echo "$slot"
+    return
+  done
+  die "all $size slots are claimed or have uncommitted changes. See script/worktree list."
+}
+
+release() {
+  local slot
+  slot=$(git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null) || die "${1:-.} is not in a worktree"
+  [ "$(dirname "$slot")" = "$(cd "$pool" && pwd -P)" ] && is_slot "$slot" || die "$slot is not a slot in $pool"
+  [ -d "$(marker "$slot")" ] || {
+    echo "$slot is already free"
+    return
+  }
+  is_dirty "$slot" && die "$slot has uncommitted changes. Commit or discard them first."
+  # Detaching frees the branch, since Git checks a branch out in only one worktree at a time.
+  git -C "$slot" switch --quiet --detach
+  unclaim "$slot"
+  echo "released $slot"
+}
+
+age() {
+  local seconds=$(($(date +%s) - $1))
+  if ((seconds < 3600)); then
+    echo "$((seconds / 60))m ago"
+  elif ((seconds < 86400)); then
+    echo "$((seconds / 3600))h ago"
+  else
+    echo "$((seconds / 86400))d ago"
+  fi
+}
+
+list() {
+  [ -d "$pool" ] || {
+    echo "No slots yet. script/worktree claim makes the first one in $pool."
+    return
+  }
+  printf "%-8s %-9s %-36s %s\n" slot state branch claimed
+  local slot state branch since
+  while IFS= read -r slot; do
+    is_slot "$slot" || continue
+    branch=$(git -C "$slot" symbolic-ref --quiet --short HEAD || echo "(detached)")
+    since=-
+    state=free
+    if [ -d "$(marker "$slot")" ]; then
+      state=claimed
+      [ -f "$(marker "$slot")/since" ] && since=$(age "$(cat "$(marker "$slot")/since")")
+    fi
+    is_dirty "$slot" && state=dirty
+    printf "%-8s %-9s %-36s %s\n" "$(basename "$slot")" "$state" "$branch" "$since"
+  done < <(printf '%s\n' "$pool"/pool-* | sort -V)
+}
+
+case ${1:-} in
+  claim | release | list) "$@" ;;
+  *) sed -n '2,8s/^# \{0,1\}//p' "$0" >&2 && exit 1 ;;
+esac
