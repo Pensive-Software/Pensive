@@ -181,6 +181,7 @@ impl Projects {
             .is_some_and(|state| state.finish_read(ticket, read))
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn insert_changes(&mut self, worktree: PathBuf, changes: Load<Changes>) {
         self.worktree_state_mut(&worktree).changes = Some(changes.map(Arc::new));
     }
