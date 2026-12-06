@@ -169,13 +169,10 @@ impl Projects {
     /// already here reads it again.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<Result<ProjectId>> {
         let title = format!("Couldn't open {}", path.display());
-        let trust = self.trust(&path);
-        let read = self.git.call(
+        let read = self.call_git(
+            &path,
             title,
-            {
-                let path = path.clone();
-                move |git| git.repository(&path, trust)
-            },
+            |git, path, trust| git.repository(path, trust),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -248,10 +245,12 @@ impl Projects {
             return Task::ready(Ok(()));
         };
         let title = format!("Couldn't read {}", root.display());
-        let trust = self.trust(&root);
-        let read = self
-            .git
-            .call(title, move |git| git.repository(&root, trust), cx);
+        let read = self.call_git(
+            &root,
+            title,
+            |git, root, trust| git.repository(root, trust),
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let repository = read.await?;
             this.update(cx, |this, cx| {
@@ -270,10 +269,10 @@ impl Projects {
 
     /// Lists the files in the worktree at `worktree` off the UI thread, replacing what's cached.
     pub fn read_files(&mut self, worktree: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
-        let (path, trust) = (worktree.clone(), self.trust(&worktree));
-        let read = self.git.call(
+        let read = self.call_git(
+            &worktree,
             "Couldn't list files",
-            move |git| git.files(&path, trust),
+            |git, path, trust| git.files(path, trust),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -415,14 +414,13 @@ impl Projects {
         };
         project.repository.identity.id = Some(project_id.clone());
         let root = project.repository.root.clone();
-        let trust = self.trust(&root);
-        self.git
-            .call(
-                "Couldn't keep the project's id in its Git config",
-                move |git| git.set_project_id(&root, trust, &project_id),
-                cx,
-            )
-            .detach();
+        self.call_git(
+            &root,
+            "Couldn't keep the project's id in its Git config",
+            move |git, root, trust| git.set_project_id(root, trust, &project_id),
+            cx,
+        )
+        .detach();
     }
 
     pub fn project(&self, id: ProjectId) -> Option<&Project> {

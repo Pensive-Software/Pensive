@@ -94,23 +94,22 @@ impl Projects {
             self.worktree_state_mut(&worktree).changes = Some(Load::Loading);
             cx.notify();
         }
-        let path = worktree.clone();
         let earlier = self
             .worktree_state(&worktree)
             .map_or(0, |state| state.earlier);
         let chosen = self
             .project_at(&worktree)
             .and_then(|project| self.project_state(project)?.chosen_base.clone());
-        let trust = self.trust(&worktree);
-        let read = self.git.call(
+        let read = self.call_git(
+            &worktree,
             "Couldn't read changes",
-            move |git| {
+            move |git, path, trust| {
                 let named = match chosen {
                     Some(chosen) => Ok(Some(chosen.to_string())),
-                    None => ProjectFile::base_branch_in(git, &path),
+                    None => ProjectFile::base_branch_in(git, path),
                 };
                 let base = named.as_ref().ok().cloned().flatten();
-                let changes = git.changes(&path, trust, earlier, base.as_deref())?;
+                let changes = git.changes(path, trust, earlier, base.as_deref())?;
                 Ok((changes, named.err()))
             },
             cx,
