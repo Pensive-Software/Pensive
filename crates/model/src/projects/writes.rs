@@ -72,12 +72,11 @@ impl Projects {
         let worktree = worktree.to_path_buf();
         self.writes.push(
             async move |this, cx| {
-                let path = worktree.clone();
                 let Ok(write) = this.update(cx, |this, cx| {
-                    let trust = this.trust(&path);
-                    this.git.call(
+                    this.call_git(
+                        &worktree,
                         title,
-                        move |git| git.set_staged(&path, trust, &pathspecs, staged),
+                        move |git, path, trust| git.set_staged(path, trust, &pathspecs, staged),
                         cx,
                     )
                 }) else {
@@ -172,11 +171,9 @@ impl Projects {
         let worktree = worktree.to_path_buf();
         self.writes.push(
             async move |this, cx| {
-                let path = worktree.clone();
-                let Ok(write) = this.update(cx, |this, cx| {
-                    let trust = this.trust(&path);
-                    this.git.call(title, move |git| work(git, &path, trust), cx)
-                }) else {
+                let Ok(write) =
+                    this.update(cx, |this, cx| this.call_git(&worktree, title, work, cx))
+                else {
                     return;
                 };
                 let result = write.await;

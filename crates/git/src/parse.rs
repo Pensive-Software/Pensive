@@ -82,15 +82,10 @@ pub(crate) fn named_times(output: &[u8]) -> impl Iterator<Item = (String, System
 
 /// Leaves out a submodule whose only changes are to its files. Git would look inside it for those,
 /// running what the submodule's own config names. A submodule whose commit changed still shows.
-const NO_SUBMODULE_FILES: &str = "--ignore-submodules=dirty";
+/// Only a restricted repository needs it.
+pub(crate) const NO_SUBMODULE_FILES: &str = "--ignore-submodules=dirty";
 
-pub(crate) const STATUS: &[&str] = &[
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--no-renames",
-    NO_SUBMODULE_FILES,
-];
+pub(crate) const STATUS: &[&str] = &["status", "--porcelain=v1", "-z", "--no-renames"];
 
 /// The changed paths, relative to the worktree.
 pub(crate) fn status_paths(output: &[u8]) -> Vec<PathBuf> {
@@ -108,7 +103,6 @@ pub(crate) const UNCOMMITTED: &[&str] = &[
     "-z",
     "--untracked-files=all",
     "--find-renames",
-    NO_SUBMODULE_FILES,
 ];
 
 /// Reads `UNCOMMITTED`: each changed file, with no line counts yet.
@@ -202,7 +196,7 @@ fn nth_rest(entry: &[u8], n: usize) -> Option<&[u8]> {
 }
 
 /// Followed by the commit to compare the worktree with.
-pub(crate) const LINE_COUNTS: &[&str] = &["diff", "-M", "--numstat", "-z", NO_SUBMODULE_FILES];
+pub(crate) const LINE_COUNTS: &[&str] = &["diff", "-M", "--numstat", "-z"];
 
 /// Reads `LINE_COUNTS`: lines added and removed, by each file's new path.
 pub(crate) fn line_counts(output: &[u8]) -> HashMap<PathBuf, (usize, usize)> {

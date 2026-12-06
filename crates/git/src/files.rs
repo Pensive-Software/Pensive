@@ -1,7 +1,7 @@
 //! Lists a worktree's files with `git ls-files`, what Git tracks or would add and what `.gitignore`
 //! leaves out.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use model::WorktreeFiles;
@@ -26,15 +26,15 @@ const IGNORED: &[&str] = &[
     "--directory",
 ];
 
-pub(crate) fn files(cli: Runner<'_>, worktree: &Path) -> Result<WorktreeFiles> {
-    let mut files: Vec<PathBuf> = entries(&cli.git(worktree, LISTED)?)
+pub(crate) fn files(cli: &Runner<'_>) -> Result<WorktreeFiles> {
+    let mut files: Vec<PathBuf> = entries(&cli.git(LISTED)?)
         // A tracked file deleted from disk is still in the index.
-        .filter(|path| worktree.join(path).exists())
+        .filter(|path| cli.dir().join(path).exists())
         .map(PathBuf::from)
         .collect();
     files.dedup();
     let (folders, ignored): (Vec<_>, Vec<_>) =
-        entries(&cli.git(worktree, IGNORED)?).partition(|path| path.ends_with('/'));
+        entries(&cli.git(IGNORED)?).partition(|path| path.ends_with('/'));
     Ok(WorktreeFiles {
         files,
         ignored_files: ignored.into_iter().map(PathBuf::from).collect(),

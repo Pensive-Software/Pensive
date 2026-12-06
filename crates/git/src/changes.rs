@@ -17,20 +17,13 @@ const MAX_COMMITS: usize = 100;
 const MAX_COUNTED_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) fn changes(
-    cli: Runner<'_>,
-    worktree: &Path,
+    cli: &Runner<'_>,
     earlier: usize,
     named_base: Option<&str>,
 ) -> Result<Changes> {
-    let head = text(
-        cli.git(worktree, &["rev-parse", "-q", "--verify", "HEAD"])
-            .ok(),
-    );
-    let branch = text(
-        cli.git(worktree, &["symbolic-ref", "-q", "--short", "HEAD"])
-            .ok(),
-    );
-    let uncommitted = uncommitted(cli, worktree, head.is_some())?;
+    let head = text(cli.git(&["rev-parse", "-q", "--verify", "HEAD"]).ok());
+    let branch = text(cli.git(&["symbolic-ref", "-q", "--short", "HEAD"]).ok());
+    let uncommitted = uncommitted(cli, head.is_some())?;
     let Some(head) = head else {
         // Before the first commit there's nothing to compare with.
         return Ok(Changes {
@@ -39,22 +32,22 @@ pub(crate) fn changes(
         });
     };
     let tracking = match &branch {
-        Some(branch) => tracking(cli, worktree, branch)?,
+        Some(branch) => tracking(cli, branch)?,
         None => None,
     };
     let remote = tracking
         .as_ref()
         .map_or("origin", |tracking| tracking.remote.as_str());
-    let named = named_base.and_then(|name| base_refs(cli, worktree, remote, name));
+    let named = named_base.and_then(|name| base_refs(cli, remote, name));
     let unknown_base = named_base.filter(|_| named.is_none()).map(Into::into);
     let was_named = named.is_some();
     let base = named
-        .or_else(|| guessed_base(cli, worktree, remote))
+        .or_else(|| guessed_base(cli, remote))
         .filter(|(name, _)| branch.as_deref() != Some(name.as_str()));
     let unpushed: Option<HashSet<String>> = match &tracking {
         Some(tracking) => {
             let exclude = format!("^{}", tracking.reference);
-            let listed = cli.git(worktree, &["rev-list", &head, &exclude, "--"])?;
+            let listed = cli.git(&["rev-list", &head, &exclude, "--"])?;
             Some(lines(&listed).collect())
         }
         None => None,
@@ -62,7 +55,6 @@ pub(crate) fn changes(
     let excluded = base.iter().flat_map(|(_, references)| references);
     let commits = log(
         cli,
-        worktree,
         MAX_COMMITS,
         std::iter::once(head.clone()).chain(excluded.map(|reference| format!("^{reference}"))),
         |sha| {
@@ -76,8 +68,8 @@ pub(crate) fn changes(
             let mut merge_base = vec!["merge-base", head.as_str()];
             merge_base.extend(references.iter().map(String::as_str));
             // Unrelated histories have no commit in common, and so nothing earlier.
-            match text(cli.git(worktree, &merge_base).ok()) {
-                Some(start) => log(cli, worktree, earlier.min(MAX_COMMITS), [start], |_| true)?,
+            match text(cli.git(&merge_base).ok()) {
+                Some(start) => log(cli, earlier.min(MAX_COMMITS), [start], |_| true)?,
                 None => Vec::new(),
             }
         }
@@ -101,8 +93,7 @@ pub(crate) fn changes(
 
 /// Up to `count` commits in `range`, newest first, with `pushed` telling which the upstream has.
 fn log(
-    cli: Runner<'_>,
-    worktree: &Path,
+    cli: &Runner<'_>,
     count: usize,
     range: impl IntoIterator<Item = String>,
     pushed: impl Fn(&str) -> bool,
@@ -111,7 +102,7 @@ fn log(
     args.push(format!("--max-count={count}"));
     args.extend(range);
     args.push("--".to_owned());
-    Ok(parse::log(&cli.git(worktree, &args)?)
+    Ok(parse::log(&cli.git(&args)?)
         .into_iter()
         .map(|logged| Commit {
             pushed: pushed(&logged.sha),
@@ -124,12 +115,13 @@ fn log(
 }
 
 /// Each changed file with its line counts against HEAD, staged and unstaged together.
-fn uncommitted(cli: Runner<'_>, worktree: &Path, has_head: bool) -> Result<Vec<FileChange>> {
-    let mut files = parse::uncommitted(&cli.git(worktree, parse::UNCOMMITTED)?);
+fn uncommitted(cli: &Runner<'_>, has_head: bool) -> Result<Vec<FileChange>> {
+    let submodules = cli.submodule_args();
+    let mut files = parse::uncommitted(&cli.git(&[parse::UNCOMMITTED, submodules].concat())?);
     // Before the first commit only staged files can be compared, with nothing.
     let against = if has_head { "HEAD" } else { "--cached" };
-    let counts =
-        parse::line_counts(&cli.git(worktree, &[parse::LINE_COUNTS, &[against, "--"]].concat())?);
+    let args = [parse::LINE_COUNTS, submodules, &[against, "--"]].concat();
+    let counts = parse::line_counts(&cli.git(&args)?);
     for file in &mut files {
         (file.added, file.removed) = match counts.get(&file.path) {
             Some(&count)
@@ -137,7 +129,7 @@ fn uncommitted(cli: Runner<'_>, worktree: &Path, has_head: bool) -> Result<Vec<F
             {
                 count
             }
-            _ => (untracked_lines(&worktree.join(&file.path)), 0),
+            _ => (untracked_lines(&cli.dir().join(&file.path)), 0),
         };
     }
     Ok(files)
@@ -164,16 +156,13 @@ struct Tracking {
     behind: usize,
 }
 
-fn tracking(cli: Runner<'_>, worktree: &Path, branch: &str) -> Result<Option<Tracking>> {
+fn tracking(cli: &Runner<'_>, branch: &str) -> Result<Option<Tracking>> {
     let local = format!("refs/heads/{branch}");
-    let listed = cli.git(
-        worktree,
-        &[
-            "for-each-ref",
-            "--format=%(upstream:remotename)%00%(upstream)",
-            &local,
-        ],
-    )?;
+    let listed = cli.git(&[
+        "for-each-ref",
+        "--format=%(upstream:remotename)%00%(upstream)",
+        &local,
+    ])?;
     let Some((remote, reference)) = lines(&listed)
         .next()
         .and_then(|line| {
@@ -185,15 +174,13 @@ fn tracking(cli: Runner<'_>, worktree: &Path, branch: &str) -> Result<Option<Tra
         return Ok(None);
     };
     // The upstream is configured but hasn't been fetched yet.
-    let Some(reference) = resolve(cli, worktree, &reference) else {
+    let Some(reference) = resolve(cli, &reference) else {
         return Ok(None);
     };
     let range = format!("HEAD..{reference}");
-    let behind = text(Some(
-        cli.git(worktree, &["rev-list", "--count", &range, "--"])?,
-    ))
-    .and_then(|count| count.parse().ok())
-    .unwrap_or(0);
+    let behind = text(Some(cli.git(&["rev-list", "--count", &range, "--"])?))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0);
     Ok(Some(Tracking {
         remote,
         reference,
@@ -203,13 +190,9 @@ fn tracking(cli: Runner<'_>, worktree: &Path, branch: &str) -> Result<Option<Tra
 
 /// The branch this one most likely started from, as [`base_refs`] gives it: the remote's default
 /// branch, or failing that `main` or `master`.
-fn guessed_base(cli: Runner<'_>, worktree: &Path, remote: &str) -> Option<(String, Vec<String>)> {
+fn guessed_base(cli: &Runner<'_>, remote: &str) -> Option<(String, Vec<String>)> {
     let remote_head = format!("refs/remotes/{remote}/HEAD");
-    let default = text(
-        cli.git(worktree, &["symbolic-ref", "-q", &remote_head])
-            .ok(),
-    )
-    .and_then(|target| {
+    let default = text(cli.git(&["symbolic-ref", "-q", &remote_head]).ok()).and_then(|target| {
         Some(
             target
                 .strip_prefix(&format!("refs/remotes/{remote}/"))?
@@ -224,18 +207,13 @@ fn guessed_base(cli: Runner<'_>, worktree: &Path, remote: &str) -> Option<(Strin
         .clone()
         .into_iter()
         .chain(fallbacks)
-        .find_map(|name| base_refs(cli, worktree, remote, &name))
+        .find_map(|name| base_refs(cli, remote, &name))
 }
 
 /// The base branch `name`, as its name and the refs whose commits aren't this branch's, when the
 /// repository has it. Its refs on `remote` and on `origin` count, for a fork whose upstream is
 /// `origin`, and so does the local one, since any may be behind the others.
-fn base_refs(
-    cli: Runner<'_>,
-    worktree: &Path,
-    remote: &str,
-    name: &str,
-) -> Option<(String, Vec<String>)> {
+fn base_refs(cli: &Runner<'_>, remote: &str, name: &str) -> Option<(String, Vec<String>)> {
     let mut references = vec![format!("refs/remotes/{remote}/{name}")];
     if remote != "origin" {
         references.push(format!("refs/remotes/origin/{name}"));
@@ -244,21 +222,20 @@ fn base_refs(
     // A name such as `main:README` resolves too, to a file, so only a commit counts.
     references.retain(|reference| {
         let commit = format!("{reference}^{{commit}}");
-        resolve(cli, worktree, &commit).is_some()
+        resolve(cli, &commit).is_some()
     });
     (!references.is_empty()).then(|| (name.to_owned(), references))
 }
 
 /// `reference` if it exists.
-fn resolve(cli: Runner<'_>, worktree: &Path, reference: &str) -> Option<String> {
-    cli.git(worktree, &["rev-parse", "-q", "--verify", reference])
+fn resolve(cli: &Runner<'_>, reference: &str) -> Option<String> {
+    cli.git(&["rev-parse", "-q", "--verify", reference])
         .is_ok()
         .then(|| reference.to_owned())
 }
 
 pub(crate) fn versions(
-    cli: Runner<'_>,
-    worktree: &Path,
+    cli: &Runner<'_>,
     key: &FileKey,
     renamed_from: Option<&Path>,
 ) -> Result<FileVersions> {
@@ -267,10 +244,10 @@ pub(crate) fn versions(
         Source::Uncommitted => ("HEAD".to_owned(), None),
         Source::Commit(sha) => (format!("{sha}^"), Some(sha.as_ref())),
     };
-    let (old, old_origin) = committed_version(cli, worktree, &old_revision, old_path)?;
+    let (old, old_origin) = committed_version(cli, &old_revision, old_path)?;
     let (new, new_origin) = match new_revision {
-        Some(revision) => committed_version(cli, worktree, revision, &key.path)?,
-        None => (read_file(worktree, &key.path)?, FileOrigin::Worktree),
+        Some(revision) => committed_version(cli, revision, &key.path)?,
+        None => (read_file(cli.dir(), &key.path)?, FileOrigin::Worktree),
     };
     Ok(FileVersions {
         old,
@@ -287,22 +264,18 @@ pub(crate) fn versions(
 }
 
 fn committed_version(
-    cli: Runner<'_>,
-    worktree: &Path,
+    cli: &Runner<'_>,
     revision: &str,
     path: &Path,
 ) -> Result<(Version, FileOrigin)> {
-    let resolved = match cli.git(
-        worktree,
-        &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
-    ) {
+    let resolved = match cli.git(&["rev-parse", "--verify", &format!("{revision}^{{commit}}")]) {
         Ok(output) => String::from_utf8(output)?.trim().to_owned(),
-        Err(_) if resolve(cli, worktree, revision).is_none() => {
+        Err(_) if resolve(cli, revision).is_none() => {
             return Ok((Version::Missing, FileOrigin::Commit(None)));
         }
         Err(error) => return Err(error),
     };
-    let version = blob(cli, worktree, &resolved, path)?;
+    let version = blob(cli, &resolved, path)?;
     Ok((version, FileOrigin::Commit(Some(resolved))))
 }
 
@@ -324,21 +297,18 @@ pub(crate) fn read_file(worktree: &Path, path: &Path) -> Result<Version> {
 /// match the worktree's. A submodule there is a commit, not a file, so it's missing, and so is
 /// every file in a revision that doesn't exist, such as HEAD before the first commit or the parent
 /// of a root commit.
-fn blob(cli: Runner<'_>, worktree: &Path, revision: &str, path: &Path) -> Result<Version> {
-    let listed = match cli.git(
-        worktree,
-        &[
-            OsString::from("ls-tree"),
-            "-z".into(),
-            "--full-tree".into(),
-            "--format=%(objecttype) %(objectname)".into(),
-            revision.into(),
-            "--".into(),
-            path.into(),
-        ],
-    ) {
+fn blob(cli: &Runner<'_>, revision: &str, path: &Path) -> Result<Version> {
+    let listed = match cli.git(&[
+        OsString::from("ls-tree"),
+        "-z".into(),
+        "--full-tree".into(),
+        "--format=%(objecttype) %(objectname)".into(),
+        revision.into(),
+        "--".into(),
+        path.into(),
+    ]) {
         Ok(listed) => listed,
-        Err(_) if resolve(cli, worktree, revision).is_none() => return Ok(Version::Missing),
+        Err(_) if resolve(cli, revision).is_none() => return Ok(Version::Missing),
         Err(error) => return Err(error),
     };
     // Nothing listed means the revision has no file at `path`.
@@ -349,10 +319,7 @@ fn blob(cli: Runner<'_>, worktree: &Path, revision: &str, path: &Path) -> Result
     let id = OsString::from(String::from_utf8_lossy(id).into_owned());
     let mut path_arg = OsString::from("--path=");
     path_arg.push(path);
-    let content = cli.git(
-        worktree,
-        &[OsString::from("cat-file"), "--filters".into(), path_arg, id],
-    )?;
+    let content = cli.git(&[OsString::from("cat-file"), "--filters".into(), path_arg, id])?;
     Ok(Version::from_bytes(content))
 }
 

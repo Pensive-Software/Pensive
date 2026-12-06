@@ -145,12 +145,14 @@ impl Projects {
             .changes(worktree)
             .and_then(|changes| changes.find(key))
             .and_then(|file| file.renamed_from.clone());
-        let trust = self.trust(worktree);
-        let (worktree, key) = (worktree.to_path_buf(), key.clone());
+        let key = key.clone();
         let title = format!("Couldn't open {}", key.path.display());
-        self.git.call(
+        self.call_git(
+            worktree,
             title,
-            move |git| git.versions(&worktree, trust, &key, renamed_from.as_deref()),
+            move |git, worktree, trust| {
+                git.versions(worktree, trust, &key, renamed_from.as_deref())
+            },
             cx,
         )
     }

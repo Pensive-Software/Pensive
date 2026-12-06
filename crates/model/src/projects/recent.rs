@@ -199,13 +199,10 @@ impl Projects {
             return Task::ready(Ok((known.id, self.worktree_for(known.id, &worktree))));
         }
         let title = format!("Couldn't open {}", root.display());
-        let trust = self.trust(&root);
-        let read = self.git.call(
+        let read = self.call_git(
+            &root,
             title,
-            {
-                let root = root.clone();
-                move |git| git.repository(&root, trust)
-            },
+            |git, root, trust| git.repository(root, trust),
             cx,
         );
         cx.spawn(async move |this, cx| {
