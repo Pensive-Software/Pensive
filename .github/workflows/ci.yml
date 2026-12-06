@@ -78,6 +78,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # Every feature, so code behind `demo` and `mocks` is checked too.
       - run: cargo clippy --all-targets --all-features
+      # A workspace build always turns on `mocks` for `ui` and `components`, since `pensive`'s
+      # dev-dependency asks for it. This builds their tests without it.
+      - if: runner.os == 'Linux'
+        run: cargo clippy -p ui -p components --all-targets
       - run: cargo build
       - if: runner.os != 'Windows'
         run: cargo test

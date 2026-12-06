@@ -1,6 +1,7 @@
 //! Views: the screens and panels that read models and own their view state.
 
 mod age;
+mod control_notice;
 #[cfg(feature = "mocks")]
 mod demo_window;
 mod editor;
@@ -41,9 +42,6 @@ pub use root::{Pensive, open_window};
 /// A view's panel beside the rail, such as the project's changes or Settings' pages. Every view
 /// uses one width, so switching between them reads as a change of view rather than a new place.
 const PANEL: Dp = dp(280.);
-
-/// How long a notice stays on the control it's about.
-const NOTICE_FOR: Duration = Duration::from_secs(3);
 
 /// Binds every view's keys and declares the views' settings.
 pub fn init(cx: &mut App) {

@@ -34,7 +34,8 @@ use theme::Dp;
 
 use self::{changes_panel::ChangesPanel, files_panel::FilesPanel};
 use crate::{
-    NOTICE_FOR, PANEL, clear_after,
+    PANEL, clear_after,
+    control_notice::ControlNotice,
     editor::{Editor, OpenDefinition},
     key_binding, notices,
     rail_gear::{GearClicked, rail_gear},
@@ -168,8 +169,7 @@ pub struct ProjectView {
     tooltip_delay: Option<Task<()>>,
     /// Set after Ctrl Shift C, until the tooltip goes back to the path.
     copied: Option<Task<()>>,
-    /// What the control used last had to say, until the task clears it.
-    notice: Option<(Control, Notice, Task<()>)>,
+    notice: Option<ControlNotice<Control>>,
     /// The Git commands running, by the control that started each.
     running: HashMap<Control, Task<()>>,
     /// What the panel beside the rail shows.
@@ -343,7 +343,8 @@ impl ProjectView {
     /// Shows that `control` isn't wired up yet, as if it had just been used.
     #[cfg(feature = "mocks")]
     pub fn show_not_wired(&mut self, control: Control, cx: &mut Context<Self>) {
-        self.notice = Some((control, Notice::not_wired(control.name()), Task::ready(())));
+        let notice = Notice::not_wired(control.name());
+        self.notice = Some(ControlNotice::lasting(control, notice));
         cx.notify();
     }
 
@@ -352,7 +353,7 @@ impl ProjectView {
     pub fn show_failure(&mut self, control: Control, error: &str, cx: &mut Context<Self>) {
         let error = anyhow::anyhow!(error.to_owned());
         let notice = Notice::failed(control.failed(), Origin::Git, &error);
-        self.notice = Some((control, notice, Task::ready(())));
+        self.notice = Some(ControlNotice::lasting(control, notice));
         cx.notify();
     }
 
@@ -536,8 +537,8 @@ impl ProjectView {
 
     /// Shows `notice` beside `control` for a while.
     fn show_notice(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
-        let clear = clear_after(NOTICE_FOR, |this| this.notice = None, cx);
-        self.notice = Some((control, notice, clear));
+        let clear = |this: &mut Self| this.notice = None;
+        self.notice = Some(ControlNotice::new(control, notice, clear, cx));
         cx.notify();
     }
 
@@ -566,8 +567,8 @@ impl ProjectView {
         let notice = self
             .notice
             .as_ref()
-            .filter(|(shown, ..)| *shown == control)
-            .map(|(_, notice, _)| notices::tooltip(notice));
+            .and_then(|shown| shown.on(control))
+            .map(notices::tooltip);
         div()
             .relative()
             .child(element)
@@ -644,7 +645,7 @@ impl ProjectView {
         if self
             .notice
             .as_ref()
-            .is_some_and(|(shown, ..)| *shown == control)
+            .is_some_and(|shown| shown.control == control)
         {
             self.notice = None;
         }
@@ -741,15 +742,13 @@ impl ProjectView {
                 dimmed: false,
             })
             .collect();
-        let notice = self
-            .notice
-            .as_ref()
-            .and_then(|(control, notice, _)| match control {
-                Control::Panel(panel) => {
-                    Some((panel.index(), notices::tooltip(notice).into_any_element()))
-                }
-                _ => None,
-            });
+        let notice = self.notice.as_ref().and_then(|shown| match shown.control {
+            Control::Panel(panel) => Some((
+                panel.index(),
+                notices::tooltip(&shown.notice).into_any_element(),
+            )),
+            _ => None,
+        });
         Rail::new(items, self.panel.index())
             .hovered(self.rail_hovered)
             .notice(notice)
@@ -964,9 +963,9 @@ mod tests {
         press_commit(&view, cx);
         assert_eq!(changes(&projects, cx).commits.len(), before);
         view.read_with(cx, |view, _| {
-            let (control, notice, _) = view.notice.as_ref().unwrap();
-            assert_eq!(*control, Control::Commit);
-            assert_eq!(notice.title, "Write a commit message first");
+            let shown = view.notice.as_ref().unwrap();
+            assert_eq!(shown.control, Control::Commit);
+            assert_eq!(shown.notice.title, "Write a commit message first");
         });
     }
 
@@ -1092,9 +1091,9 @@ mod tests {
         view.update(cx, |view, cx| view.sync(Control::Pull, cx));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
-            let (control, notice, _) = view.notice.as_ref().unwrap();
-            assert_eq!(*control, Control::Pull);
-            assert_eq!(notice.title, "Couldn't pull");
+            let shown = view.notice.as_ref().unwrap();
+            assert_eq!(shown.control, Control::Pull);
+            assert_eq!(shown.notice.title, "Couldn't pull");
             assert!(!view.is_running(Control::Pull));
         });
     }

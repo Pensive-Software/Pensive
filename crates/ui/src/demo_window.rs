@@ -4,7 +4,10 @@ use gpui::{App, AppContext, Bounds, Entity, Pixels, Size, WindowBounds};
 use mock::Mock;
 use model::Projects;
 
-use crate::root::{Pensive, first_window_bounds, window_options};
+use crate::root::{
+    Pensive,
+    window::{first_window_bounds, window_options},
+};
 
 /// A window `size` big, or opened like the app's first window without one. It shows the landing
 /// screen, or the mock whose id is `mock` as if opened from the mock browser. Fails, naming the
