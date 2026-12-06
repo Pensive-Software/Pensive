@@ -3,7 +3,7 @@
 //! names.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, Write as _},
     path::Path,
     process::{Child, Command, Stdio},
@@ -57,40 +57,61 @@ pub(crate) fn clean(git: &Path) -> Command {
 }
 
 impl GitCli {
-    /// Runs Git for a repository trusted as far as `trust` says.
-    pub(crate) fn at(&self, trust: Trust) -> Runner<'_> {
-        Runner { cli: self, trust }
+    /// Runs Git in `dir`, as far as its repository is trusted. A restricted repository's config is
+    /// listed here, once, for each command after to switch off what it names.
+    pub(crate) fn at<'a>(&'a self, dir: &'a Path, trust: Trust) -> Result<Runner<'a>> {
+        let mut runner = Runner {
+            cli: self,
+            dir,
+            trust,
+            overrides: Vec::new(),
+        };
+        if trust == Trust::Restricted {
+            // Listing the config runs nothing it names, so it needs no overrides itself.
+            runner.overrides = repo_config::overrides(&runner.git(repo_config::LIST)?);
+        }
+        Ok(runner)
     }
 
     /// Runs Git that changes the repository, which only a trusted one allows.
-    pub(crate) fn writing(&self, trust: Trust) -> Result<Runner<'_>> {
+    pub(crate) fn writing<'a>(&'a self, dir: &'a Path, trust: Trust) -> Result<Runner<'a>> {
         trust.allow_write()?;
-        Ok(self.at(trust))
+        self.at(dir, trust)
     }
 }
 
-/// Runs Git for one repository, as far as it's trusted.
-#[derive(Clone, Copy)]
+/// Runs Git in one folder, as far as its repository is trusted.
 pub(crate) struct Runner<'a> {
     cli: &'a GitCli,
+    dir: &'a Path,
     trust: Trust,
+    overrides: Vec<(OsString, &'static str)>,
 }
 
-impl Runner<'_> {
+impl<'a> Runner<'a> {
+    /// Runs Git in another folder of the same repository.
+    pub(crate) fn at<'b>(&self, dir: &'b Path) -> Result<Runner<'b>>
+    where
+        'a: 'b,
+    {
+        self.cli.at(dir, self.trust)
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        self.dir
+    }
+
     /// `git -C dir`, ready for arguments, or why there's no Git to run.
-    pub(crate) fn command(&self, dir: &Path) -> Result<Command> {
+    pub(crate) fn command(&self) -> Result<Command> {
         let mut command = clean(&self.cli.finder.git()?.path);
-        command.arg("-C").arg(dir);
+        command.arg("-C").arg(self.dir);
         if self.trust == Trust::Restricted {
             // A partial clone fetches an object it's missing, running the transport its config
             // names. This allows no transport, whatever the config says, so the fetch fails first.
             command.env("GIT_ALLOW_PROTOCOL", "none");
-            // Listing the config runs nothing, so it needn't be restricted itself.
-            let listed = self.cli.at(Trust::Trusted).git(dir, repo_config::LIST)?;
-            let overrides = repo_config::overrides(&listed);
             // These win over every config file and, unlike `-c`, keep a key with `=` in it whole.
-            command.env("GIT_CONFIG_COUNT", overrides.len().to_string());
-            for (index, (key, value)) in overrides.iter().enumerate() {
+            command.env("GIT_CONFIG_COUNT", self.overrides.len().to_string());
+            for (index, (key, value)) in self.overrides.iter().enumerate() {
                 command
                     .env(format!("GIT_CONFIG_KEY_{index}"), key)
                     .env(format!("GIT_CONFIG_VALUE_{index}"), value);
@@ -100,8 +121,8 @@ impl Runner<'_> {
     }
 
     /// Runs `git -C dir args` and returns what it printed, or fails with its error output.
-    pub(crate) fn git(&self, dir: &Path, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>> {
-        self.git_with_input(dir, args, None)
+    pub(crate) fn git(&self, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>> {
+        self.git_with_input(args, None)
     }
 
     /// [`Self::git`], writing `input` to its standard input when there is some. Git's output is
@@ -109,11 +130,10 @@ impl Runner<'_> {
     /// much.
     pub(crate) fn git_with_input(
         &self,
-        dir: &Path,
         args: &[impl AsRef<OsStr>],
         input: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
-        let mut command = self.command(dir)?;
+        let mut command = self.command()?;
         command
             .args(args)
             .stdout(Stdio::piped())
@@ -131,7 +151,7 @@ impl Runner<'_> {
             }
             started => started.context("couldn't start Git")?,
         };
-        finish(child, dir, args, input)
+        finish(child, self.dir, args, input)
     }
 }
 

@@ -31,9 +31,9 @@ const PROJECT_ID: &str = "pensive.project";
 
 /// What tells the repository at `root` apart. Each part Git can't give is left out: a missing id,
 /// no commits yet, or no remotes.
-fn identity(git: Runner<'_>, root: &Path) -> Identity {
+fn identity(git: &Runner<'_>) -> Identity {
     let text = |args: &[&str]| {
-        git.git(root, args)
+        git.git(args)
             .ok()
             .map(|output| String::from_utf8_lossy(&output).into_owned())
     };
@@ -73,8 +73,7 @@ pub struct GitCli {
 
 impl GitBackend for GitCli {
     fn repository(&self, path: &Path, trust: Trust) -> Result<Repository> {
-        let cli = self.at(trust);
-        let listed = parse::worktrees(&cli.git(path, parse::WORKTREES)?);
+        let listed = parse::worktrees(&self.at(path, trust)?.git(parse::WORKTREES)?);
         let root = listed
             .first()
             .map(|worktree| worktree.path.clone())
@@ -84,17 +83,18 @@ impl GitBackend for GitCli {
             // Git keeps listing a locked worktree after its folder is deleted.
             .filter(|worktree| worktree.checked_out && worktree.path.is_dir())
             .collect();
+        let git = self.at(&root, trust)?;
         Ok(Repository {
-            worktrees: worktrees(cli, &root, listed)?,
-            branches: branches(cli, &root)?,
-            identity: identity(cli, &root),
+            worktrees: worktrees(&git, listed)?,
+            branches: branches(&git)?,
+            identity: identity(&git),
             root,
         })
     }
 
     fn set_project_id(&self, path: &Path, trust: Trust, id: &str) -> Result<()> {
-        self.at(trust)
-            .git(path, &["config", "--local", PROJECT_ID, id])?;
+        self.at(path, trust)?
+            .git(&["config", "--local", PROJECT_ID, id])?;
         Ok(())
     }
 
@@ -105,7 +105,7 @@ impl GitBackend for GitCli {
         earlier: usize,
         base: Option<&str>,
     ) -> Result<Changes> {
-        changes::changes(self.at(trust), worktree, earlier, base)
+        changes::changes(&self.at(worktree, trust)?, earlier, base)
     }
 
     fn versions(
@@ -115,11 +115,11 @@ impl GitBackend for GitCli {
         key: &FileKey,
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions> {
-        changes::versions(self.at(trust), worktree, key, renamed_from)
+        changes::versions(&self.at(worktree, trust)?, key, renamed_from)
     }
 
     fn files(&self, worktree: &Path, trust: Trust) -> Result<WorktreeFiles> {
-        files::files(self.at(trust), worktree)
+        files::files(&self.at(worktree, trust)?)
     }
 
     fn read_file(&self, worktree: &Path, path: &Path) -> Result<Version> {
@@ -141,31 +141,31 @@ impl GitBackend for GitCli {
         paths: &[PathBuf],
         staged: bool,
     ) -> Result<()> {
-        staging::set_staged(self.writing(trust)?, worktree, paths, staged)
+        staging::set_staged(&self.writing(worktree, trust)?, paths, staged)
     }
 
     fn commit(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
-        commit::commit(self.writing(trust)?, worktree, message)
+        commit::commit(&self.writing(worktree, trust)?, message)
     }
 
     fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()> {
-        remote::fetch(self.writing(trust)?, worktree)
+        remote::fetch(&self.writing(worktree, trust)?)
     }
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
-        remote::pull(self.writing(trust)?, worktree)
+        remote::pull(&self.writing(worktree, trust)?)
     }
 
     fn push(&self, worktree: &Path, trust: Trust) -> Result<()> {
-        remote::push(self.writing(trust)?, worktree)
+        remote::push(&self.writing(worktree, trust)?)
     }
 
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
-        checkout::check_out(self.writing(trust)?, worktree, checkout)
+        checkout::check_out(&self.writing(worktree, trust)?, checkout)
     }
 }
 
-fn worktrees(cli: Runner<'_>, root: &Path, listed: Vec<ListedWorktree>) -> Result<Vec<Worktree>> {
+fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktree>> {
     let heads: Vec<&str> = listed
         .iter()
         .filter_map(|worktree| worktree.head.as_deref())
@@ -174,7 +174,7 @@ fn worktrees(cli: Runner<'_>, root: &Path, listed: Vec<ListedWorktree>) -> Resul
         HashMap::new()
     } else {
         let args = [parse::COMMIT_TIMES, &heads].concat();
-        parse::named_times(&cli.git(root, &args)?).collect()
+        parse::named_times(&git.git(&args)?).collect()
     };
     Ok(listed
         .into_iter()
@@ -183,7 +183,10 @@ fn worktrees(cli: Runner<'_>, root: &Path, listed: Vec<ListedWorktree>) -> Resul
                 .head
                 .and_then(|head| commit_times.get(&head).copied());
             // A worktree whose status Git can't read still shows, dated by its commit.
-            let changed = newest_change(cli, &worktree.path).unwrap_or_default();
+            let changed = git
+                .at(&worktree.path)
+                .and_then(|git| newest_change(&git))
+                .unwrap_or_default();
             Worktree {
                 path: worktree.path,
                 branch: worktree.branch.map(Into::into),
@@ -193,8 +196,8 @@ fn worktrees(cli: Runner<'_>, root: &Path, listed: Vec<ListedWorktree>) -> Resul
         .collect())
 }
 
-fn branches(cli: Runner<'_>, root: &Path) -> Result<Vec<Branch>> {
-    Ok(parse::named_times(&cli.git(root, parse::BRANCHES)?)
+fn branches(git: &Runner<'_>) -> Result<Vec<Branch>> {
+    Ok(parse::named_times(&git.git(parse::BRANCHES)?)
         .map(|(name, last_commit)| Branch {
             name: name.into(),
             last_commit,
@@ -202,13 +205,13 @@ fn branches(cli: Runner<'_>, root: &Path) -> Result<Vec<Branch>> {
         .collect())
 }
 
-/// When the newest uncommitted change in the worktree at `path` was saved, if it has any.
-fn newest_change(cli: Runner<'_>, path: &Path) -> Result<Option<SystemTime>> {
-    let status = cli.git(path, parse::STATUS)?;
+/// When the newest uncommitted change in the worktree `git` runs in was saved, if it has any.
+fn newest_change(git: &Runner<'_>) -> Result<Option<SystemTime>> {
+    let status = git.git(parse::STATUS)?;
     Ok(parse::status_paths(&status)
         .iter()
         // A deleted file has no time to report.
-        .filter_map(|changed| fs::metadata(path.join(changed)).ok()?.modified().ok())
+        .filter_map(|changed| fs::metadata(git.dir().join(changed)).ok()?.modified().ok())
         .max())
 }
 
@@ -255,8 +258,8 @@ mod tests {
         /// Git in the main worktree, set up as Pensive runs it but ignoring this machine's config.
         fn command(&self) -> Command {
             let mut command = GitCli::from_env()
-                .at(Trust::Trusted)
-                .command(&self.path())
+                .at(&self.path(), Trust::Trusted)
+                .and_then(|git| git.command())
                 .unwrap();
             command
                 .env("GIT_CONFIG_GLOBAL", self.dir.path().join("gitconfig"))
@@ -332,10 +335,9 @@ mod tests {
 
         /// The object `rev` names.
         fn rev_parse(&self, rev: &str) -> String {
-            let cli = GitCli::from_env();
-            let sha = cli
-                .at(Trust::Trusted)
-                .git(&self.path(), &["rev-parse", rev]);
+            let sha = GitCli::from_env()
+                .at(&self.path(), Trust::Trusted)
+                .and_then(|git| git.git(&["rev-parse", rev]));
             String::from_utf8(sha.unwrap()).unwrap().trim().to_owned()
         }
 

@@ -1,6 +1,6 @@
 //! Moves whole files into Git's index, and back out to their committed state.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 
@@ -10,12 +10,7 @@ use crate::command::Runner;
 /// be a file that was deleted, or, when unstaging, the old path of a rename. The paths go to Git
 /// on its standard input, so any number fits, and literally, so a name such as `*.rs` matches only
 /// itself.
-pub(crate) fn set_staged(
-    cli: Runner<'_>,
-    worktree: &Path,
-    paths: &[PathBuf],
-    staged: bool,
-) -> Result<()> {
+pub(crate) fn set_staged(cli: &Runner<'_>, paths: &[PathBuf], staged: bool) -> Result<()> {
     if paths.is_empty() {
         return Ok(());
     }
@@ -31,7 +26,7 @@ pub(crate) fn set_staged(
         &["reset", "-q"]
     };
     let args = [&["--literal-pathspecs"], command, PATHS_FROM_STDIN].concat();
-    cli.git_with_input(worktree, &args, Some(&input)).map(drop)
+    cli.git_with_input(&args, Some(&input)).map(drop)
 }
 
 const PATHS_FROM_STDIN: &[&str] = &["--pathspec-from-file=-", "--pathspec-file-nul"];
