@@ -74,8 +74,8 @@ impl SettingsView {
             let notice = self
                 .notice
                 .as_ref()
-                .filter(|(shown, ..)| *shown == tool)
-                .map(|(_, notice, _)| notices::tooltip(notice));
+                .and_then(|shown| shown.on(tool))
+                .map(notices::tooltip);
             div()
                 .relative()
                 .child(

@@ -34,7 +34,8 @@ pub use window::open_window;
 #[cfg(feature = "mocks")]
 use crate::mock_browser::MockMode;
 use crate::{
-    NOTICE_FOR, clear_after, key_binding,
+    control_notice::ControlNotice,
+    key_binding,
     notices::{self, NoticeOverlay},
     palette::{Keyword, OPEN_ON, PaletteEvent, PaletteView, Tab, scrim},
     project::ProjectView,
@@ -84,6 +85,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The Run button, as the control its notices are about.
+#[derive(PartialEq)]
+struct RunControl;
+
 pub struct Pensive {
     projects: Entity<Projects>,
     screen: Screen,
@@ -91,8 +96,7 @@ pub struct Pensive {
     /// Shown in place of the project or the landing screen while open.
     settings: Option<ShownSettings>,
     notices: Entity<NoticeOverlay>,
-    /// What the Run button had to say when last clicked, until the task clears it.
-    run_notice: Option<(Notice, Task<()>)>,
+    run_notice: Option<ControlNotice<RunControl>>,
     /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
     trust_focus: FocusHandle,
     /// Set while the window shows the mock browser, or a mock opened from it.
@@ -697,7 +701,7 @@ impl Pensive {
             .notice(
                 self.run_notice
                     .as_ref()
-                    .map(|(notice, _)| notices::tooltip(notice).into_any_element()),
+                    .map(|run| notices::tooltip(&run.notice).into_any_element()),
             )
             .on_action(view_callback_with(
                 cx,
@@ -720,9 +724,8 @@ impl Pensive {
                             Notice::not_wired("Run")
                         }
                     };
-                    let clear =
-                        clear_after(NOTICE_FOR, |this: &mut Self| this.run_notice = None, cx);
-                    this.run_notice = Some((notice, clear));
+                    let clear = |this: &mut Self| this.run_notice = None;
+                    this.run_notice = Some(ControlNotice::new(RunControl, notice, clear, cx));
                     cx.notify();
                 },
             ))

@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// One computation of a document's diff. Only the latest run's result is shown.
-pub enum DiffRun {}
+enum DiffRun {}
 
 pub(super) struct DocumentDiff {
     shown: LineDiff,
@@ -34,6 +34,15 @@ impl DocumentDiff {
     }
 }
 
+/// What a view of the document's lines was built from. Equal stamps mean the same lines with the
+/// same changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinesStamp {
+    diff: Ticket<DiffRun>,
+    text: usize,
+    lines: usize,
+}
+
 /// Both inputs and the particular request must still match before a diff can land.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DiffStamp {
@@ -49,14 +58,18 @@ impl Document {
         &self.diff.shown
     }
 
-    /// Changes when a new diff is published, even when the edit revision stays the same.
-    pub fn diff_revision(&self) -> Ticket<DiffRun> {
-        self.diff.revision
+    /// Changes with each edit, and again when the diff for it is published.
+    pub fn lines_stamp(&self) -> LinesStamp {
+        LinesStamp {
+            diff: self.diff.revision,
+            text: self.revision,
+            lines: self.line_count(),
+        }
     }
 
     pub(super) fn diff_stamp(&self) -> DiffStamp {
         DiffStamp {
-            base: self.base_snapshot.stamp().clone(),
+            base: self.base.snapshot.stamp().clone(),
             text: self.text_stamp(),
             run: self.diff.runs.current(),
         }
@@ -75,7 +88,7 @@ impl Document {
     pub(super) fn rediff(&mut self, cx: &mut Context<Self>) {
         self.diff.runs.advance();
         let stamp = self.diff_stamp();
-        let (base, text) = (self.base.clone(), self.text.clone());
+        let (base, text) = (self.base.text.clone(), self.text.clone());
         self.diff.running = Some(cx.spawn(async move |this, cx| {
             let diff = cx
                 .background_executor()
