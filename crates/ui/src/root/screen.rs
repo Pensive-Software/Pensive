@@ -53,6 +53,12 @@ impl Screen {
         }
     }
 
+    pub(super) fn close_palette(&mut self) {
+        if let Some(shown) = self.project_mut() {
+            shown.palette_open = false;
+        }
+    }
+
     /// Shows `view` of project `id`, with `gear` hearing its gear. Another worktree of the
     /// project shown keeps what's kept for the project, and another project starts afresh.
     pub(super) fn show(&mut self, id: ProjectId, view: Entity<ProjectView>, gear: Subscription) {

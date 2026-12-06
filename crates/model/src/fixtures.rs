@@ -137,7 +137,9 @@ fn projects_on(git: FakeGit) -> Projects {
     projects
 }
 
-fn as_of() -> SystemTime {
+/// The time the samples are as of, which the projects' and notices' clocks read in place of the
+/// real one so that mocks draw the same every time.
+pub fn as_of() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
 }
 
