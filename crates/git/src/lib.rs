@@ -326,17 +326,29 @@ mod tests {
                 .unwrap()
         }
 
+        fn set_staged(&self, paths: &[PathBuf], staged: bool) -> Result<()> {
+            GitCli::from_env().set_staged(&self.path(), Trust::Trusted, paths, staged)
+        }
+
+        /// The object `rev` names.
+        fn rev_parse(&self, rev: &str) -> String {
+            let cli = GitCli::from_env();
+            let sha = cli
+                .at(Trust::Trusted)
+                .git(&self.path(), &["rev-parse", rev]);
+            String::from_utf8(sha.unwrap()).unwrap().trim().to_owned()
+        }
+
         /// Every read the backend makes of the main worktree, returning the changes and the
         /// versions of `file`.
         fn read_all(&self, trust: Trust) -> (Changes, FileVersions) {
             let (cli, path) = (GitCli::from_env(), self.path());
             cli.repository(&path, trust).unwrap();
             cli.files(&path, trust).unwrap();
-            let versions = cli.versions(&path, trust, &uncommitted("file"), None);
-            (
-                cli.changes(&path, trust, 0, None).unwrap(),
-                versions.unwrap(),
-            )
+            let versions = cli
+                .versions(&path, trust, &uncommitted("file"), None)
+                .unwrap();
+            (cli.changes(&path, trust, 0, None).unwrap(), versions)
         }
 
         /// Whether a planted command left the file `name` next to the worktree.
@@ -752,15 +764,7 @@ mod tests {
         let repo = Repo::new();
         repo.write("old.js", "const x = 1;\n");
         repo.commit_all("initial");
-        let head = String::from_utf8(
-            GitCli::from_env()
-                .at(Trust::Trusted)
-                .git(&repo.path(), &["rev-parse", "HEAD"])
-                .unwrap(),
-        )
-        .unwrap()
-        .trim()
-        .to_owned();
+        let head = repo.rev_parse("HEAD");
         repo.run(&["mv", "old.js", "new.ts"]);
         let versions = repo.versions(&uncommitted("new.ts"), Some(Path::new("old.js")));
         assert_eq!(versions.old_source.path, Path::new("old.js"));
@@ -772,15 +776,7 @@ mod tests {
         assert_eq!(versions.new_source.origin, FileOrigin::Worktree);
         assert_eq!(versions.old, versions.new);
         repo.commit_all("rename");
-        let sha = String::from_utf8(
-            GitCli::from_env()
-                .at(Trust::Trusted)
-                .git(&repo.path(), &["rev-parse", "HEAD"])
-                .unwrap(),
-        )
-        .unwrap()
-        .trim()
-        .to_owned();
+        let sha = repo.rev_parse("HEAD");
         let committed = repo.versions(
             &FileKey {
                 source: Source::Commit(sha.clone().into()),
@@ -830,14 +826,8 @@ mod tests {
         repo.write("a.rs", "a\n");
         repo.commit_all("first");
         // A blob's id names an object that exists, but ls-tree can't list it.
-        let blob = String::from_utf8(
-            GitCli::from_env()
-                .at(Trust::Trusted)
-                .git(&repo.path(), &["rev-parse", "HEAD:a.rs"])
-                .unwrap(),
-        );
         let key = FileKey {
-            source: Source::Commit(blob.unwrap().trim().to_owned().into()),
+            source: Source::Commit(repo.rev_parse("HEAD:a.rs").into()),
             path: "a.rs".into(),
         };
         assert!(
@@ -867,22 +857,16 @@ mod tests {
                 .collect()
         };
 
-        GitCli::from_env()
-            .set_staged(&repo.path(), Trust::Trusted, &paths, true)
-            .unwrap();
+        repo.set_staged(&paths, true).unwrap();
         assert_eq!(staging(&repo), [Staging::Staged; 3]);
 
-        GitCli::from_env()
-            .set_staged(&repo.path(), Trust::Trusted, &paths[..1], false)
-            .unwrap();
+        repo.set_staged(&paths[..1], false).unwrap();
         assert_eq!(
             staging(&repo),
             [Staging::Unstaged, Staging::Staged, Staging::Staged]
         );
 
-        GitCli::from_env()
-            .set_staged(&repo.path(), Trust::Trusted, &paths, false)
-            .unwrap();
+        repo.set_staged(&paths, false).unwrap();
         assert_eq!(staging(&repo), [Staging::Unstaged; 3]);
         let new = repo.changes();
         let new = new.file(Path::new("new [a].rs")).unwrap();
@@ -894,13 +878,9 @@ mod tests {
         let repo = Repo::new();
         repo.write("a.rs", "a\n");
         let paths = [PathBuf::from("a.rs")];
-        GitCli::from_env()
-            .set_staged(&repo.path(), Trust::Trusted, &paths, true)
-            .unwrap();
+        repo.set_staged(&paths, true).unwrap();
         assert_eq!(repo.changes().uncommitted[0].staging(), Staging::Staged);
-        GitCli::from_env()
-            .set_staged(&repo.path(), Trust::Trusted, &paths, false)
-            .unwrap();
+        repo.set_staged(&paths, false).unwrap();
         assert_eq!(repo.changes().uncommitted[0].staging(), Staging::Unstaged);
     }
 
@@ -908,13 +888,8 @@ mod tests {
     fn staging_a_path_git_doesnt_know_fails_with_gits_reason() {
         let repo = Repo::new();
         repo.write("a.rs", "a\n");
-        let error = GitCli::from_env()
-            .set_staged(
-                &repo.path(),
-                Trust::Trusted,
-                &[PathBuf::from("missing.rs")],
-                true,
-            )
+        let error = repo
+            .set_staged(&[PathBuf::from("missing.rs")], true)
             .unwrap_err();
         assert!(error.to_string().contains("missing.rs"), "{error}");
     }
@@ -1034,14 +1009,7 @@ mod tests {
         let repo = Repo::new();
         repo.write("file", "one\n");
         repo.commit_all("first");
-        let blob = String::from_utf8(
-            GitCli::from_env()
-                .at(Trust::Trusted)
-                .git(&repo.path(), &["rev-parse", "HEAD:file"])
-                .unwrap(),
-        )
-        .unwrap();
-        let blob = blob.trim();
+        let blob = repo.rev_parse("HEAD:file");
         let object = repo.path().join(".git/objects").join(&blob[..2]);
         let object = object.join(&blob[2..]);
         // Git writes objects read-only, and Windows won't delete a read-only file.

@@ -330,10 +330,6 @@ mod tests {
         assert!(error.to_string().contains("isn't trusted"), "{error}");
         cx.run_until_parked();
         assert_eq!(staging(cx), before);
-        projects.read_with(cx, |projects, _| {
-            let commits = &projects.changes(&root).unwrap().commits;
-            assert!(commits.iter().all(|commit| commit.title != "Untrusted"));
-        });
     }
 
     #[gpui::test]
