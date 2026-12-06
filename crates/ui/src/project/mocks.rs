@@ -4,7 +4,7 @@
 use gpui::{AnyView, App, AppContext, Context, Window};
 use mock::Mock;
 use model::{
-    Projects,
+    Notices, Projects,
     fixtures::{self, FailingRead, HARBOR, PENSIVE},
 };
 use theme::DensityPreset;
@@ -220,6 +220,8 @@ pub(crate) fn mocks() -> Vec<Mock> {
 /// The pensive project's window on `projects`, which it reads its changes from as the app does.
 fn reading(projects: fn() -> Projects, window: &mut Window, cx: &mut App) -> AnyView {
     crate::declare_settings(cx);
+    // A failed read posts a toast, whose timer drains on the notices' clock.
+    Notices::global(cx).update(cx, |notices, _| notices.as_of = Some(fixtures::as_of()));
     let projects = cx.new(|_| projects());
     cx.new(|cx| Pensive::new(projects, Some(PENSIVE), window, cx))
         .into()

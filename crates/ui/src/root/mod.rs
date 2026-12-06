@@ -222,9 +222,7 @@ impl Pensive {
                 view
             }
         };
-        if let Some(shown) = self.screen.project_mut() {
-            shown.palette_open = false;
-        }
+        self.screen.close_palette();
         window.focus(&view.focus_handle(cx), cx);
         cx.notify();
     }
@@ -279,7 +277,11 @@ impl Pensive {
 
     /// Opens the palette on `tab`, or on the tab the `palette.open_on` setting names. On the
     /// landing screen it's already open, so this starts over, and Settings closes to show it.
+    /// While the trust dialog asks, it waits for an answer.
     pub fn open_palette(&mut self, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking_trust(cx).is_some() {
+            return;
+        }
         self.land();
         let overlay = match self.screen.project_mut() {
             Some(shown) => {
@@ -499,10 +501,10 @@ impl Pensive {
     }
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(shown) = self.screen.project_mut() else {
+        if self.screen.project().is_none() {
             return;
-        };
-        shown.palette_open = false;
+        }
+        self.screen.close_palette();
         self.focus_content(window, cx);
         cx.notify();
     }
@@ -613,7 +615,8 @@ impl Pensive {
         window.root::<Self>().flatten() == Some(cx.entity())
     }
 
-    /// Ctrl Shift M: the browser from anywhere, back to it from a mock, or out of it.
+    /// Ctrl Shift M: the browser from anywhere, closing the palette, back to it from a mock, or
+    /// out of it.
     #[cfg(feature = "mocks")]
     pub(crate) fn view_mocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &mut self.mocks {
@@ -621,6 +624,7 @@ impl Pensive {
                 let browser = cx.new(MockBrowser::new);
                 let subscription = cx.subscribe_in(&browser, window, Self::on_mock_browser_event);
                 self.mocks = Some(MockMode::new(browser, subscription, cx));
+                self.screen.close_palette();
             }
             Some(mode) if mode.shown.is_some() => mode.restore(cx),
             Some(_) => return self.back_from_mocks(window, cx),
@@ -1220,6 +1224,16 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_palette_waits_while_the_trust_dialog_asks(cx: &mut TestAppContext) {
+        let (view, cx) = untrusted_window(cx);
+        cx.dispatch_action(OpenPalette);
+        assert!(!palette_open(&view, cx));
+        let focused =
+            cx.update(|window, cx| view.read(cx).trust_focus.contains_focused(window, cx));
+        assert!(focused);
+    }
+
+    #[gpui::test]
     fn trust_repository_trusts_it_and_the_dialog_closes(cx: &mut TestAppContext) {
         let (view, cx) = untrusted_window(cx);
         let trust = cx.debug_bounds("trust-repository").unwrap();
@@ -1564,6 +1578,17 @@ mod tests {
             assert!(pensive.mocks.is_none());
             assert!(pensive.settings.is_some());
         });
+    }
+
+    #[cfg(feature = "mocks")]
+    #[gpui::test]
+    fn the_mock_browser_closes_the_palette(cx: &mut TestAppContext) {
+        use crate::mock_browser::ViewMocks;
+
+        let (view, cx) = pensive_window(cx);
+        cx.dispatch_action(OpenPalette);
+        cx.dispatch_action(ViewMocks);
+        assert!(!palette_open(&view, cx));
     }
 
     #[cfg(feature = "mocks")]

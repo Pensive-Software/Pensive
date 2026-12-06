@@ -288,7 +288,10 @@ impl Render for NoticeOverlay {
 #[cfg(feature = "mocks")]
 pub(crate) fn mocks() -> Vec<mock::Mock> {
     use gpui::AnyView;
-    use model::{GitProblem, GitVersion, Platform, fixtures::PENSIVE};
+    use model::{
+        GitProblem, GitVersion, Platform,
+        fixtures::{self, PENSIVE},
+    };
 
     use crate::mock_window;
 
@@ -315,7 +318,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
     /// Four minutes ago, a settings warning three times and a settings error. A minute ago, a
     /// worktree the sample data doesn't have.
     fn samples(notices: &mut Notices, cx: &mut Context<Notices>) {
-        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let start = fixtures::as_of();
         let notice = |severity, origin, title: &str, detail: &str| Notice {
             severity,
             origin,
@@ -364,7 +367,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
             version: GitVersion::new(2, 34, 1),
         };
         Notices::global(cx).update(cx, |notices, cx| {
-            notices.as_of = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+            notices.as_of = Some(fixtures::as_of());
             notices.report(problem.notice(Platform::Linux), cx);
         });
         mock_window::pensive(Some(PENSIVE), window, cx).into()
