@@ -5,7 +5,7 @@ mod diff;
 mod history;
 mod semantic;
 mod syntax;
-pub use diff::DiffRun;
+pub use diff::LinesStamp;
 pub use syntax::SyntaxViewport;
 
 use std::{
@@ -232,6 +232,15 @@ impl Document {
 
     pub fn text(&self) -> &Rope {
         &self.text
+    }
+
+    /// Lines in the text. A deleted file has none, though its rope holds one empty line.
+    pub fn line_count(&self) -> usize {
+        if !self.is_editable() && self.text.len_bytes() == 0 {
+            0
+        } else {
+            self.text.len_lines()
+        }
     }
 
     /// A cheap immutable view of the existing editable/new rope, without a second buffer.

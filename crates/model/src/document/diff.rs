@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// One computation of a document's diff. Only the latest run's result is shown.
-pub enum DiffRun {}
+enum DiffRun {}
 
 pub(super) struct DocumentDiff {
     shown: LineDiff,
@@ -34,6 +34,15 @@ impl DocumentDiff {
     }
 }
 
+/// What a view of the document's lines was built from. Equal stamps mean the same lines with the
+/// same changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinesStamp {
+    diff: Ticket<DiffRun>,
+    text: usize,
+    lines: usize,
+}
+
 /// Both inputs and the particular request must still match before a diff can land.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DiffStamp {
@@ -49,9 +58,13 @@ impl Document {
         &self.diff.shown
     }
 
-    /// Changes when a new diff is published, even when the edit revision stays the same.
-    pub fn diff_revision(&self) -> Ticket<DiffRun> {
-        self.diff.revision
+    /// Changes with each edit, and again when the diff for it is published.
+    pub fn lines_stamp(&self) -> LinesStamp {
+        LinesStamp {
+            diff: self.diff.revision,
+            text: self.revision,
+            lines: self.line_count(),
+        }
     }
 
     pub(super) fn diff_stamp(&self) -> DiffStamp {

@@ -21,7 +21,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Subscription, Task, Window, px,
 };
 use hover::{HOVER_DELAY, HoverState};
-use model::{DiffRun, Document, Rope, SyntaxViewport, Ticket};
+use model::{Document, LinesStamp, Rope, SyntaxViewport};
 use theme::ActiveTheme;
 
 pub use definition::OpenDefinition;
@@ -55,8 +55,8 @@ pub struct Editor {
     /// Unchanged lines opened from folds in Changes mode, by line.
     revealed: Vec<Range<usize>>,
     rows: Vec<Row>,
-    /// The model inputs last used to build the rows. A syntax completion only repaints them.
-    row_input: Option<(Ticket<DiffRun>, usize, usize)>,
+    /// A syntax completion leaves it unchanged, so it only repaints the rows.
+    rows_from: Option<LinesStamp>,
     list: ListState,
     syntax_viewport: SyntaxViewport,
     /// Glides `list` for the wheel.
@@ -98,7 +98,7 @@ impl Editor {
             mode: Mode::default(),
             revealed: Vec::new(),
             rows: Vec::new(),
-            row_input: None,
+            rows_from: None,
             scroll: SmoothScroll::of(list.clone()),
             list,
             syntax_viewport: SyntaxViewport::default(),
@@ -136,7 +136,7 @@ impl Editor {
             cx.observe(document, |this, _, cx| {
                 this.clamp_selection(cx);
                 this.follow_text_under_hover(cx);
-                if this.row_input != this.row_input(cx) {
+                if this.rows_from != this.lines_stamp(cx) {
                     this.update_rows(cx);
                 } else {
                     cx.notify();
@@ -166,7 +166,7 @@ impl Editor {
         self.revealed.clear();
         self.scroll_x = Pixels::ZERO;
         self.rows.clear();
-        self.row_input = None;
+        self.rows_from = None;
         self.scroll.stop();
         self.list.reset(0);
         self.reveal_cursor(cx);
@@ -213,22 +213,6 @@ impl Editor {
             .is_some_and(|document| document.read(cx).is_editable())
     }
 
-    /// Lines in the text. A deleted file has none, though its rope holds one empty line.
-    fn line_count(&self, cx: &App) -> usize {
-        match &self.document {
-            Some(document) => {
-                let document = document.read(cx);
-                let text = document.text();
-                if !document.is_editable() && text.len_bytes() == 0 {
-                    0
-                } else {
-                    text.len_lines()
-                }
-            }
-            None => 0,
-        }
-    }
-
     /// Keeps the selection inside the text and between characters, for when the text changed
     /// without the editor, as reloading does.
     fn clamp_selection(&mut self, cx: &App) {
@@ -239,14 +223,14 @@ impl Editor {
 
     /// Rebuilds the rows from the document and tells the list which ones changed height.
     fn update_rows(&mut self, cx: &mut Context<Self>) {
-        self.row_input = self.row_input(cx);
+        self.rows_from = self.lines_stamp(cx);
         let rows = match &self.document {
             Some(document) => {
                 let document = document.read(cx);
                 let cursor = document.text().byte_to_line(self.selection.cursor());
                 rows(
                     document.diff(),
-                    self.line_count(cx),
+                    document.line_count(),
                     self.mode,
                     &self.revealed,
                     Some(cursor),
@@ -261,13 +245,8 @@ impl Editor {
         cx.notify();
     }
 
-    fn row_input(&self, cx: &App) -> Option<(Ticket<DiffRun>, usize, usize)> {
-        let document = self.document.as_ref()?.read(cx);
-        Some((
-            document.diff_revision(),
-            document.snapshot().stamp().revision,
-            self.line_count(cx),
-        ))
+    fn lines_stamp(&self, cx: &App) -> Option<LinesStamp> {
+        Some(self.document.as_ref()?.read(cx).lines_stamp())
     }
 
     fn cursor_moved(&mut self, cx: &mut Context<Self>) {
