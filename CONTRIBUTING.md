@@ -100,8 +100,6 @@ script/worktree release <path>                 # frees the slot. The branch and 
 script/worktree list
 ```
 
-In T3 Code, agents start their threads in slots with the `pooled-thread` skill. It records each slot's thread with `script/worktree own`, so when the pool is full, it can free the slots whose thread was deleted or archived.
-
 Slots live next to your checkout in `pensive-pool/`, four at most. Set `PENSIVE_POOL_DIR` or `PENSIVE_POOL_SIZE` to change either. A slot with uncommitted or untracked files is never handed out or released, so nobody's work gets overwritten. Claiming a branch that already exists picks it up where it left off.
 
 Each slot is locked with `git worktree lock`, so a tool that deletes a worktree along with its task leaves slots alone. To shrink the pool, unlock and remove a slot yourself: `git worktree unlock <path> && git worktree remove <path>`.
