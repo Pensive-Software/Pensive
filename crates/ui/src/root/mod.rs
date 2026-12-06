@@ -2,7 +2,6 @@
 //! otherwise over the project, or over Settings in place of either, with the command palette over
 //! them when Ctrl K opens it.
 
-#[cfg(feature = "mocks")]
 mod mock_mode;
 #[cfg(feature = "mocks")]
 mod mocks;
@@ -33,7 +32,7 @@ use window::open_beside;
 pub use window::open_window;
 
 #[cfg(feature = "mocks")]
-use crate::mock_browser::{MockMode, ViewMocks};
+use crate::mock_browser::MockMode;
 use crate::{
     NOTICE_FOR, clear_after, key_binding,
     notices::{self, NoticeOverlay},
@@ -204,7 +203,6 @@ impl Pensive {
 
     /// Shows Settings in place of the project or the landing screen.
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "mocks")]
         self.leave_mocks(cx);
         self.land();
         let view = match &self.settings {
@@ -339,7 +337,6 @@ impl Pensive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(feature = "mocks")]
         self.leave_mocks(cx);
         self.land();
         self.settings = None;
@@ -378,8 +375,7 @@ impl Pensive {
     /// trusted and the dialog wasn't answered Not now. It waits while Settings or a mock covers
     /// the project.
     fn asking_trust(&self, cx: &App) -> Option<ProjectId> {
-        #[cfg(feature = "mocks")]
-        if self.mocks.is_some() {
+        if self.in_mocks() {
             return None;
         }
         let shown = self.screen.project().filter(|_| self.settings.is_none())?;
@@ -806,11 +802,7 @@ impl Render for Pensive {
             .read(cx);
         theme::install(cx);
         window.set_rem_size(theme::rem_size(cx));
-        #[cfg(feature = "mocks")]
-        let mocks = self.mocks.as_ref().map(|mode| mode.render(window, cx));
-        #[cfg(not(feature = "mocks"))]
-        let mocks: Option<gpui::AnyElement> = None;
-        let screen = match mocks {
+        let screen = match self.mock_screen(window, cx) {
             Some(mocks) => mocks,
             None => {
                 let title_bar = self.title_bar(window, cx);
@@ -895,15 +887,7 @@ impl Render for Pensive {
                         .child(self.palette_slot()),
                 )
             });
-        let root = root.children(trust_dialog);
-        #[cfg(feature = "mocks")]
-        let root = root.on_action(cx.listener(|pensive, _: &ViewMocks, window, cx| {
-            if pensive.is_window_root(window, cx) {
-                pensive.view_mocks(window, cx)
-            } else {
-                cx.propagate()
-            }
-        }));
+        let root = Self::on_view_mocks(root.children(trust_dialog), cx);
         // A window shown inside a mock leaves the frame to the real one.
         if self.is_window_root(window, cx) {
             window_frame(root.into_any_element(), window, cx)

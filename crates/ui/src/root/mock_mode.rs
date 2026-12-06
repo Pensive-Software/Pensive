@@ -1,13 +1,18 @@
 //! The root view's mock mode: the mock browser over the window, and the mocks it opens there.
+//! Without the `mocks` feature the window never enters it.
 
-use gpui::{Context, Entity, Focusable, Window, prelude::*};
+use gpui::{AnyElement, App, Context, Div, Stateful, Window};
+#[cfg(feature = "mocks")]
+use gpui::{Entity, Focusable, prelude::*};
 
 use super::Pensive;
+#[cfg(feature = "mocks")]
 use crate::{
-    mock_browser::{MockBrowser, MockBrowserEvent, MockMode},
+    mock_browser::{MockBrowser, MockBrowserEvent, MockMode, ViewMocks},
     notices::NoticeOverlay,
 };
 
+#[cfg(feature = "mocks")]
 impl Pensive {
     /// Ctrl Shift M: the browser from anywhere, closing the palette, back to it from a mock, or
     /// out of it.
@@ -76,5 +81,43 @@ impl Pensive {
             mode.restore(cx);
             cx.notify();
         }
+    }
+
+    /// Whether the window shows the mock browser or a mock opened from it.
+    pub(super) fn in_mocks(&self) -> bool {
+        self.mocks.is_some()
+    }
+
+    /// What mock mode shows in place of the window's own screen.
+    pub(super) fn mock_screen(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        self.mocks.as_ref().map(|mode| mode.render(window, cx))
+    }
+
+    /// `root` answering Ctrl Shift M, which a window shown inside a mock leaves to the real one.
+    pub(super) fn on_view_mocks(root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        root.on_action(cx.listener(|pensive, _: &ViewMocks, window, cx| {
+            if pensive.is_window_root(window, cx) {
+                pensive.view_mocks(window, cx)
+            } else {
+                cx.propagate()
+            }
+        }))
+    }
+}
+
+#[cfg(not(feature = "mocks"))]
+impl Pensive {
+    pub(super) fn leave_mocks(&mut self, _: &mut Context<Self>) {}
+
+    pub(super) fn in_mocks(&self) -> bool {
+        false
+    }
+
+    pub(super) fn mock_screen(&self, _: &Window, _: &App) -> Option<AnyElement> {
+        None
+    }
+
+    pub(super) fn on_view_mocks(root: Stateful<Div>, _: &mut Context<Self>) -> Stateful<Div> {
+        root
     }
 }
