@@ -1,7 +1,7 @@
 //! A worktree's uncommitted files and its branch's commits, with how far it is from its upstream.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -232,6 +232,28 @@ impl Changes {
         }
     }
 
+    /// The pathspecs that stage or unstage each uncommitted file at `paths` in Git's index. A
+    /// rename unstages with the path it came from. Git refuses that path when staging, since the
+    /// index no longer has it.
+    pub fn staging_pathspecs(&self, paths: &[PathBuf], staged: bool) -> Vec<PathBuf> {
+        let renamed: HashMap<&Path, &Path> = if staged {
+            HashMap::new()
+        } else {
+            self.uncommitted
+                .iter()
+                .filter_map(|file| Some((file.path.as_path(), file.renamed_from.as_deref()?)))
+                .collect()
+        };
+        let mut pathspecs = Vec::with_capacity(paths.len());
+        for path in paths {
+            if let Some(from) = renamed.get(path.as_path()) {
+                pathspecs.push(from.to_path_buf());
+            }
+            pathspecs.push(path.clone());
+        }
+        pathspecs
+    }
+
     pub fn set_all_staged(&mut self, staged: bool) {
         for file in &mut self.uncommitted {
             file.set_staged(staged);
@@ -279,6 +301,20 @@ mod tests {
         assert_eq!(file.worktree, Some(FileStatus::Untracked));
         file.set_staged(true);
         assert_eq!(file.index, Some(FileStatus::Added));
+    }
+
+    #[test]
+    fn unstaging_a_rename_also_unstages_the_path_it_came_from() {
+        let mut changes = fixtures::changes();
+        let renamed = &mut changes.uncommitted[0];
+        renamed.renamed_from = Some("crates/old.rs".into());
+        let paths = [renamed.path.clone()];
+        assert_eq!(changes.staging_pathspecs(&paths, true), paths);
+        let from = PathBuf::from("crates/old.rs");
+        assert_eq!(
+            changes.staging_pathspecs(&paths, false),
+            [from, paths[0].clone()]
+        );
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! Git commands that change a repository, one at a time, each followed by a read of the changes.
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -22,25 +21,7 @@ impl WorktreeState {
         };
         let changes = Arc::make_mut(changes);
         changes.set_staged_paths(paths, staged);
-        // A rename unstages with the path it came from. Git refuses that path when staging,
-        // since the index no longer has it.
-        let renamed: HashMap<&Path, &Path> = if staged {
-            HashMap::new()
-        } else {
-            changes
-                .uncommitted
-                .iter()
-                .filter_map(|file| Some((file.path.as_path(), file.renamed_from.as_deref()?)))
-                .collect()
-        };
-        let mut pathspecs = Vec::with_capacity(paths.len());
-        for path in paths {
-            if let Some(from) = renamed.get(path.as_path()) {
-                pathspecs.push(from.to_path_buf());
-            }
-            pathspecs.push(path.clone());
-        }
-        Some(pathspecs)
+        Some(changes.staging_pathspecs(paths, staged))
     }
 }
 
@@ -55,7 +36,7 @@ impl Projects {
         staged: bool,
         cx: &mut Context<Self>,
     ) {
-        self.write_staging(worktree, vec![path.to_path_buf()], staged, cx);
+        self.write_staging(worktree, &[path.to_path_buf()], staged, cx);
     }
 
     /// [`Self::set_staged`] for every uncommitted file.
@@ -67,18 +48,18 @@ impl Projects {
                 .map(|file| file.path.clone())
                 .collect()
         });
-        self.write_staging(worktree, paths, staged, cx);
+        self.write_staging(worktree, &paths, staged, cx);
     }
 
     fn write_staging(
         &mut self,
         worktree: &Path,
-        paths: Vec<PathBuf>,
+        paths: &[PathBuf],
         staged: bool,
         cx: &mut Context<Self>,
     ) {
         let state = self.worktrees.get_mut(worktree);
-        let Some(pathspecs) = state.and_then(|state| state.set_staged(&paths, staged)) else {
+        let Some(pathspecs) = state.and_then(|state| state.set_staged(paths, staged)) else {
             return;
         };
         cx.notify();
