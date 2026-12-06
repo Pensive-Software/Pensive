@@ -4,6 +4,7 @@
 
 #[cfg(feature = "mocks")]
 mod mocks;
+mod screen;
 
 use std::{
     path::{Path, PathBuf},
@@ -22,6 +23,7 @@ use gpui::{
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
 use model::{Checkout, Desktop, Notice, Notices, Origin, ProjectId, Projects};
+use screen::{Launch, Screen, ShownProject, ShownSettings};
 use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 
@@ -80,42 +82,22 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 pub struct Pensive {
     projects: Entity<Projects>,
-    /// The project shown, with its view.
-    project: Option<(ProjectId, Entity<ProjectView>)>,
-    /// Hears the project view's gear.
-    project_gear: Option<Subscription>,
+    screen: Screen,
     palette: Entity<PaletteView>,
-    palette_open: bool,
     /// Shown in place of the project or the landing screen while open.
-    settings: Option<(Entity<SettingsView>, [Subscription; 2])>,
+    settings: Option<ShownSettings>,
     notices: Entity<NoticeOverlay>,
-    /// The run configuration the Run button starts, by its place in the project's list.
-    run_choice: usize,
     /// What the Run button had to say when last clicked, until the task clears it.
     run_notice: Option<(Notice, Task<()>)>,
-    /// The untrusted project shown, once its trust dialog was answered Not now. The dialog asks
-    /// again when the window next opens it.
-    not_now: Option<ProjectId>,
     /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
     trust_focus: FocusHandle,
     /// Set while the window shows the mock browser, or a mock opened from it.
     #[cfg(feature = "mocks")]
     mocks: Option<MockMode>,
-    /// Where the first window is in launching, or `None` for a window opened after.
-    launch: Option<Launch>,
+    /// Set once the first window stops launching, so what it shows then fades in.
+    fades_in: bool,
     focus_handle: FocusHandle,
     _subscription: Subscription,
-}
-
-/// The first window shows nothing until launch opens a project, so the landing screen doesn't
-/// flash before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Launch {
-    Waiting,
-    /// Waiting for longer than [`SLOW_LAUNCH`], so a spinner shows.
-    Slow,
-    /// Showing what launch opened, or what was picked before it did, which fades in.
-    Landed,
 }
 
 /// How long the first window waits before it shows a spinner.
@@ -150,13 +132,13 @@ impl Pensive {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut pensive = Self::blank(projects, window, cx);
-        pensive.launch = Some(Launch::Waiting);
+        pensive.screen = Screen::Launching(Launch::Waiting);
         window.focus(&pensive.focus_handle, cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SLOW_LAUNCH).await;
             this.update(cx, |this, cx| {
-                if this.launch == Some(Launch::Waiting) {
-                    this.launch = Some(Launch::Slow);
+                if let Screen::Launching(launch @ Launch::Waiting) = &mut this.screen {
+                    *launch = Launch::Slow;
                     cx.notify();
                 }
             })
@@ -166,7 +148,7 @@ impl Pensive {
         cx.spawn_in(window, async move |this, cx| {
             let opened = opening.await;
             this.update_in(cx, |this, window, cx| {
-                if this.launch == Some(Launch::Landed) {
+                if !matches!(this.screen, Screen::Launching(_)) {
                     return;
                 }
                 match opened {
@@ -193,19 +175,15 @@ impl Pensive {
         .detach();
         Self {
             projects,
-            project: None,
-            project_gear: None,
+            screen: Screen::Landing,
             palette,
-            palette_open: false,
             settings: None,
             notices,
-            run_choice: 0,
             run_notice: None,
-            not_now: None,
             trust_focus: cx.focus_handle(),
             #[cfg(feature = "mocks")]
             mocks: None,
-            launch: None,
+            fades_in: false,
             focus_handle: cx.focus_handle(),
             _subscription: subscription,
         }
@@ -213,8 +191,9 @@ impl Pensive {
 
     /// Ends the wait at launch, so what it opens no longer replaces what the window shows.
     fn land(&mut self) {
-        if self.launch.is_some() {
-            self.launch = Some(Launch::Landed);
+        if let Screen::Launching(_) = self.screen {
+            self.screen = Screen::Landing;
+            self.fades_in = true;
         }
     }
 
@@ -224,7 +203,7 @@ impl Pensive {
         self.leave_mocks(cx);
         self.land();
         let view = match &self.settings {
-            Some((view, _)) => view.clone(),
+            Some(settings) => settings.view.clone(),
             None => {
                 let project = self.project_id().and_then(|id| {
                     let project = self.projects.read(cx).project(id)?;
@@ -236,11 +215,16 @@ impl Pensive {
                         SettingsEvent::Close => pensive.close_settings(window, cx),
                     });
                 let gear = cx.subscribe_in(&view, window, Self::use_gear);
-                self.settings = Some((view.clone(), [closed, gear]));
+                self.settings = Some(ShownSettings {
+                    view: view.clone(),
+                    _subscriptions: [closed, gear],
+                });
                 view
             }
         };
-        self.palette_open = false;
+        if let Some(shown) = self.screen.project_mut() {
+            shown.palette_open = false;
+        }
         window.focus(&view.focus_handle(cx), cx);
         cx.notify();
     }
@@ -275,30 +259,42 @@ impl Pensive {
 
     #[cfg(any(test, feature = "mocks"))]
     pub(crate) fn settings_view(&self) -> Option<Entity<SettingsView>> {
-        Some(self.settings.as_ref()?.0.clone())
+        Some(self.settings.as_ref()?.view.clone())
     }
 
-    #[cfg(feature = "mocks")]
     pub(crate) fn project_view(&self) -> Option<Entity<ProjectView>> {
-        Some(self.project.as_ref()?.1.clone())
+        Some(self.screen.project()?.view.clone())
     }
 
     fn project_id(&self) -> Option<ProjectId> {
-        self.project.as_ref().map(|(id, _)| *id)
+        self.screen.project().map(|shown| shown.id)
+    }
+
+    /// Whether the palette is open over a project. The landing screen shows it in place of one.
+    fn palette_open(&self) -> bool {
+        self.screen
+            .project()
+            .is_some_and(|shown| shown.palette_open)
     }
 
     /// Opens the palette on `tab`, or on the tab the `palette.open_on` setting names. On the
     /// landing screen it's already open, so this starts over, and Settings closes to show it.
     pub fn open_palette(&mut self, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) {
         self.land();
-        if self.project.is_none() {
-            self.settings = None;
-        }
+        let overlay = match self.screen.project_mut() {
+            Some(shown) => {
+                shown.palette_open = true;
+                true
+            }
+            None => {
+                self.settings = None;
+                false
+            }
+        };
         let tab = tab.unwrap_or_else(|| OPEN_ON.get(cx));
-        let (project, overlay) = (self.project_id(), self.project.is_some());
+        let project = self.project_id();
         self.palette
             .update(cx, |palette, cx| palette.reset(project, tab, overlay, cx));
-        self.palette_open = true;
         window.focus(&self.palette.focus_handle(cx), cx);
         cx.notify();
     }
@@ -343,9 +339,9 @@ impl Pensive {
         if self.shown_worktree(cx) != Some((project, &worktree)) {
             let projects = self.projects.clone();
             let width = self
-                .project
-                .as_ref()
-                .map(|(_, view)| view.read(cx).panel_width());
+                .screen
+                .project()
+                .map(|shown| shown.view.read(cx).panel_width());
             let view = cx.new(|cx| {
                 let mut view = ProjectView::new(projects, project, worktree.clone(), window, cx);
                 if let Some(width) = width {
@@ -353,12 +349,8 @@ impl Pensive {
                 }
                 view
             });
-            self.project_gear = Some(cx.subscribe_in(&view, window, Self::use_gear));
+            let gear = cx.subscribe_in(&view, window, Self::use_gear);
             let new_project = self.project_id() != Some(project);
-            if new_project {
-                self.run_choice = 0;
-                self.not_now = None;
-            }
             self.projects.update(cx, |projects, cx| {
                 if new_project {
                     projects.read_run_configs(project, cx).detach();
@@ -366,10 +358,10 @@ impl Pensive {
                 }
                 projects.shown(project, worktree, cx);
             });
-            self.project = Some((project, view));
+            self.screen.show(project, view, gear);
         }
-        if let Some((_, view)) = &self.project {
-            window.focus(&view.focus_handle(cx), cx);
+        if let Some(shown) = self.screen.project() {
+            window.focus(&shown.view.focus_handle(cx), cx);
         }
         self.focus_trust_dialog(window, cx);
         cx.notify();
@@ -383,9 +375,9 @@ impl Pensive {
         if self.mocks.is_some() {
             return None;
         }
-        let project = self.project_id().filter(|_| self.settings.is_none())?;
-        let untrusted = self.projects.read(cx).trusts(project) == Some(false);
-        (untrusted && self.not_now != Some(project)).then_some(project)
+        let shown = self.screen.project().filter(|_| self.settings.is_none())?;
+        let untrusted = self.projects.read(cx).trusts(shown.id) == Some(false);
+        (untrusted && !shown.not_now).then_some(shown.id)
     }
 
     /// Moves focus to the trust dialog while it asks, so nothing typed reaches the project.
@@ -400,7 +392,9 @@ impl Pensive {
     /// Settings to show it.
     fn ask_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
-        self.not_now = None;
+        if let Some(shown) = self.screen.project_mut() {
+            shown.not_now = false;
+        }
         self.focus_trust_dialog(window, cx);
         cx.notify();
     }
@@ -414,8 +408,8 @@ impl Pensive {
         if trusted {
             self.projects
                 .update(cx, |projects, cx| projects.set_trust(project, true, cx));
-        } else {
-            self.not_now = Some(project);
+        } else if let Some(shown) = self.screen.project_mut() {
+            shown.not_now = true;
         }
         self.focus_content(window, cx);
         cx.notify();
@@ -505,10 +499,10 @@ impl Pensive {
     }
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project.is_none() {
+        let Some(shown) = self.screen.project_mut() else {
             return;
-        }
-        self.palette_open = false;
+        };
+        shown.palette_open = false;
         self.focus_content(window, cx);
         cx.notify();
     }
@@ -518,10 +512,10 @@ impl Pensive {
         if self.asking_trust(cx).is_some() {
             return self.focus_trust_dialog(window, cx);
         }
-        match (&self.settings, &self.project) {
-            (Some((view, _)), _) => window.focus(&view.focus_handle(cx), cx),
-            (None, Some((_, view))) => window.focus(&view.focus_handle(cx), cx),
-            (None, None) => self.open_palette(None, window, cx),
+        match (&self.settings, &self.screen) {
+            (Some(settings), _) => window.focus(&settings.view.focus_handle(cx), cx),
+            (None, Screen::Project(shown)) => window.focus(&shown.view.focus_handle(cx), cx),
+            (None, Screen::Launching(_) | Screen::Landing) => self.open_palette(None, window, cx),
         }
     }
 
@@ -562,8 +556,10 @@ impl Pensive {
             }
             PaletteEvent::OpenSettings { at } => {
                 self.open_settings(window, cx);
-                if let (Some(place), Some((view, _))) = (at, &self.settings) {
-                    view.update(cx, |view, cx| view.jump_to_place(place, cx));
+                if let (Some(place), Some(settings)) = (at, &self.settings) {
+                    settings
+                        .view
+                        .update(cx, |view, cx| view.jump_to_place(place, cx));
                 }
             }
             PaletteEvent::OpenFolder => {
@@ -576,13 +572,13 @@ impl Pensive {
             } => self.check_out(project, checkout.clone(), window, cx),
             PaletteEvent::Commit => {
                 self.close_palette(window, cx);
-                if let Some((_, view)) = &self.project {
+                if let Some(view) = self.project_view() {
                     view.update(cx, |view, cx| view.focus_commit_message(window, cx));
                 }
             }
             PaletteEvent::Sync(control) => {
                 self.close_palette(window, cx);
-                if let Some((_, view)) = &self.project {
+                if let Some(view) = self.project_view() {
                     view.update(cx, |view, cx| view.sync(control, cx));
                 }
             }
@@ -607,7 +603,7 @@ impl Pensive {
             _ => self.show_project(project, window, cx),
         }
         self.close_palette(window, cx);
-        if let Some((_, view)) = &self.project {
+        if let Some(view) = self.project_view() {
             view.update(cx, |view, cx| view.check_out(checkout, cx));
         }
     }
@@ -692,8 +688,8 @@ impl Pensive {
     }
 
     fn shown_worktree<'a>(&self, cx: &'a App) -> Option<(ProjectId, &'a Path)> {
-        let (project, view) = self.project.as_ref()?;
-        Some((*project, view.read(cx).worktree()))
+        let shown = self.screen.project()?;
+        Some((shown.id, shown.view.read(cx).worktree()))
     }
 
     /// The branch checked out in the worktree shown, which the title bar names.
@@ -730,13 +726,13 @@ impl Pensive {
                 this.notices.update(cx, NoticeOverlay::toggle_list)
             }))
             .settings_open(settings_open);
-        let Some(project) = self.project_id().filter(|_| has_project) else {
+        let Some(shown) = self.screen.project().filter(|_| has_project) else {
             return title_bar;
         };
-        let restricted = self.projects.read(cx).trusts(project) == Some(false)
+        let restricted = self.projects.read(cx).trusts(shown.id) == Some(false)
             && self.asking_trust(cx).is_none();
         let title_bar = title_bar
-            .run(self.run_button(project, cx))
+            .run(self.run_button(shown, cx))
             .restricted(restricted)
             .on_restricted(view_callback(cx, |this: &mut Self, window, cx| {
                 this.ask_trust(window, cx)
@@ -752,10 +748,11 @@ impl Pensive {
             .on_branch(open(Some(Keyword::Branch)))
     }
 
-    /// The Run button for `project`'s saved configurations. In a repository that isn't trusted,
+    /// The Run button for the `shown` project's saved configurations. In a repository that isn't trusted,
     /// running asks for trust. Nothing runs them yet, so otherwise running answers with a
     /// notice.
-    fn run_button(&self, project: ProjectId, cx: &Context<Self>) -> RunButton {
+    fn run_button(&self, shown: &ShownProject, cx: &Context<Self>) -> RunButton {
+        let project = shown.id;
         let choices: Vec<RunChoice> = self
             .projects
             .read(cx)
@@ -766,7 +763,7 @@ impl Pensive {
                 command: config.command.clone().into(),
             })
             .collect();
-        let selected = (self.run_choice < choices.len()).then_some(self.run_choice);
+        let selected = (shown.run_choice < choices.len()).then_some(shown.run_choice);
         RunButton::new(choices, selected)
             .notice(
                 self.run_notice
@@ -782,7 +779,9 @@ impl Pensive {
                     }
                     let notice = match action {
                         RunAction::Choose(index) => {
-                            this.run_choice = index;
+                            if let Some(shown) = this.screen.project_mut() {
+                                shown.run_choice = index;
+                            }
                             cx.notify();
                             return;
                         }
@@ -989,17 +988,20 @@ impl Render for Pensive {
             Some(mocks) => mocks,
             None => {
                 let title_bar = self.title_bar(window, cx);
-                let content = match (&self.settings, &self.project, self.launch) {
-                    (Some((view, _)), _, _) => view.clone().into_any_element(),
-                    (None, Some((_, view)), _) => view.clone().into_any_element(),
-                    (None, None, Some(Launch::Waiting)) => div().into_any_element(),
-                    (None, None, Some(Launch::Slow)) => self.launch_spinner().into_any_element(),
-                    (None, None, _) => self.landing(cx).into_any_element(),
+                let content = match (&self.settings, &self.screen) {
+                    (Some(settings), _) => settings.view.clone().into_any_element(),
+                    (None, Screen::Launching(Launch::Waiting)) => div().into_any_element(),
+                    (None, Screen::Launching(Launch::Slow)) => {
+                        self.launch_spinner().into_any_element()
+                    }
+                    (None, Screen::Landing) => self.landing(cx).into_any_element(),
+                    (None, Screen::Project(shown)) => shown.view.clone().into_any_element(),
                 };
                 let content = div().flex().flex_col().flex_1().min_h_0().child(content);
-                let content = match self.launch {
-                    Some(Launch::Landed) => fade_in(content, "launched").into_any_element(),
-                    _ => content.into_any_element(),
+                let content = if self.fades_in {
+                    fade_in(content, "launched").into_any_element()
+                } else {
+                    content.into_any_element()
                 };
                 div()
                     .flex()
@@ -1047,7 +1049,7 @@ impl Render for Pensive {
             .on_action(|_: &ResetZoom, _, cx| theme::reset_zoom(cx))
             .child(screen)
             .child(self.notices.clone())
-            .when(self.project.is_some() && self.palette_open, |root| {
+            .when(self.palette_open(), |root| {
                 root.key_context(PALETTE_OVERLAY).child(
                     div()
                         .id("scrim")
@@ -1098,7 +1100,7 @@ mod tests {
     use crate::test_support::{click, pensive_window, secondary};
 
     fn palette_open(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
-        view.read_with(cx, |pensive, _| pensive.palette_open)
+        view.read_with(cx, |pensive, _| pensive.palette_open())
     }
 
     fn input_focused(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
@@ -1127,15 +1129,21 @@ mod tests {
     fn launch_shows_a_spinner_once_slow_then_the_worktree_it_opened(cx: &mut TestAppContext) {
         let (view, cx) = launching_window(Duration::from_secs(1), cx);
         let state = |cx: &mut VisualTestContext| {
-            view.read_with(cx, |pensive, _| (pensive.launch, pensive.project_id()))
+            view.read_with(cx, |pensive, _| {
+                let launch = match pensive.screen {
+                    Screen::Launching(launch) => Some(launch),
+                    Screen::Landing | Screen::Project(_) => None,
+                };
+                (launch, pensive.fades_in, pensive.project_id())
+            })
         };
-        assert_eq!(state(cx), (Some(Launch::Waiting), None));
+        assert_eq!(state(cx), (Some(Launch::Waiting), false, None));
         cx.executor().advance_clock(SLOW_LAUNCH);
         cx.run_until_parked();
-        assert_eq!(state(cx), (Some(Launch::Slow), None));
+        assert_eq!(state(cx), (Some(Launch::Slow), false, None));
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
-        assert_eq!(state(cx), (Some(Launch::Landed), Some(HARBOR)));
+        assert_eq!(state(cx), (None, true, Some(HARBOR)));
     }
 
     #[gpui::test]
@@ -1235,6 +1243,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn not_now_lasts_across_worktrees_until_another_project_shows(cx: &mut TestAppContext) {
+        let (view, cx) = untrusted_window(cx);
+        cx.simulate_keystrokes("escape");
+        search_pensive(&view, "palette-scopes", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!asking_trust(&view, cx));
+
+        cx.dispatch_action(OpenPalette);
+        cx.simulate_input("harbor");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let project = view.read_with(cx, |pensive, _| pensive.project_id());
+        assert_eq!(project, Some(HARBOR));
+        assert!(asking_trust(&view, cx));
+    }
+
+    #[gpui::test]
     fn a_crumb_opens_the_palette_scoped_with_its_input_focused(cx: &mut TestAppContext) {
         let (view, cx) = pensive_window(cx);
         for (crumb, scope) in [
@@ -1274,7 +1300,7 @@ mod tests {
         click(cx, gear.center());
         view.read_with(cx, |pensive, _| {
             assert!(pensive.settings.is_some());
-            assert!(!pensive.palette_open);
+            assert!(!pensive.palette_open());
         });
     }
 
@@ -1466,7 +1492,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert!(!settings_open(cx));
         let project_focused = cx.update(|window, cx| {
-            let (_, project) = view.read(cx).project.as_ref().unwrap();
+            let project = view.read(cx).project_view().unwrap();
             project.focus_handle(cx).is_focused(window)
         });
         assert!(project_focused);
@@ -1479,7 +1505,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert!(settings_open(cx));
         let settings_focused = cx.update(|window, cx| {
-            let (settings, _) = view.read(cx).settings.as_ref().unwrap();
+            let settings = &view.read(cx).settings.as_ref().unwrap().view;
             settings.focus_handle(cx).contains_focused(window, cx)
         });
         assert!(settings_focused);
@@ -1602,7 +1628,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(mocks(cx), None);
         let project_focused = cx.update(|window, cx| {
-            let (_, project) = view.read(cx).project.as_ref().unwrap();
+            let project = view.read(cx).project_view().unwrap();
             project.focus_handle(cx).is_focused(window)
         });
         assert!(project_focused);
