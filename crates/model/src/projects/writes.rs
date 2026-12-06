@@ -10,8 +10,39 @@ use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{Context, Task};
 
-use super::{ProjectId, Projects};
+use super::{ProjectId, Projects, WorktreeState};
 use crate::{Checkout, GitBackend, Load};
+
+impl WorktreeState {
+    /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
+    /// do the same in Git's index. None before changes are read.
+    fn set_staged(&mut self, paths: &[PathBuf], staged: bool) -> Option<Vec<PathBuf>> {
+        let Some(Load::Ready(changes)) = self.changes.as_mut() else {
+            return None;
+        };
+        let changes = Arc::make_mut(changes);
+        changes.set_staged_paths(paths, staged);
+        // A rename unstages with the path it came from. Git refuses that path when staging,
+        // since the index no longer has it.
+        let renamed: HashMap<&Path, &Path> = if staged {
+            HashMap::new()
+        } else {
+            changes
+                .uncommitted
+                .iter()
+                .filter_map(|file| Some((file.path.as_path(), file.renamed_from.as_deref()?)))
+                .collect()
+        };
+        let mut pathspecs = Vec::with_capacity(paths.len());
+        for path in paths {
+            if let Some(from) = renamed.get(path.as_path()) {
+                pathspecs.push(from.to_path_buf());
+            }
+            pathspecs.push(path.clone());
+        }
+        Some(pathspecs)
+    }
+}
 
 impl Projects {
     /// Stages all of the uncommitted file at `path`, or unstages it. The cached changes show it
@@ -46,30 +77,10 @@ impl Projects {
         staged: bool,
         cx: &mut Context<Self>,
     ) {
-        let changes = self.worktrees.get_mut(worktree);
-        let Some(Load::Ready(changes)) = changes.and_then(|state| state.changes.as_mut()) else {
+        let state = self.worktrees.get_mut(worktree);
+        let Some(pathspecs) = state.and_then(|state| state.set_staged(&paths, staged)) else {
             return;
         };
-        let changes = Arc::make_mut(changes);
-        changes.set_staged_paths(&paths, staged);
-        // A rename unstages with the path it came from. Git refuses that path when staging,
-        // since the index no longer has it.
-        let renamed: HashMap<&Path, &Path> = if staged {
-            HashMap::new()
-        } else {
-            changes
-                .uncommitted
-                .iter()
-                .filter_map(|file| Some((file.path.as_path(), file.renamed_from.as_deref()?)))
-                .collect()
-        };
-        let mut pathspecs = Vec::with_capacity(paths.len());
-        for path in &paths {
-            if let Some(from) = renamed.get(path.as_path()) {
-                pathspecs.push(from.to_path_buf());
-            }
-            pathspecs.push(path.clone());
-        }
         cx.notify();
 
         let title = if staged {

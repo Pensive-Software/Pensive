@@ -8,11 +8,24 @@ use std::{
 use anyhow::Result;
 use gpui::{Context, SharedString, Task};
 
-use super::{ProjectId, Projects};
+use super::{ProjectId, Projects, WorktreeState};
 use crate::{Changes, Load, Notice, Notices, Origin, PROJECT_FILE, ProjectFile, Severity, Ticket};
 
 /// One read of a worktree's changes. Only the latest one's result is kept.
 pub(super) enum ChangesRead {}
+
+impl WorktreeState {
+    fn finish_read(&mut self, ticket: Ticket<ChangesRead>, read: Load<Changes>) -> bool {
+        let replaced = self.reads.current() != ticket;
+        let failed_again =
+            matches!(read, Load::Failed(_)) && matches!(self.changes, Some(Load::Ready(_)));
+        if replaced || failed_again {
+            return false;
+        }
+        self.changes = Some(read.map(Arc::new));
+        true
+    }
+}
 
 impl Projects {
     /// The changes in the worktree at `worktree`, once read. They're shared, so a view can keep
@@ -163,16 +176,9 @@ impl Projects {
         ticket: Ticket<ChangesRead>,
         read: Load<Changes>,
     ) -> bool {
-        let replaced = self
-            .worktree_state(worktree)
-            .map(|state| state.reads.current())
-            != Some(ticket);
-        let failed_again = matches!(read, Load::Failed(_)) && self.changes(worktree).is_some();
-        if replaced || failed_again {
-            return false;
-        }
-        self.insert_changes(worktree.to_path_buf(), read);
-        true
+        self.worktrees
+            .get_mut(worktree)
+            .is_some_and(|state| state.finish_read(ticket, read))
     }
 
     pub(crate) fn insert_changes(&mut self, worktree: PathBuf, changes: Load<Changes>) {
