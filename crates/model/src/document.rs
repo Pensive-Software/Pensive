@@ -39,12 +39,7 @@ pub struct Document {
     base_file: SideFile,
     new_file: SideFile,
     languages: Arc<Registry>,
-    /// The committed text the diff compares with.
-    base: Arc<str>,
-    /// Immutable old side, with an identity independent of the editable side.
-    base_snapshot: TextSnapshot,
-    /// Where each line of `base` sits, for showing removed lines.
-    base_lines: Vec<Range<usize>>,
+    base: BaseText,
     text: Rope,
     text_source: SourceId,
     /// The file as last read or written, so a save can tell whether something else changed it.
@@ -109,6 +104,25 @@ impl SideFile {
     }
 }
 
+/// The committed text the diff compares with.
+struct BaseText {
+    text: Arc<str>,
+    /// Immutable old side, with an identity independent of the editable side.
+    snapshot: TextSnapshot,
+    /// Where each line of `text` sits, for showing removed lines.
+    lines: Vec<Range<usize>>,
+}
+
+impl BaseText {
+    fn new(stamp: SourceStamp, text: String) -> Self {
+        Self {
+            snapshot: TextSnapshot::new(stamp, &Rope::from_str(&text)),
+            lines: line_ranges(&text),
+            text: text.into(),
+        }
+    }
+}
+
 /// An update to `on_disk`.
 enum DiskVersion {}
 enum Reload {}
@@ -135,9 +149,7 @@ impl EventEmitter<DocumentEvent> for Document {}
 pub(crate) struct Contents {
     base_file: SideFile,
     new_file: SideFile,
-    base: String,
-    base_rope: Rope,
-    base_lines: Vec<Range<usize>>,
+    base: BaseText,
     text: Rope,
     on_disk: Version,
     diff: LineDiff,
@@ -162,8 +174,6 @@ impl Contents {
         Some(Self {
             base_file,
             new_file,
-            base_rope: Rope::from_str(&base),
-            base_lines: line_ranges(&base),
             diff: LineDiff::new(&base, &text),
             text: Rope::from_str(&text),
             on_disk: if deleted {
@@ -171,7 +181,13 @@ impl Contents {
             } else {
                 Version::Text(text)
             },
-            base,
+            base: BaseText::new(
+                SourceStamp {
+                    source: SourceId::default(),
+                    revision: 0,
+                },
+                base,
+            ),
         })
     }
 }
@@ -189,15 +205,7 @@ impl Document {
             base_file: contents.base_file,
             new_file: contents.new_file,
             languages: Arc::new(Registry::default()),
-            base: contents.base.into(),
-            base_snapshot: TextSnapshot::new(
-                SourceStamp {
-                    source: SourceId::default(),
-                    revision: 0,
-                },
-                &contents.base_rope,
-            ),
-            base_lines: contents.base_lines,
+            base: contents.base,
             on_disk: contents.on_disk,
             text: contents.text,
             text_source: SourceId::default(),
@@ -250,7 +258,7 @@ impl Document {
 
     /// The immutable committed/old side. Base refreshes advance only this source's revision.
     pub fn base_snapshot(&self) -> TextSnapshot {
-        self.base_snapshot.clone()
+        self.base.snapshot.clone()
     }
 
     /// Resolves each original path independently, including missing/empty sides.
@@ -285,13 +293,13 @@ impl Document {
 
     /// The source bytes of a committed line, without its line ending.
     pub fn base_line_range(&self, index: usize) -> Option<Range<usize>> {
-        self.base_lines.get(index).cloned()
+        self.base.lines.get(index).cloned()
     }
 
     /// The `index`th line of the committed text, without its line ending.
     pub fn base_line(&self, index: usize) -> &str {
         self.base_line_range(index)
-            .map_or("", |range| &self.base[range])
+            .map_or("", |range| &self.base.text[range])
     }
 
     /// Whether it has edits that aren't on disk yet.
@@ -554,11 +562,8 @@ impl Document {
             _ => String::new(),
         };
         let on_disk = versions.new;
-        if *self.base != *base {
-            self.base_lines = line_ranges(&base);
-            self.base_snapshot =
-                TextSnapshot::new(self.base_snapshot.stamp().next(), &Rope::from_str(&base));
-            self.base = base.into();
+        if *self.base.text != *base {
+            self.base = BaseText::new(self.base.snapshot.stamp().next(), base);
             self.rediff(cx);
         }
         if !self.is_dirty() && on_disk != self.on_disk {
@@ -1266,10 +1271,10 @@ mod tests {
             );
             let stamp = document.start_refresh();
             document.refresh(stamp, versions.clone(), cx);
-            assert_eq!(document.base_snapshot.stamp(), &base.stamp().next());
+            assert_eq!(document.base.snapshot.stamp(), &base.stamp().next());
             assert_eq!(document.snapshot().stamp(), text.stamp());
             assert_eq!(base.rope().to_string(), "same\r\n");
-            assert_eq!(document.base_snapshot.rope().to_string(), "new base\r\n");
+            assert_eq!(document.base.snapshot.rope().to_string(), "new base\r\n");
             assert!(!document.accept_diff(&diff, LineDiff::default()));
             assert!(!document.is_dirty());
             let refreshed = document.diff_stamp();

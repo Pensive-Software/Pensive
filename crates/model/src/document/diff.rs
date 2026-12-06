@@ -69,7 +69,7 @@ impl Document {
 
     pub(super) fn diff_stamp(&self) -> DiffStamp {
         DiffStamp {
-            base: self.base_snapshot.stamp().clone(),
+            base: self.base.snapshot.stamp().clone(),
             text: self.text_stamp(),
             run: self.diff.runs.current(),
         }
@@ -88,7 +88,7 @@ impl Document {
     pub(super) fn rediff(&mut self, cx: &mut Context<Self>) {
         self.diff.runs.advance();
         let stamp = self.diff_stamp();
-        let (base, text) = (self.base.clone(), self.text.clone());
+        let (base, text) = (self.base.text.clone(), self.text.clone());
         self.diff.running = Some(cx.spawn(async move |this, cx| {
             let diff = cx
                 .background_executor()
