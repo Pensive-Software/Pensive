@@ -5,11 +5,11 @@ use std::path::Path;
 use anyhow::Result;
 use model::Checkout;
 
-use crate::GitCli;
+use crate::command::Runner;
 
 /// Switches `worktree` to the branch. Git checks a new branch's name, and refuses rather than
 /// overwrite uncommitted changes.
-pub(crate) fn check_out(cli: &GitCli, worktree: &Path, checkout: &Checkout) -> Result<()> {
+pub(crate) fn check_out(cli: Runner<'_>, worktree: &Path, checkout: &Checkout) -> Result<()> {
     let (flag, branch) = match checkout {
         Checkout::Existing(branch) => ("--no-guess", branch),
         Checkout::New(branch) => ("--create", branch),

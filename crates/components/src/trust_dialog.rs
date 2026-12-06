@@ -72,7 +72,7 @@ impl RenderOnce for TrustDialog {
                 )
                 .child(div().flex_1().min_w_0().child(label))
         };
-        let list = |heading: &'static str, items: [(IconName, &'static str); 2]| {
+        let list = |heading: &'static str, items: &[(IconName, &'static str)]| {
             div()
                 .flex()
                 .flex_col()
@@ -88,7 +88,7 @@ impl RenderOnce for TrustDialog {
                         .text_color(colors.text_faint)
                         .child(heading),
                 )
-                .children(items.map(|(icon, label)| item(icon, label)))
+                .children(items.iter().map(|&(icon, label)| item(icon, label)))
         };
         let not_now = Button::new(child_id(&self.id, "not-now"), "Not now");
         let not_now = match self.not_now_keys {
@@ -166,9 +166,9 @@ impl RenderOnce for TrustDialog {
                     .typeset(density.small)
                     .text_color(colors.text_muted)
                     .child(
-                        "Language servers and Run commands can run code from the repository, \
-                         such as build scripts and macros. Trust it if you know where it came \
-                         from.",
+                        "Language servers, Run commands and Git hooks can run code from the \
+                         repository, such as build scripts and macros. Trust it if you know \
+                         where it came from.",
                     ),
             )
             .child(
@@ -181,16 +181,17 @@ impl RenderOnce for TrustDialog {
                     .text_color(colors.text_muted)
                     .child(list(
                         "Waits for trust",
-                        [
+                        &[
                             (IconName::Minus, "Types, problems and go to definition"),
                             (IconName::Minus, "Run configurations"),
+                            (IconName::Minus, "Committing, staging and syncing"),
                         ],
                     ))
                     .child(div().w(theme::HAIRLINE).bg(colors.border_subtle))
                     .child(list(
                         "Works now",
-                        [
-                            (IconName::Check, "Reading and committing changes"),
+                        &[
+                            (IconName::Check, "Reading changes"),
                             (IconName::Check, "Syntax colors"),
                         ],
                     )),

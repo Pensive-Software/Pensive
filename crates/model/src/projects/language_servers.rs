@@ -14,7 +14,7 @@ use anyhow::Result;
 use gpui::{Context, Entity, WeakEntity};
 use language::{Capability, ProviderRegistration, Registry};
 
-use super::Projects;
+use super::{Projects, Trust};
 use crate::{
     Backend, Document, LanguageServerBackend, LanguageSession, Notice, Notices, Origin,
     ServerProvider, Severity, Started,
@@ -95,7 +95,7 @@ impl Projects {
         document: &Entity<Document>,
         cx: &mut Context<Self>,
     ) {
-        if !self.trusts_worktree(worktree) {
+        if self.trust(worktree) == Trust::Restricted {
             return;
         }
         let Some(servers) = &mut self.language_servers else {
@@ -131,12 +131,12 @@ impl Projects {
         let stopping: Vec<_> = servers
             .sessions
             .keys()
-            .filter(|(worktree, _)| !self.trusts_worktree(worktree))
+            .filter(|(worktree, _)| self.trust(worktree) == Trust::Restricted)
             .cloned()
             .collect();
         let documents: Vec<_> = self
             .open_documents()
-            .filter(|(worktree, _, _)| !self.trusts_worktree(worktree))
+            .filter(|(worktree, _, _)| self.trust(worktree) == Trust::Restricted)
             .map(|(_, _, document)| document.clone())
             .collect();
         for document in documents {
@@ -261,9 +261,7 @@ mod tests {
     use super::*;
     use crate::{
         FileEvent, FileKey, SessionFile, Source, Starting,
-        fixtures::{
-            self, FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT,
-        },
+        fixtures::{self, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT},
     };
 
     /// The fake's server, which starts when a test lets it and stops when told.
@@ -322,9 +320,8 @@ mod tests {
     #[gpui::test]
     async fn a_restarted_server_survives_hearing_the_last_one_stopped(cx: &mut TestAppContext) {
         let servers = Arc::new(Controlled::default());
-        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         projects.update(cx, |projects, cx| {
-            projects.insert_trusted(fixtures::trusted());
             projects.set_language_servers(servers.clone(), cx)
         });
         let open = async |path: &str, cx: &mut TestAppContext| {

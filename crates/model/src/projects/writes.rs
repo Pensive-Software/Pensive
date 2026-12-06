@@ -9,7 +9,7 @@ use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{Context, Task};
 
-use super::{ProjectId, Projects, WorktreeState};
+use super::{ProjectId, Projects, Trust, WorktreeState};
 use crate::{Checkout, GitBackend, Load};
 
 impl WorktreeState {
@@ -74,9 +74,10 @@ impl Projects {
             async move |this, cx| {
                 let path = worktree.clone();
                 let Ok(write) = this.update(cx, |this, cx| {
+                    let trust = this.trust(&path);
                     this.git.call(
                         title,
-                        move |git| git.set_staged(&path, &pathspecs, staged),
+                        move |git| git.set_staged(&path, trust, &pathspecs, staged),
                         cx,
                     )
                 }) else {
@@ -100,29 +101,32 @@ impl Projects {
         message: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't commit", cx, move |git, worktree| {
-            git.commit(worktree, &message)
-        })
+        self.write(
+            worktree,
+            "Couldn't commit",
+            cx,
+            move |git, worktree, trust| git.commit(worktree, trust, &message),
+        )
     }
 
     /// Downloads what `worktree`'s remotes have, so its changes say how far behind it is.
     pub fn fetch(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't fetch", cx, |git, worktree| {
-            git.fetch(worktree)
+        self.write(worktree, "Couldn't fetch", cx, |git, worktree, trust| {
+            git.fetch(worktree, trust)
         })
     }
 
     /// Moves `worktree`'s branch up to its upstream, refusing to merge or rebase.
     pub fn pull(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't pull", cx, |git, worktree| {
-            git.pull(worktree)
+        self.write(worktree, "Couldn't pull", cx, |git, worktree, trust| {
+            git.pull(worktree, trust)
         })
     }
 
     /// Sends `worktree`'s commits to its upstream, setting one up when there's none.
     pub fn push(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't push", cx, |git, worktree| {
-            git.push(worktree)
+        self.write(worktree, "Couldn't push", cx, |git, worktree, trust| {
+            git.push(worktree, trust)
         })
     }
 
@@ -139,8 +143,8 @@ impl Projects {
             Checkout::Existing(_) => "Couldn't switch branch",
             Checkout::New(_) => "Couldn't create branch",
         };
-        let write = self.write(worktree, title, cx, move |git, worktree| {
-            git.check_out(worktree, &checkout)
+        let write = self.write(worktree, title, cx, move |git, worktree, trust| {
+            git.check_out(worktree, trust, &checkout)
         });
         let worktree = worktree.to_path_buf();
         cx.spawn(async move |this, cx| {
@@ -162,7 +166,7 @@ impl Projects {
         worktree: &Path,
         title: &'static str,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&dyn GitBackend, &Path) -> Result<()> + Send + 'static,
+        work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<()> + Send + 'static,
     ) -> Task<Result<()>> {
         let (done, written) = oneshot::channel();
         let worktree = worktree.to_path_buf();
@@ -170,7 +174,8 @@ impl Projects {
             async move |this, cx| {
                 let path = worktree.clone();
                 let Ok(write) = this.update(cx, |this, cx| {
-                    this.git.call(title, move |git| work(git, &path), cx)
+                    let trust = this.trust(&path);
+                    this.git.call(title, move |git| work(git, &path, trust), cx)
                 }) else {
                     return;
                 };
@@ -194,15 +199,12 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
     use super::*;
-    use crate::{
-        Staging,
-        fixtures::{self, FakeGit},
-    };
+    use crate::{Staging, fixtures};
 
     #[gpui::test]
     async fn staging_is_written_to_git_and_survives_the_next_read(cx: &mut TestAppContext) {
         let root = PathBuf::from(fixtures::PENSIVE_ROOT);
-        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         let staging = |cx: &mut TestAppContext, path: &Path| {
             projects.read_with(cx, |projects, _| {
                 projects
@@ -240,7 +242,7 @@ mod tests {
     #[gpui::test]
     async fn a_commit_waits_for_the_staging_before_it(cx: &mut TestAppContext) {
         let root = PathBuf::from(fixtures::PENSIVE_ROOT);
-        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         projects
             .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
             .await

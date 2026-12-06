@@ -38,7 +38,7 @@ use crate::{
     key_binding,
     notices::{self, NoticeOverlay},
     palette::{Keyword, OPEN_ON, PaletteEvent, PaletteView, Tab, scrim},
-    project::ProjectView,
+    project::{ProjectView, TrustWanted},
     rail_gear::GearClicked,
     settings::{SettingsEvent, SettingsView},
     shortcut::shortcut,
@@ -358,6 +358,9 @@ impl Pensive {
                 view
             });
             let gear = cx.subscribe_in(&view, window, Self::use_gear);
+            let trust = cx.subscribe_in(&view, window, |this, _, _: &TrustWanted, window, cx| {
+                this.ask_trust(window, cx)
+            });
             let new_project = self.project_id() != Some(project);
             self.projects.update(cx, |projects, cx| {
                 if new_project {
@@ -366,7 +369,7 @@ impl Pensive {
                 }
                 projects.shown(project, worktree, cx);
             });
-            self.screen.show(project, view, gear);
+            self.screen.show(project, view, [gear, trust]);
         }
         if let Some(shown) = self.screen.project() {
             window.focus(&shown.view.focus_handle(cx), cx);
@@ -383,7 +386,7 @@ impl Pensive {
             return None;
         }
         let shown = self.screen.project().filter(|_| self.settings.is_none())?;
-        let untrusted = self.projects.read(cx).trusts(shown.id) == Some(false);
+        let untrusted = self.projects.read(cx).untrusted(shown.id);
         (untrusted && !shown.not_now).then_some(shown.id)
     }
 
@@ -662,8 +665,8 @@ impl Pensive {
         let Some(shown) = self.screen.project().filter(|_| has_project) else {
             return title_bar;
         };
-        let restricted = self.projects.read(cx).trusts(shown.id) == Some(false)
-            && self.asking_trust(cx).is_none();
+        let restricted =
+            self.projects.read(cx).untrusted(shown.id) && self.asking_trust(cx).is_none();
         let title_bar = title_bar
             .run(self.run_button(shown, cx))
             .restricted(restricted)
@@ -707,7 +710,7 @@ impl Pensive {
                 cx,
                 move |this: &mut Self, action: RunAction, window, cx| {
                     let runs = matches!(action, RunAction::Run | RunAction::Restart);
-                    if runs && this.projects.read(cx).trusts(project) == Some(false) {
+                    if runs && this.projects.read(cx).untrusted(project) {
                         return this.ask_trust(window, cx);
                     }
                     let notice = match action {

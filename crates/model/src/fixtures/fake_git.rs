@@ -14,7 +14,7 @@ use super::changes;
 use crate::{
     Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus,
     FileVersions, FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source,
-    TomlFile, Upstream, Version, WorktreeFiles,
+    TomlFile, Trust, Upstream, Version, WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -70,6 +70,9 @@ pub struct FakeGit {
     project_ids: Mutex<HashMap<PathBuf, String>>,
     /// The read that fails, as Git does in a broken repository, if any.
     failing: Mutex<Option<FailingRead>>,
+    /// The trust each worktree's changes, and each file's versions by its path, were last read
+    /// with.
+    read_with: Mutex<HashMap<(PathBuf, Option<PathBuf>), Trust>>,
 }
 
 /// A read that [`FakeGit`] can fail.
@@ -106,6 +109,7 @@ impl Default for FakeGit {
             pulled: Mutex::default(),
             project_ids: Mutex::default(),
             failing: Mutex::default(),
+            read_with: Mutex::default(),
         }
     }
 }
@@ -132,6 +136,24 @@ impl FakeGit {
         *self.failing.lock().expect("not poisoned") = read;
     }
 
+    /// The trust the changes in `worktree` were last read with, or the versions of `file`.
+    pub fn read_with(&self, worktree: &Path, file: Option<&Path>) -> Option<Trust> {
+        let read = (worktree.to_path_buf(), file.map(Path::to_path_buf));
+        self.read_with
+            .lock()
+            .expect("not poisoned")
+            .get(&read)
+            .copied()
+    }
+
+    fn note_read(&self, worktree: &Path, file: Option<&Path>, trust: Trust) {
+        let read = (worktree.to_path_buf(), file.map(Path::to_path_buf));
+        self.read_with
+            .lock()
+            .expect("not poisoned")
+            .insert(read, trust);
+    }
+
     /// Fails as Git does when `read` is the one failing.
     fn refuse(&self, read: FailingRead, worktree: &Path, command: &str) -> Result<()> {
         if *self.failing.lock().expect("not poisoned") == Some(read) {
@@ -152,9 +174,35 @@ impl FakeGit {
         }
     }
 
+    /// The sample repository with a worktree at `path`, with the project id kept in its config.
+    fn sample(&self, path: &Path) -> Result<Repository> {
+        let mut repository = self
+            .repositories
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .find(|repository| {
+                repository
+                    .worktrees
+                    .iter()
+                    .any(|worktree| worktree.path == path)
+            })
+            .cloned()
+            .ok_or_else(|| {
+                FixtureGap(format!("{} is not in a sample repository", path.display()))
+            })?;
+        repository.identity.id = self
+            .project_ids
+            .lock()
+            .unwrap()
+            .get(&repository.root)
+            .cloned();
+        Ok(repository)
+    }
+
     /// Refuses, as Git does, to change branch while a merge is left to finish.
     fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
-        let changes = self.changes(worktree, 0, None)?;
+        let changes = self.changes(worktree, Trust::Trusted, 0, None)?;
         let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
         if changes.uncommitted.iter().any(conflicted) {
             bail!("a merge is left to finish");
@@ -190,33 +238,12 @@ impl FakeGit {
 }
 
 impl GitBackend for FakeGit {
-    fn repository(&self, path: &Path) -> Result<Repository> {
-        let mut repository = self
-            .repositories
-            .lock()
-            .expect("not poisoned")
-            .iter()
-            .find(|repository| {
-                repository
-                    .worktrees
-                    .iter()
-                    .any(|worktree| worktree.path == path)
-            })
-            .cloned()
-            .ok_or_else(|| {
-                FixtureGap(format!("{} is not in a sample repository", path.display()))
-            })?;
-        repository.identity.id = self
-            .project_ids
-            .lock()
-            .unwrap()
-            .get(&repository.root)
-            .cloned();
-        Ok(repository)
+    fn repository(&self, path: &Path, _trust: Trust) -> Result<Repository> {
+        self.sample(path)
     }
 
-    fn set_project_id(&self, path: &Path, id: &str) -> Result<()> {
-        let root = self.repository(path)?.root;
+    fn set_project_id(&self, path: &Path, _trust: Trust, id: &str) -> Result<()> {
+        let root = self.sample(path)?.root;
         self.project_ids.lock().unwrap().insert(root, id.into());
         Ok(())
     }
@@ -224,8 +251,15 @@ impl GitBackend for FakeGit {
     /// The sample changes in a main worktree, as committed, staged, pushed and pulled since, and
     /// none in a linked worktree. A named base the repository has a branch for only changes the
     /// base's name, since each sample has one history.
-    fn changes(&self, worktree: &Path, earlier: usize, base: Option<&str>) -> Result<Changes> {
-        let repository = self.repository(worktree)?;
+    fn changes(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        earlier: usize,
+        base: Option<&str>,
+    ) -> Result<Changes> {
+        let repository = self.sample(worktree)?;
+        self.note_read(worktree, None, trust);
         self.refuse(FailingRead::Changes, worktree, "status --porcelain=v2 -z")?;
         let known = base.filter(|name| {
             let branches = repository.branches.iter();
@@ -288,10 +322,12 @@ impl GitBackend for FakeGit {
     fn versions(
         &self,
         worktree: &Path,
+        trust: Trust,
         key: &FileKey,
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions> {
         Self::sample_root(worktree, &key.path)?;
+        self.note_read(worktree, Some(&key.path), trust);
         let revision = match &key.source {
             Source::Commit(sha) => sha.as_ref(),
             Source::Uncommitted => "HEAD",
@@ -313,8 +349,8 @@ impl GitBackend for FakeGit {
     }
 
     /// Pensive's sample tree, or else the files the worktree's samples leave on disk.
-    fn files(&self, worktree: &Path) -> Result<WorktreeFiles> {
-        self.repository(worktree)?;
+    fn files(&self, worktree: &Path, _trust: Trust) -> Result<WorktreeFiles> {
+        self.sample(worktree)?;
         if worktree == Path::new(super::PENSIVE_ROOT) {
             return Ok(super::worktree_files());
         }
@@ -334,7 +370,7 @@ impl GitBackend for FakeGit {
             .get(&entry)
             .cloned();
         if path == Path::new(PROJECT_FILE) {
-            self.repository(worktree)?;
+            self.sample(worktree)?;
             return Ok(match saved {
                 Some(text) => Version::Text(text),
                 None if worktree == Path::new(super::PENSIVE_ROOT) => {
@@ -360,7 +396,7 @@ impl GitBackend for FakeGit {
 
     /// The files saved in `folder`, and the pensive sample's shared theme unless it was saved over.
     fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<TomlFile>> {
-        self.repository(worktree)?;
+        self.sample(worktree)?;
         let saved = self.saved.lock().expect("not poisoned");
         let mut files: BTreeMap<String, String> = saved
             .iter()
@@ -390,7 +426,14 @@ impl GitBackend for FakeGit {
         Ok(())
     }
 
-    fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()> {
+    fn set_staged(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        paths: &[PathBuf],
+        staged: bool,
+    ) -> Result<()> {
+        trust.allow_write()?;
         let mut staging = self.staged.lock().expect("not poisoned");
         for path in paths {
             Self::sample_root(worktree, path)?;
@@ -401,8 +444,9 @@ impl GitBackend for FakeGit {
 
     /// Moves what's staged into a new commit, newest of the branch's. A partly staged file stays
     /// uncommitted with its unstaged part, though its old version is still the samples'.
-    fn commit(&self, worktree: &Path, message: &str) -> Result<()> {
-        let changes = self.changes(worktree, 0, None)?;
+    fn commit(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
+        trust.allow_write()?;
+        let changes = self.changes(worktree, trust, 0, None)?;
         let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
         if changes.uncommitted.iter().any(conflicted) {
             bail!("a conflict is left to resolve");
@@ -434,7 +478,8 @@ impl GitBackend for FakeGit {
                     source: Source::Uncommitted,
                     path: file.path.clone(),
                 };
-                let mut versions = self.versions(worktree, &key, file.renamed_from.as_deref())?;
+                let mut versions =
+                    self.versions(worktree, Trust::Trusted, &key, file.renamed_from.as_deref())?;
                 versions.new_source.origin = FileOrigin::Commit(Some(sha.clone()));
                 Ok(versions)
             })
@@ -476,12 +521,14 @@ impl GitBackend for FakeGit {
     }
 
     /// The samples' remotes have nothing new.
-    fn fetch(&self, worktree: &Path) -> Result<()> {
-        self.repository(worktree).map(drop)
+    fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        trust.allow_write()?;
+        self.sample(worktree).map(drop)
     }
 
-    fn pull(&self, worktree: &Path) -> Result<()> {
-        let changes = self.changes(worktree, 0, None)?;
+    fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        trust.allow_write()?;
+        let changes = self.changes(worktree, trust, 0, None)?;
         let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
         if changes.uncommitted.iter().any(conflicted) {
             bail!("a merge is left to finish");
@@ -496,8 +543,9 @@ impl GitBackend for FakeGit {
         Ok(())
     }
 
-    fn push(&self, worktree: &Path) -> Result<()> {
-        let changes = self.changes(worktree, 0, None)?;
+    fn push(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        trust.allow_write()?;
+        let changes = self.changes(worktree, trust, 0, None)?;
         self.pushed
             .lock()
             .expect("not poisoned")
@@ -508,7 +556,8 @@ impl GitBackend for FakeGit {
     }
 
     /// The worktree keeps its sample changes whichever branch it's on.
-    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()> {
+    fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
+        trust.allow_write()?;
         self.refuse_mid_merge(worktree)?;
         let mut repositories = self.repositories.lock().expect("not poisoned");
         let Repository {
@@ -582,7 +631,7 @@ mod tests {
     fn every_sample_project_has_changes_with_versions() {
         let git = FakeGit::default();
         for root in roots() {
-            let changes = git.changes(&root, 0, None).unwrap();
+            let changes = git.changes(&root, Trust::Trusted, 0, None).unwrap();
             let name = root.display();
             assert!(!changes.uncommitted.is_empty(), "{name} has no files");
             assert!(!changes.commits.is_empty(), "{name} has no commits");
@@ -599,7 +648,7 @@ mod tests {
                     source,
                     path: file.path.clone(),
                 };
-                git.versions(&root, &key, file.renamed_from.as_deref())
+                git.versions(&root, Trust::Trusted, &key, file.renamed_from.as_deref())
                     .unwrap();
             }
         }
@@ -608,7 +657,7 @@ mod tests {
     #[test]
     fn the_mid_merge_sample_has_a_rename_and_a_conflict() {
         let changes = FakeGit::default()
-            .changes(Path::new(HARBOR_ROOT), 0, None)
+            .changes(Path::new(HARBOR_ROOT), Trust::Trusted, 0, None)
             .unwrap();
         let has = |status| {
             changes

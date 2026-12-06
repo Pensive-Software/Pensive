@@ -67,6 +67,12 @@ crate converts the protocol's UTF-16 positions against the exact snapshot each r
 version was for. A definition in another file converts against Pensive's copy when that file
 is open there, or else the file on disk, and one outside the worktree isn't reported.
 
+Every `GitBackend` call that runs Git takes the repository's `Trust`, which `Projects` decides
+from the same list. In a restricted repository the `git` crate switches off the commands Git
+would run from the repository's config, such as its fsmonitor and filters, and refuses the
+calls that would change it, which are the only ones that run hooks. Pensive only reads a
+repository the user hasn't trusted.
+
 ## Rules
 
 - Views can trigger I/O but never perform it. Git, the filesystem, the clock, the network, environment variables and randomness go through a model. That way any view can render from mock data. Clippy enforces this: the root `clippy.toml` disallows the standard library's file, environment, process and clock calls, and `git`, `config`, `disk`, `lsp` and `pensive` each have their own `clippy.toml` that drops those rules.

@@ -9,7 +9,9 @@ use anyhow::Result;
 use gpui::{Context, SharedString, Task};
 
 use super::{ProjectId, Projects, WorktreeState};
-use crate::{Changes, Load, Notice, Notices, Origin, PROJECT_FILE, ProjectFile, Severity, Ticket};
+use crate::{
+    Changes, Load, Notice, Notices, Origin, PROJECT_FILE, ProjectFile, Severity, Source, Ticket,
+};
 
 /// One read of a worktree's changes. Only the latest one's result is kept.
 pub(super) enum ChangesRead {}
@@ -99,6 +101,7 @@ impl Projects {
         let chosen = self
             .project_at(&worktree)
             .and_then(|project| self.project_state(project)?.chosen_base.clone());
+        let trust = self.trust(&worktree);
         let read = self.git.call(
             "Couldn't read changes",
             move |git| {
@@ -107,7 +110,7 @@ impl Projects {
                     None => ProjectFile::base_branch_in(git, &path),
                 };
                 let base = named.as_ref().ok().cloned().flatten();
-                let changes = git.changes(&path, earlier, base.as_deref())?;
+                let changes = git.changes(&path, trust, earlier, base.as_deref())?;
                 Ok((changes, named.err()))
             },
             cx,
@@ -138,7 +141,8 @@ impl Projects {
                         Notices::post(notice, cx);
                     }
                     if result.is_ok() {
-                        this.refresh_documents(&worktree, cx);
+                        let uncommitted = |source: &Source| *source == Source::Uncommitted;
+                        this.refresh_documents(&worktree, uncommitted, cx);
                     }
                     cx.notify();
                 }

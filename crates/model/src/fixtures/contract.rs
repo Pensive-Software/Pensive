@@ -12,8 +12,9 @@ use text::{Rope, SourceId, SourceStamp, TextSnapshot};
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
     FileVersions, GitBackend, LanguageServerBackend, RecentBackend, RecentProject, SessionFile,
-    Source, Staging, Started, TokenRole, TomlFile, Version,
+    Source, Staging, Started, TokenRole, TomlFile, Trust, Version,
 };
+use Trust::{Restricted, Trusted};
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
@@ -28,6 +29,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     commit_versions_match_the_changes(backend, worktree);
     earlier_commits_stop_at_the_count(backend, worktree);
     a_base_the_repository_lacks_is_reported_and_guessed(backend, worktree);
+    a_restricted_repository_is_only_read(backend, worktree);
     staging_shows_in_the_changes(backend, worktree);
     files_are_what_is_on_disk(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
@@ -182,7 +184,7 @@ fn tokens_are_ordered_and_on_the_lines_asked_for(file: &dyn SessionFile, latest:
 }
 
 fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
-    let repository = backend.repository(worktree).unwrap();
+    let repository = backend.repository(worktree, Trusted).unwrap();
     assert!(
         repository.worktrees.len() > 1,
         "the repository needs a linked worktree"
@@ -191,7 +193,7 @@ fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
     assert_eq!(resolved(first), resolved(worktree));
     assert_eq!(repository.root, *first);
     for listed in &repository.worktrees {
-        let root = backend.repository(&listed.path).unwrap().root;
+        let root = backend.repository(&listed.path, Trusted).unwrap().root;
         assert_eq!(root, repository.root, "from {}", listed.path.display());
     }
 }
@@ -208,18 +210,21 @@ fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, workt
 }
 
 fn every_worktree_reads_the_project_id(backend: &dyn GitBackend, worktree: &Path) {
-    let repository = backend.repository(worktree).unwrap();
+    let repository = backend.repository(worktree, Trusted).unwrap();
     assert!(!repository.identity.first_commits.is_empty());
     let linked = &repository.worktrees[1].path;
-    backend.set_project_id(linked, "7f3a9c2e").unwrap();
+    backend.set_project_id(linked, Trusted, "7f3a9c2e").unwrap();
     for path in [worktree, linked] {
-        let id = backend.repository(path).unwrap().identity.id;
+        let id = backend.repository(path, Trusted).unwrap().identity.id;
         assert_eq!(id.as_deref(), Some("7f3a9c2e"), "from {}", path.display());
     }
 }
 
 fn a_written_file_reads_back(backend: &dyn GitBackend, worktree: &Path) {
-    let uncommitted = backend.changes(worktree, 0, None).unwrap().uncommitted;
+    let uncommitted = backend
+        .changes(worktree, Trusted, 0, None)
+        .unwrap()
+        .uncommitted;
     let modified = find(&uncommitted, &[FileStatus::Modified], "a modified file");
     let text = "written by the contract\n";
     backend.write_file(worktree, &modified.path, text).unwrap();
@@ -231,7 +236,10 @@ fn a_written_file_reads_back(backend: &dyn GitBackend, worktree: &Path) {
 
 /// An uncommitted file's new version is the file as it is on disk.
 fn uncommitted_versions_match_the_files(backend: &dyn GitBackend, worktree: &Path) {
-    let uncommitted = backend.changes(worktree, 0, None).unwrap().uncommitted;
+    let uncommitted = backend
+        .changes(worktree, Trusted, 0, None)
+        .unwrap()
+        .uncommitted;
     find(
         &uncommitted,
         &[FileStatus::Added, FileStatus::Untracked],
@@ -247,7 +255,7 @@ fn uncommitted_versions_match_the_files(backend: &dyn GitBackend, worktree: &Pat
 }
 
 fn commit_versions_match_the_changes(backend: &dyn GitBackend, worktree: &Path) {
-    let commits = backend.changes(worktree, 0, None).unwrap().commits;
+    let commits = backend.changes(worktree, Trusted, 0, None).unwrap().commits;
     let files = || commits.iter().flat_map(|commit| commit.files.iter());
     find(
         files(),
@@ -269,7 +277,7 @@ fn commit_versions_match_the_changes(backend: &dyn GitBackend, worktree: &Path) 
 /// Asking for fewer of the base's commits gives the newest of them, none of them the branch's own.
 fn earlier_commits_stop_at_the_count(backend: &dyn GitBackend, worktree: &Path) {
     let shas = |count| -> Vec<_> {
-        let changes = backend.changes(worktree, count, None).unwrap();
+        let changes = backend.changes(worktree, Trusted, count, None).unwrap();
         for commit in &changes.earlier {
             let own = changes.commits.iter().any(|own| own.sha == commit.sha);
             assert!(!own, "{} is the branch's own", commit.sha);
@@ -287,10 +295,10 @@ fn earlier_commits_stop_at_the_count(backend: &dyn GitBackend, worktree: &Path) 
 
 /// Naming a base branch that doesn't exist reads the changes as naming none does, and says so.
 fn a_base_the_repository_lacks_is_reported_and_guessed(backend: &dyn GitBackend, worktree: &Path) {
-    let guessed = backend.changes(worktree, 0, None).unwrap();
+    let guessed = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert_eq!(guessed.unknown_base, None);
     let named = backend
-        .changes(worktree, 0, Some("no-such-branch"))
+        .changes(worktree, Trusted, 0, Some("no-such-branch"))
         .unwrap();
     assert_eq!(named.unknown_base.as_deref(), Some("no-such-branch"));
     let branch = |changes: &Changes| changes.base.as_ref().map(|base| base.branch.clone());
@@ -305,14 +313,79 @@ fn a_base_the_repository_lacks_is_reported_and_guessed(backend: &dyn GitBackend,
     assert_eq!(shas(&named), shas(&guessed));
 }
 
+/// A restricted repository reads as it does trusted, and every call that would change it fails
+/// and leaves it as it was.
+fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Path) {
+    let read = |trust| {
+        let changes = backend.changes(worktree, trust, 0, None).unwrap();
+        let files = changes.uncommitted.iter();
+        let staging: Vec<_> = files
+            .map(|file| (file.path.clone(), file.staging()))
+            .collect();
+        let commits: Vec<_> = changes
+            .commits
+            .into_iter()
+            .map(|commit| commit.sha)
+            .collect();
+        let root = backend.repository(worktree, trust).unwrap().root;
+        (
+            staging,
+            commits,
+            root,
+            backend.files(worktree, trust).unwrap(),
+        )
+    };
+    let before = read(Trusted);
+    assert_eq!(read(Restricted), before);
+
+    let all: Vec<_> = before.0.iter().map(|(path, _)| path.clone()).collect();
+    let branch = Checkout::New("restricted".into());
+    let refused = [
+        (
+            "staging",
+            backend.set_staged(worktree, Restricted, &all, true),
+        ),
+        (
+            "unstaging",
+            backend.set_staged(worktree, Restricted, &all, false),
+        ),
+        (
+            "committing",
+            backend.commit(worktree, Restricted, "Restricted"),
+        ),
+        ("fetching", backend.fetch(worktree, Restricted)),
+        ("pulling", backend.pull(worktree, Restricted)),
+        ("pushing", backend.push(worktree, Restricted)),
+        (
+            "switching branch",
+            backend.check_out(worktree, Restricted, &branch),
+        ),
+    ];
+    for (call, result) in refused {
+        assert!(
+            result.is_err(),
+            "{call} went ahead in a restricted repository"
+        );
+    }
+    assert_eq!(read(Trusted), before);
+}
+
 /// Staging all of the files, none of them, then one, shows that way when the changes are read.
 fn staging_shows_in_the_changes(backend: &dyn GitBackend, worktree: &Path) {
     let set_staged = |files: &[FileChange], staged| {
         let paths = paths(files, staged);
-        backend.set_staged(worktree, &paths, staged).unwrap();
-        backend.changes(worktree, 0, None).unwrap().uncommitted
+        backend
+            .set_staged(worktree, Trusted, &paths, staged)
+            .unwrap();
+        backend
+            .changes(worktree, Trusted, 0, None)
+            .unwrap()
+            .uncommitted
     };
-    let uncommitted = backend.changes(worktree, 0, None).unwrap().uncommitted;
+    let uncommitted = backend
+        .changes(worktree, Trusted, 0, None)
+        .unwrap()
+        .uncommitted;
 
     let uncommitted = set_staged(&uncommitted, true);
     assert_staged(&uncommitted, |_| true);
@@ -328,15 +401,21 @@ fn staging_shows_in_the_changes(backend: &dyn GitBackend, worktree: &Path) {
 /// A commit takes the staged file and leaves the others uncommitted. It's refused with nothing
 /// staged, with an empty message, and while a conflict is left to resolve.
 fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
-    let uncommitted = backend.changes(worktree, 0, None).unwrap().uncommitted;
+    let uncommitted = backend
+        .changes(worktree, Trusted, 0, None)
+        .unwrap()
+        .uncommitted;
     backend
-        .set_staged(worktree, &paths(&uncommitted, false), false)
+        .set_staged(worktree, Trusted, &paths(&uncommitted, false), false)
         .unwrap();
     assert!(
-        backend.commit(worktree, "Nothing staged").is_err(),
+        backend.commit(worktree, Trusted, "Nothing staged").is_err(),
         "committed with nothing staged"
     );
-    let uncommitted = backend.changes(worktree, 0, None).unwrap().uncommitted;
+    let uncommitted = backend
+        .changes(worktree, Trusted, 0, None)
+        .unwrap()
+        .uncommitted;
     let conflicted = uncommitted
         .iter()
         .any(|file| file.status() == FileStatus::Conflicted);
@@ -346,21 +425,30 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
         .expect("a file is uncommitted")
         .clone();
     backend
-        .set_staged(worktree, &paths(std::slice::from_ref(&first), true), true)
+        .set_staged(
+            worktree,
+            Trusted,
+            &paths(std::slice::from_ref(&first), true),
+            true,
+        )
         .unwrap();
     assert!(
-        backend.commit(worktree, "\n").is_err(),
+        backend.commit(worktree, Trusted, "\n").is_err(),
         "committed with an empty message"
     );
 
-    let before = backend.changes(worktree, 0, None).unwrap();
-    let committed = backend.commit(worktree, "Commit from the contract\n\nIts description.\n");
+    let before = backend.changes(worktree, Trusted, 0, None).unwrap();
+    let committed = backend.commit(
+        worktree,
+        Trusted,
+        "Commit from the contract\n\nIts description.\n",
+    );
     if conflicted {
         assert!(committed.is_err(), "committed with a conflict left");
         return;
     }
     committed.unwrap();
-    let after = backend.changes(worktree, 0, None).unwrap();
+    let after = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert_eq!(after.commits.len(), before.commits.len() + 1);
     let commit = &after.commits[0];
     assert_eq!(commit.title, "Commit from the contract");
@@ -383,23 +471,23 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
 /// After a fetch and a push, the branch has an upstream with every commit. A pull then leaves
 /// nothing behind, unless a merge is left to finish, when it's refused.
 fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree: &Path) {
-    backend.fetch(worktree).unwrap();
-    backend.push(worktree).unwrap();
-    let changes = backend.changes(worktree, 0, None).unwrap();
+    backend.fetch(worktree, Trusted).unwrap();
+    backend.push(worktree, Trusted).unwrap();
+    let changes = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert!(changes.upstream.is_some(), "the push set up no upstream");
     assert_eq!(changes.ahead_of_upstream(), 0, "commits left unpushed");
     let conflicted = changes
         .uncommitted
         .iter()
         .any(|file| file.status() == FileStatus::Conflicted);
-    let pulled = backend.pull(worktree);
+    let pulled = backend.pull(worktree, Trusted);
     if conflicted {
         assert!(pulled.is_err(), "pulled with a merge left to finish");
         return;
     }
     pulled.unwrap();
     let upstream = backend
-        .changes(worktree, 0, None)
+        .changes(worktree, Trusted, 0, None)
         .unwrap()
         .upstream
         .unwrap();
@@ -411,18 +499,18 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
 /// branch while a merge is left to finish.
 fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, worktree: &Path) {
     let branch = || {
-        let repository = backend.repository(worktree).unwrap();
+        let repository = backend.repository(worktree, Trusted).unwrap();
         repository.worktrees[0].branch.clone()
     };
     let first = branch().expect("the worktree is on a branch");
     let conflicted = backend
-        .changes(worktree, 0, None)
+        .changes(worktree, Trusted, 0, None)
         .unwrap()
         .uncommitted
         .iter()
         .any(|file| file.status() == FileStatus::Conflicted);
     let new = Checkout::New("contract/new".into());
-    let created = backend.check_out(worktree, &new);
+    let created = backend.check_out(worktree, Trusted, &new);
     if conflicted {
         assert!(
             created.is_err(),
@@ -433,23 +521,23 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
     created.unwrap();
     assert_eq!(branch().as_deref(), Some("contract/new"));
     assert!(
-        backend.check_out(worktree, &new).is_err(),
+        backend.check_out(worktree, Trusted, &new).is_err(),
         "created a branch whose name is taken"
     );
-    let repository = backend.repository(worktree).unwrap();
+    let repository = backend.repository(worktree, Trusted).unwrap();
     let linked = repository.worktrees[1].branch.clone();
     let linked = linked.expect("the linked worktree is on a branch");
     assert!(
         backend
-            .check_out(worktree, &Checkout::Existing(linked.clone()))
+            .check_out(worktree, Trusted, &Checkout::Existing(linked.clone()))
             .is_err(),
         "checked out {linked}, which another worktree has"
     );
     backend
-        .check_out(worktree, &Checkout::Existing(first.clone()))
+        .check_out(worktree, Trusted, &Checkout::Existing(first.clone()))
         .unwrap();
     assert_eq!(branch(), Some(first));
-    let branches = backend.repository(worktree).unwrap().branches;
+    let branches = backend.repository(worktree, Trusted).unwrap().branches;
     assert!(branches.iter().any(|branch| branch.name == "contract/new"));
 }
 
@@ -466,7 +554,7 @@ fn checked_versions(
         path: file.path.clone(),
     };
     let versions = backend
-        .versions(worktree, &key, file.renamed_from.as_deref())
+        .versions(worktree, Trusted, &key, file.renamed_from.as_deref())
         .unwrap();
     let path = file.path.display();
     assert_eq!(
@@ -496,7 +584,7 @@ fn checked_versions(
                 Version::Missing,
                 "{path} has no old version at its old path"
             );
-            let at_new_path = backend.versions(worktree, &key, None).unwrap();
+            let at_new_path = backend.versions(worktree, Trusted, &key, None).unwrap();
             assert_eq!(
                 at_new_path.old,
                 Version::Missing,
@@ -607,8 +695,12 @@ fn a_written_theme_reads_back_and_is_never_replaced(backend: &dyn ConfigBackend)
 
 /// Every uncommitted file on disk is listed, and a deleted one isn't.
 fn files_are_what_is_on_disk(backend: &dyn GitBackend, worktree: &Path) {
-    let listed = backend.files(worktree).unwrap();
-    for file in backend.changes(worktree, 0, None).unwrap().uncommitted {
+    let listed = backend.files(worktree, Trusted).unwrap();
+    for file in backend
+        .changes(worktree, Trusted, 0, None)
+        .unwrap()
+        .uncommitted
+    {
         let deleted = [file.index, file.worktree].contains(&Some(FileStatus::Deleted));
         assert_eq!(
             listed.files.contains(&file.path),

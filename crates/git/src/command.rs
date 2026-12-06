@@ -1,5 +1,6 @@
 //! How Pensive starts `git`: the one it found, in a clean environment, with no prompts and no
-//! console window.
+//! console window. In a repository that isn't trusted, it runs nothing the repository's config
+//! names.
 
 use std::{
     ffi::OsStr,
@@ -9,9 +10,9 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use model::GitProblem;
+use model::Trust;
 
-use crate::GitCli;
+use crate::{GitCli, repo_config};
 
 /// The variables that point Git at one repository, as `git rev-parse --local-env-vars` lists
 /// them. Inherited from a Git hook or a shell, they would override `-C`.
@@ -56,10 +57,45 @@ pub(crate) fn clean(git: &Path) -> Command {
 }
 
 impl GitCli {
+    /// Runs Git for a repository trusted as far as `trust` says.
+    pub(crate) fn at(&self, trust: Trust) -> Runner<'_> {
+        Runner { cli: self, trust }
+    }
+
+    /// Runs Git that changes the repository, which only a trusted one allows.
+    pub(crate) fn writing(&self, trust: Trust) -> Result<Runner<'_>> {
+        trust.allow_write()?;
+        Ok(self.at(trust))
+    }
+}
+
+/// Runs Git for one repository, as far as it's trusted.
+#[derive(Clone, Copy)]
+pub(crate) struct Runner<'a> {
+    cli: &'a GitCli,
+    trust: Trust,
+}
+
+impl Runner<'_> {
     /// `git -C dir`, ready for arguments, or why there's no Git to run.
-    pub(crate) fn command(&self, dir: &Path) -> Result<Command, GitProblem> {
-        let mut command = clean(&self.finder.git()?.path);
+    pub(crate) fn command(&self, dir: &Path) -> Result<Command> {
+        let mut command = clean(&self.cli.finder.git()?.path);
         command.arg("-C").arg(dir);
+        if self.trust == Trust::Restricted {
+            // A partial clone fetches an object it's missing, running the transport its config
+            // names. This allows no transport, whatever the config says, so the fetch fails first.
+            command.env("GIT_ALLOW_PROTOCOL", "none");
+            // Listing the config runs nothing, so it needn't be restricted itself.
+            let listed = self.cli.at(Trust::Trusted).git(dir, repo_config::LIST)?;
+            let overrides = repo_config::overrides(&listed);
+            // These win over every config file and, unlike `-c`, keep a key with `=` in it whole.
+            command.env("GIT_CONFIG_COUNT", overrides.len().to_string());
+            for (index, (key, value)) in overrides.iter().enumerate() {
+                command
+                    .env(format!("GIT_CONFIG_KEY_{index}"), key)
+                    .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+            }
+        }
         Ok(command)
     }
 
@@ -89,8 +125,8 @@ impl GitCli {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 // Git was uninstalled since it was found. This call says why, unless another Git
                 // turned up, which the next call runs.
-                self.finder.forget();
-                self.finder.git()?;
+                self.cli.finder.forget();
+                self.cli.finder.git()?;
                 return Err(error).context("couldn't start Git");
             }
             started => started.context("couldn't start Git")?,

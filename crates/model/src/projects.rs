@@ -18,7 +18,7 @@ use anyhow::{Result, anyhow, bail};
 use changes::ChangesRead;
 pub use documents::Opened;
 use gpui::{Context, EventEmitter, SharedString, Task};
-pub use trust::TrustedRepositories;
+pub use trust::{Trust, TrustedRepositories};
 
 use crate::{
     Backend, Changes, FileKey, GitBackend, Load, Notice, Notices, Origin, PROJECT_FILE,
@@ -169,11 +169,12 @@ impl Projects {
     /// already here reads it again.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<Result<ProjectId>> {
         let title = format!("Couldn't open {}", path.display());
+        let trust = self.trust(&path);
         let read = self.git.call(
             title,
             {
                 let path = path.clone();
-                move |git| git.repository(&path)
+                move |git| git.repository(&path, trust)
             },
             cx,
         );
@@ -247,7 +248,10 @@ impl Projects {
             return Task::ready(Ok(()));
         };
         let title = format!("Couldn't read {}", root.display());
-        let read = self.git.call(title, move |git| git.repository(&root), cx);
+        let trust = self.trust(&root);
+        let read = self
+            .git
+            .call(title, move |git| git.repository(&root, trust), cx);
         cx.spawn(async move |this, cx| {
             let repository = read.await?;
             this.update(cx, |this, cx| {
@@ -266,10 +270,12 @@ impl Projects {
 
     /// Lists the files in the worktree at `worktree` off the UI thread, replacing what's cached.
     pub fn read_files(&mut self, worktree: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
-        let path = worktree.clone();
-        let read = self
-            .git
-            .call("Couldn't list files", move |git| git.files(&path), cx);
+        let (path, trust) = (worktree.clone(), self.trust(&worktree));
+        let read = self.git.call(
+            "Couldn't list files",
+            move |git| git.files(&path, trust),
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let files = read.await?;
             this.update(cx, |this, cx| {
@@ -409,10 +415,11 @@ impl Projects {
         };
         project.repository.identity.id = Some(project_id.clone());
         let root = project.repository.root.clone();
+        let trust = self.trust(&root);
         self.git
             .call(
                 "Couldn't keep the project's id in its Git config",
-                move |git| git.set_project_id(&root, &project_id),
+                move |git| git.set_project_id(&root, trust, &project_id),
                 cx,
             )
             .detach();

@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::GitCli;
+use crate::command::Runner;
 
 /// Stages all of each file at `paths`, relative to the worktree's root, or unstages it. A path can
 /// be a file that was deleted, or, when unstaging, the old path of a rename. The paths go to Git
 /// on its standard input, so any number fits, and literally, so a name such as `*.rs` matches only
 /// itself.
 pub(crate) fn set_staged(
-    cli: &GitCli,
+    cli: Runner<'_>,
     worktree: &Path,
     paths: &[PathBuf],
     staged: bool,

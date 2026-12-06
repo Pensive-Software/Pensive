@@ -50,7 +50,7 @@ pub use notice::{FixtureGap, Notice, Origin, Severity};
 pub use notices::{Held, Notices};
 pub use project_file::{PROJECT_FILE, ProjectFile, RunConfig};
 pub use projects::{
-    Branch, Opened, PROJECT_THEMES, Project, ProjectId, Projects, ProjectsEvent,
+    Branch, Opened, PROJECT_THEMES, Project, ProjectId, Projects, ProjectsEvent, Trust,
     TrustedRepositories, Work, WorkKind, Worktree,
 };
 pub use recent::{RecentBackend, RecentProject};

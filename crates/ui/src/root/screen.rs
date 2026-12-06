@@ -30,7 +30,8 @@ pub(super) struct ShownProject {
     pub(super) not_now: bool,
     /// The run configuration the Run button starts, by its place in the project's list.
     pub(super) run_choice: usize,
-    _gear: Subscription,
+    /// Hearing the view's gear and its wish for trust.
+    _subscriptions: [Subscription; 2],
 }
 
 pub(super) struct ShownSettings {
@@ -59,13 +60,18 @@ impl Screen {
         }
     }
 
-    /// Shows `view` of project `id`, with `gear` hearing its gear. Another worktree of the
-    /// project shown keeps what's kept for the project, and another project starts afresh.
-    pub(super) fn show(&mut self, id: ProjectId, view: Entity<ProjectView>, gear: Subscription) {
+    /// Shows `view` of project `id`, with `subscriptions` hearing its events. Another worktree of
+    /// the project shown keeps what's kept for the project, and another project starts afresh.
+    pub(super) fn show(
+        &mut self,
+        id: ProjectId,
+        view: Entity<ProjectView>,
+        subscriptions: [Subscription; 2],
+    ) {
         match self.project_mut() {
             Some(shown) if shown.id == id => {
                 shown.view = view;
-                shown._gear = gear;
+                shown._subscriptions = subscriptions;
             }
             _ => {
                 *self = Self::Project(ShownProject {
@@ -74,7 +80,7 @@ impl Screen {
                     palette_open: false,
                     not_now: false,
                     run_choice: 0,
-                    _gear: gear,
+                    _subscriptions: subscriptions,
                 })
             }
         }

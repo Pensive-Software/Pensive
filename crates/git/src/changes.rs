@@ -8,7 +8,7 @@ use model::{
     Source, Upstream, Version,
 };
 
-use crate::{GitCli, parse};
+use crate::{command::Runner, parse};
 
 /// The most commits listed from the branch, or from the base where the branch started, so a
 /// long-lived branch still reads quickly.
@@ -17,7 +17,7 @@ const MAX_COMMITS: usize = 100;
 const MAX_COUNTED_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) fn changes(
-    cli: &GitCli,
+    cli: Runner<'_>,
     worktree: &Path,
     earlier: usize,
     named_base: Option<&str>,
@@ -101,7 +101,7 @@ pub(crate) fn changes(
 
 /// Up to `count` commits in `range`, newest first, with `pushed` telling which the upstream has.
 fn log(
-    cli: &GitCli,
+    cli: Runner<'_>,
     worktree: &Path,
     count: usize,
     range: impl IntoIterator<Item = String>,
@@ -124,7 +124,7 @@ fn log(
 }
 
 /// Each changed file with its line counts against HEAD, staged and unstaged together.
-fn uncommitted(cli: &GitCli, worktree: &Path, has_head: bool) -> Result<Vec<FileChange>> {
+fn uncommitted(cli: Runner<'_>, worktree: &Path, has_head: bool) -> Result<Vec<FileChange>> {
     let mut files = parse::uncommitted(&cli.git(worktree, parse::UNCOMMITTED)?);
     // Before the first commit only staged files can be compared, with nothing.
     let against = if has_head { "HEAD" } else { "--cached" };
@@ -164,7 +164,7 @@ struct Tracking {
     behind: usize,
 }
 
-fn tracking(cli: &GitCli, worktree: &Path, branch: &str) -> Result<Option<Tracking>> {
+fn tracking(cli: Runner<'_>, worktree: &Path, branch: &str) -> Result<Option<Tracking>> {
     let local = format!("refs/heads/{branch}");
     let listed = cli.git(
         worktree,
@@ -203,7 +203,7 @@ fn tracking(cli: &GitCli, worktree: &Path, branch: &str) -> Result<Option<Tracki
 
 /// The branch this one most likely started from, as [`base_refs`] gives it: the remote's default
 /// branch, or failing that `main` or `master`.
-fn guessed_base(cli: &GitCli, worktree: &Path, remote: &str) -> Option<(String, Vec<String>)> {
+fn guessed_base(cli: Runner<'_>, worktree: &Path, remote: &str) -> Option<(String, Vec<String>)> {
     let remote_head = format!("refs/remotes/{remote}/HEAD");
     let default = text(
         cli.git(worktree, &["symbolic-ref", "-q", &remote_head])
@@ -231,7 +231,7 @@ fn guessed_base(cli: &GitCli, worktree: &Path, remote: &str) -> Option<(String, 
 /// repository has it. Its refs on `remote` and on `origin` count, for a fork whose upstream is
 /// `origin`, and so does the local one, since any may be behind the others.
 fn base_refs(
-    cli: &GitCli,
+    cli: Runner<'_>,
     worktree: &Path,
     remote: &str,
     name: &str,
@@ -250,14 +250,14 @@ fn base_refs(
 }
 
 /// `reference` if it exists.
-fn resolve(cli: &GitCli, worktree: &Path, reference: &str) -> Option<String> {
+fn resolve(cli: Runner<'_>, worktree: &Path, reference: &str) -> Option<String> {
     cli.git(worktree, &["rev-parse", "-q", "--verify", reference])
         .is_ok()
         .then(|| reference.to_owned())
 }
 
 pub(crate) fn versions(
-    cli: &GitCli,
+    cli: Runner<'_>,
     worktree: &Path,
     key: &FileKey,
     renamed_from: Option<&Path>,
@@ -287,7 +287,7 @@ pub(crate) fn versions(
 }
 
 fn committed_version(
-    cli: &GitCli,
+    cli: Runner<'_>,
     worktree: &Path,
     revision: &str,
     path: &Path,
@@ -324,7 +324,7 @@ pub(crate) fn read_file(worktree: &Path, path: &Path) -> Result<Version> {
 /// match the worktree's. A submodule there is a commit, not a file, so it's missing, and so is
 /// every file in a revision that doesn't exist, such as HEAD before the first commit or the parent
 /// of a root commit.
-fn blob(cli: &GitCli, worktree: &Path, revision: &str, path: &Path) -> Result<Version> {
+fn blob(cli: Runner<'_>, worktree: &Path, revision: &str, path: &Path) -> Result<Version> {
     let listed = match cli.git(
         worktree,
         &[

@@ -21,8 +21,8 @@ use std::{
 };
 
 use crate::{
-    Branch, GitBackend, Identity, Load, ProjectId, Projects, Repository, TrustedRepositories,
-    Worktree, WorktreeFiles,
+    Branch, GitBackend, Identity, Load, ProjectId, Projects, Repository, Trust,
+    TrustedRepositories, Worktree, WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -52,10 +52,12 @@ pub fn projects() -> Projects {
     for (repository, _) in repositories() {
         let root = repository.root;
         let changes = samples
-            .changes(&root, usize::MAX, None)
+            .changes(&root, Trust::Trusted, usize::MAX, None)
             .expect("a sample repository");
         projects.want_earlier(root.clone(), usize::MAX);
-        let files = samples.files(&root).expect("a sample repository");
+        let files = samples
+            .files(&root, Trust::Trusted)
+            .expect("a sample repository");
         projects.insert_changes(root.clone(), Load::Ready(changes));
         projects.insert_files(root, files);
     }
@@ -127,12 +129,18 @@ pub fn trusted() -> TrustedRepositories {
     )
 }
 
+/// No projects yet, reading through `git`, with every sample repository trusted.
+pub fn trusting(git: Arc<FakeGit>) -> Projects {
+    let mut projects = Projects::new(git);
+    projects.insert_trusted(trusted());
+    projects
+}
+
 fn projects_on(git: FakeGit) -> Projects {
-    let mut projects = Projects::new(Arc::new(git));
+    let mut projects = trusting(Arc::new(git));
     for (repository, opened) in repositories() {
         projects.add(repository, opened);
     }
-    projects.insert_trusted(trusted());
     projects.as_of = Some(as_of());
     projects
 }

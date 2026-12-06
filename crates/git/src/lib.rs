@@ -8,6 +8,7 @@ mod files;
 mod find;
 mod parse;
 mod remote;
+mod repo_config;
 mod staging;
 
 use std::{
@@ -20,7 +21,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use model::{
     Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, TomlFile,
-    Version, Worktree, WorktreeFiles,
+    Trust, Version, Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -30,7 +31,7 @@ const PROJECT_ID: &str = "pensive.project";
 
 /// What tells the repository at `root` apart. Each part Git can't give is left out: a missing id,
 /// no commits yet, or no remotes.
-fn identity(git: &GitCli, root: &Path) -> Identity {
+fn identity(git: Runner<'_>, root: &Path) -> Identity {
     let text = |args: &[&str]| {
         git.git(root, args)
             .ok()
@@ -62,7 +63,7 @@ fn identity(git: &GitCli, root: &Path) -> Identity {
         remotes,
     }
 }
-use crate::{find::Finder, parse::ListedWorktree};
+use crate::{command::Runner, find::Finder, parse::ListedWorktree};
 
 /// Runs the `git` command line, with the Git it finds on first use.
 #[derive(Debug)]
@@ -71,8 +72,9 @@ pub struct GitCli {
 }
 
 impl GitBackend for GitCli {
-    fn repository(&self, path: &Path) -> Result<Repository> {
-        let listed = parse::worktrees(&self.git(path, parse::WORKTREES)?);
+    fn repository(&self, path: &Path, trust: Trust) -> Result<Repository> {
+        let cli = self.at(trust);
+        let listed = parse::worktrees(&cli.git(path, parse::WORKTREES)?);
         let root = listed
             .first()
             .map(|worktree| worktree.path.clone())
@@ -83,33 +85,41 @@ impl GitBackend for GitCli {
             .filter(|worktree| worktree.checked_out && worktree.path.is_dir())
             .collect();
         Ok(Repository {
-            worktrees: worktrees(self, &root, listed)?,
-            branches: branches(self, &root)?,
-            identity: identity(self, &root),
+            worktrees: worktrees(cli, &root, listed)?,
+            branches: branches(cli, &root)?,
+            identity: identity(cli, &root),
             root,
         })
     }
 
-    fn set_project_id(&self, path: &Path, id: &str) -> Result<()> {
-        self.git(path, &["config", "--local", PROJECT_ID, id])?;
+    fn set_project_id(&self, path: &Path, trust: Trust, id: &str) -> Result<()> {
+        self.at(trust)
+            .git(path, &["config", "--local", PROJECT_ID, id])?;
         Ok(())
     }
 
-    fn changes(&self, worktree: &Path, earlier: usize, base: Option<&str>) -> Result<Changes> {
-        changes::changes(self, worktree, earlier, base)
+    fn changes(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        earlier: usize,
+        base: Option<&str>,
+    ) -> Result<Changes> {
+        changes::changes(self.at(trust), worktree, earlier, base)
     }
 
     fn versions(
         &self,
         worktree: &Path,
+        trust: Trust,
         key: &FileKey,
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions> {
-        changes::versions(self, worktree, key, renamed_from)
+        changes::versions(self.at(trust), worktree, key, renamed_from)
     }
 
-    fn files(&self, worktree: &Path) -> Result<WorktreeFiles> {
-        files::files(self, worktree)
+    fn files(&self, worktree: &Path, trust: Trust) -> Result<WorktreeFiles> {
+        files::files(self.at(trust), worktree)
     }
 
     fn read_file(&self, worktree: &Path, path: &Path) -> Result<Version> {
@@ -124,32 +134,38 @@ impl GitBackend for GitCli {
         disk::toml_files(&worktree.join(folder))
     }
 
-    fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()> {
-        staging::set_staged(self, worktree, paths, staged)
+    fn set_staged(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        paths: &[PathBuf],
+        staged: bool,
+    ) -> Result<()> {
+        staging::set_staged(self.writing(trust)?, worktree, paths, staged)
     }
 
-    fn commit(&self, worktree: &Path, message: &str) -> Result<()> {
-        commit::commit(self, worktree, message)
+    fn commit(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
+        commit::commit(self.writing(trust)?, worktree, message)
     }
 
-    fn fetch(&self, worktree: &Path) -> Result<()> {
-        remote::fetch(self, worktree)
+    fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        remote::fetch(self.writing(trust)?, worktree)
     }
 
-    fn pull(&self, worktree: &Path) -> Result<()> {
-        remote::pull(self, worktree)
+    fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        remote::pull(self.writing(trust)?, worktree)
     }
 
-    fn push(&self, worktree: &Path) -> Result<()> {
-        remote::push(self, worktree)
+    fn push(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        remote::push(self.writing(trust)?, worktree)
     }
 
-    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()> {
-        checkout::check_out(self, worktree, checkout)
+    fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
+        checkout::check_out(self.writing(trust)?, worktree, checkout)
     }
 }
 
-fn worktrees(cli: &GitCli, root: &Path, listed: Vec<ListedWorktree>) -> Result<Vec<Worktree>> {
+fn worktrees(cli: Runner<'_>, root: &Path, listed: Vec<ListedWorktree>) -> Result<Vec<Worktree>> {
     let heads: Vec<&str> = listed
         .iter()
         .filter_map(|worktree| worktree.head.as_deref())
@@ -177,7 +193,7 @@ fn worktrees(cli: &GitCli, root: &Path, listed: Vec<ListedWorktree>) -> Result<V
         .collect())
 }
 
-fn branches(cli: &GitCli, root: &Path) -> Result<Vec<Branch>> {
+fn branches(cli: Runner<'_>, root: &Path) -> Result<Vec<Branch>> {
     Ok(parse::named_times(&cli.git(root, parse::BRANCHES)?)
         .map(|(name, last_commit)| Branch {
             name: name.into(),
@@ -187,7 +203,7 @@ fn branches(cli: &GitCli, root: &Path) -> Result<Vec<Branch>> {
 }
 
 /// When the newest uncommitted change in the worktree at `path` was saved, if it has any.
-fn newest_change(cli: &GitCli, path: &Path) -> Result<Option<SystemTime>> {
+fn newest_change(cli: Runner<'_>, path: &Path) -> Result<Option<SystemTime>> {
     let status = cli.git(path, parse::STATUS)?;
     Ok(parse::status_paths(&status)
         .iter()
@@ -238,7 +254,10 @@ mod tests {
 
         /// Git in the main worktree, set up as Pensive runs it but ignoring this machine's config.
         fn command(&self) -> Command {
-            let mut command = GitCli::from_env().command(&self.path()).unwrap();
+            let mut command = GitCli::from_env()
+                .at(Trust::Trusted)
+                .command(&self.path())
+                .unwrap();
             command
                 .env("GIT_CONFIG_GLOBAL", self.dir.path().join("gitconfig"))
                 .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -267,7 +286,9 @@ mod tests {
         }
 
         fn read(&self) -> Repository {
-            GitCli::from_env().repository(&self.path()).unwrap()
+            GitCli::from_env()
+                .repository(&self.path(), Trust::Trusted)
+                .unwrap()
         }
 
         fn write(&self, name: &str, text: &str) {
@@ -287,20 +308,52 @@ mod tests {
         }
 
         fn changes(&self) -> Changes {
-            GitCli::from_env().changes(&self.path(), 0, None).unwrap()
+            GitCli::from_env()
+                .changes(&self.path(), Trust::Trusted, 0, None)
+                .unwrap()
         }
 
         /// The changes against the base branch `base`.
         fn changes_from(&self, base: &str) -> Changes {
             GitCli::from_env()
-                .changes(&self.path(), 0, Some(base))
+                .changes(&self.path(), Trust::Trusted, 0, Some(base))
                 .unwrap()
         }
 
         fn versions(&self, key: &FileKey, renamed_from: Option<&Path>) -> FileVersions {
             GitCli::from_env()
-                .versions(&self.path(), key, renamed_from)
+                .versions(&self.path(), Trust::Trusted, key, renamed_from)
                 .unwrap()
+        }
+
+        fn set_staged(&self, paths: &[PathBuf], staged: bool) -> Result<()> {
+            GitCli::from_env().set_staged(&self.path(), Trust::Trusted, paths, staged)
+        }
+
+        /// The object `rev` names.
+        fn rev_parse(&self, rev: &str) -> String {
+            let cli = GitCli::from_env();
+            let sha = cli
+                .at(Trust::Trusted)
+                .git(&self.path(), &["rev-parse", rev]);
+            String::from_utf8(sha.unwrap()).unwrap().trim().to_owned()
+        }
+
+        /// Every read the backend makes of the main worktree, returning the changes and the
+        /// versions of `file`.
+        fn read_all(&self, trust: Trust) -> (Changes, FileVersions) {
+            let (cli, path) = (GitCli::from_env(), self.path());
+            cli.repository(&path, trust).unwrap();
+            cli.files(&path, trust).unwrap();
+            let versions = cli
+                .versions(&path, trust, &uncommitted("file"), None)
+                .unwrap();
+            (cli.changes(&path, trust, 0, None).unwrap(), versions)
+        }
+
+        /// Whether a planted command left the file `name` next to the worktree.
+        fn ran(&self, name: &str) -> bool {
+            self.dir.path().join(name).exists()
         }
     }
 
@@ -558,7 +611,7 @@ mod tests {
         repo.run(&["checkout", "-q", "feat"]);
         let earlier = |count| -> Vec<String> {
             let changes = GitCli::from_env()
-                .changes(&repo.path(), count, None)
+                .changes(&repo.path(), Trust::Trusted, count, None)
                 .unwrap();
             let titles = changes
                 .earlier
@@ -585,7 +638,7 @@ mod tests {
         repo.run(&["checkout", "-q", "-b", "feat"]);
         repo.commit_all_empty("on feat");
         let changes = GitCli::from_env()
-            .changes(&repo.path(), usize::MAX, None)
+            .changes(&repo.path(), Trust::Trusted, usize::MAX, None)
             .unwrap();
         let titles: Vec<_> = changes
             .earlier
@@ -610,7 +663,9 @@ mod tests {
         repo.run(&["checkout", "-q", "-b", "feat"]);
         repo.commit_all_empty("on feat");
         let read = |base| {
-            let changes = GitCli::from_env().changes(&repo.path(), 0, base).unwrap();
+            let changes = GitCli::from_env()
+                .changes(&repo.path(), Trust::Trusted, 0, base)
+                .unwrap();
             let titles: Vec<_> = changes
                 .commits
                 .iter()
@@ -709,14 +764,7 @@ mod tests {
         let repo = Repo::new();
         repo.write("old.js", "const x = 1;\n");
         repo.commit_all("initial");
-        let head = String::from_utf8(
-            GitCli::from_env()
-                .git(&repo.path(), &["rev-parse", "HEAD"])
-                .unwrap(),
-        )
-        .unwrap()
-        .trim()
-        .to_owned();
+        let head = repo.rev_parse("HEAD");
         repo.run(&["mv", "old.js", "new.ts"]);
         let versions = repo.versions(&uncommitted("new.ts"), Some(Path::new("old.js")));
         assert_eq!(versions.old_source.path, Path::new("old.js"));
@@ -728,14 +776,7 @@ mod tests {
         assert_eq!(versions.new_source.origin, FileOrigin::Worktree);
         assert_eq!(versions.old, versions.new);
         repo.commit_all("rename");
-        let sha = String::from_utf8(
-            GitCli::from_env()
-                .git(&repo.path(), &["rev-parse", "HEAD"])
-                .unwrap(),
-        )
-        .unwrap()
-        .trim()
-        .to_owned();
+        let sha = repo.rev_parse("HEAD");
         let committed = repo.versions(
             &FileKey {
                 source: Source::Commit(sha.clone().into()),
@@ -785,18 +826,13 @@ mod tests {
         repo.write("a.rs", "a\n");
         repo.commit_all("first");
         // A blob's id names an object that exists, but ls-tree can't list it.
-        let blob = String::from_utf8(
-            GitCli::from_env()
-                .git(&repo.path(), &["rev-parse", "HEAD:a.rs"])
-                .unwrap(),
-        );
         let key = FileKey {
-            source: Source::Commit(blob.unwrap().trim().to_owned().into()),
+            source: Source::Commit(repo.rev_parse("HEAD:a.rs").into()),
             path: "a.rs".into(),
         };
         assert!(
             GitCli::from_env()
-                .versions(&repo.path(), &key, None)
+                .versions(&repo.path(), Trust::Trusted, &key, None)
                 .is_err()
         );
     }
@@ -821,22 +857,16 @@ mod tests {
                 .collect()
         };
 
-        GitCli::from_env()
-            .set_staged(&repo.path(), &paths, true)
-            .unwrap();
+        repo.set_staged(&paths, true).unwrap();
         assert_eq!(staging(&repo), [Staging::Staged; 3]);
 
-        GitCli::from_env()
-            .set_staged(&repo.path(), &paths[..1], false)
-            .unwrap();
+        repo.set_staged(&paths[..1], false).unwrap();
         assert_eq!(
             staging(&repo),
             [Staging::Unstaged, Staging::Staged, Staging::Staged]
         );
 
-        GitCli::from_env()
-            .set_staged(&repo.path(), &paths, false)
-            .unwrap();
+        repo.set_staged(&paths, false).unwrap();
         assert_eq!(staging(&repo), [Staging::Unstaged; 3]);
         let new = repo.changes();
         let new = new.file(Path::new("new [a].rs")).unwrap();
@@ -848,13 +878,9 @@ mod tests {
         let repo = Repo::new();
         repo.write("a.rs", "a\n");
         let paths = [PathBuf::from("a.rs")];
-        GitCli::from_env()
-            .set_staged(&repo.path(), &paths, true)
-            .unwrap();
+        repo.set_staged(&paths, true).unwrap();
         assert_eq!(repo.changes().uncommitted[0].staging(), Staging::Staged);
-        GitCli::from_env()
-            .set_staged(&repo.path(), &paths, false)
-            .unwrap();
+        repo.set_staged(&paths, false).unwrap();
         assert_eq!(repo.changes().uncommitted[0].staging(), Staging::Unstaged);
     }
 
@@ -862,8 +888,8 @@ mod tests {
     fn staging_a_path_git_doesnt_know_fails_with_gits_reason() {
         let repo = Repo::new();
         repo.write("a.rs", "a\n");
-        let error = GitCli::from_env()
-            .set_staged(&repo.path(), &[PathBuf::from("missing.rs")], true)
+        let error = repo
+            .set_staged(&[PathBuf::from("missing.rs")], true)
             .unwrap_err();
         assert!(error.to_string().contains("missing.rs"), "{error}");
     }
@@ -906,7 +932,7 @@ mod tests {
         ]);
         repo.run(&["remote", "add", "origin", "../remote.git"]);
         let cli = GitCli::from_env();
-        cli.push(&repo.path()).unwrap();
+        cli.push(&repo.path(), Trust::Trusted).unwrap();
         repo.run(&["clone", "-q", "../remote.git", "../other"]);
         repo.run(&[
             "-C",
@@ -921,10 +947,10 @@ mod tests {
         repo.commit_all_empty("ours");
         // A setting that would otherwise rebase the branch onto theirs.
         repo.run(&["config", "pull.rebase", "true"]);
-        cli.fetch(&repo.path()).unwrap();
+        cli.fetch(&repo.path(), Trust::Trusted).unwrap();
         assert_eq!(repo.changes().upstream.unwrap().behind, 1);
 
-        assert!(cli.pull(&repo.path()).is_err());
+        assert!(cli.pull(&repo.path(), Trust::Trusted).is_err());
         // Neither merged nor rebased: the upstream's commit is still only theirs.
         assert_eq!(repo.changes().upstream.unwrap().behind, 1);
     }
@@ -934,13 +960,118 @@ mod tests {
         let repo = Repo::new();
         repo.write("file", "one\n");
         repo.commit_all("first");
-        let error = GitCli::from_env().push(&repo.path()).unwrap_err();
+        let error = GitCli::from_env()
+            .push(&repo.path(), Trust::Trusted)
+            .unwrap_err();
         assert!(error.to_string().contains("no remote"), "{error}");
+    }
+
+    #[test]
+    fn a_restricted_repository_runs_no_fsmonitor() {
+        let repo = Repo::new();
+        repo.write("file", "one\n");
+        repo.commit_all("first");
+        repo.run(&["config", "core.fsmonitor", "echo ran > ../fsmonitor; false"]);
+        repo.read_all(Trust::Restricted);
+        assert!(!repo.ran("fsmonitor"));
+        // Trusted, it runs, so the reads above had the chance to.
+        repo.read_all(Trust::Trusted);
+        assert!(repo.ran("fsmonitor"));
+    }
+
+    #[test]
+    fn a_restricted_repository_runs_no_filter() {
+        let repo = Repo::new();
+        repo.write(".gitattributes", "* filter=planted\n");
+        repo.write("file", "one\n");
+        repo.commit_all("first");
+        repo.run(&["config", "filter.planted.clean", "echo ran > ../clean; cat"]);
+        repo.run(&[
+            "config",
+            "filter.planted.smudge",
+            "echo ran > ../smudge; cat",
+        ]);
+        repo.run(&["config", "filter.planted.required", "true"]);
+        // Git can only tell the same text written again is unchanged by cleaning it.
+        repo.write("file", "one\n");
+        let (changes, versions) = repo.read_all(Trust::Restricted);
+        assert!(changes.uncommitted.is_empty());
+        assert_eq!(versions.old, Version::Text("one\n".into()));
+        assert!(!repo.ran("clean"));
+        assert!(!repo.ran("smudge"));
+        repo.read_all(Trust::Trusted);
+        assert!(repo.ran("clean"));
+        assert!(repo.ran("smudge"));
+    }
+
+    #[test]
+    fn a_restricted_repository_fetches_no_missing_object() {
+        let repo = Repo::new();
+        repo.write("file", "one\n");
+        repo.commit_all("first");
+        let blob = repo.rev_parse("HEAD:file");
+        let object = repo.path().join(".git/objects").join(&blob[..2]);
+        let object = object.join(&blob[2..]);
+        // Git writes objects read-only, and Windows won't delete a read-only file.
+        let mut permissions = fs::metadata(&object).unwrap().permissions();
+        #[expect(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&object, permissions).unwrap();
+        fs::remove_file(object).unwrap();
+        // A partial clone fetches what it's missing from this remote.
+        repo.run(&["config", "core.repositoryformatversion", "1"]);
+        repo.run(&["config", "extensions.partialClone", "origin"]);
+        repo.run(&["config", "remote.origin.url", "../nowhere"]);
+        repo.run(&["config", "remote.origin.promisor", "true"]);
+        repo.run(&[
+            "config",
+            "remote.origin.uploadpack",
+            "echo ran > ../fetch; false",
+        ]);
+        let read =
+            |trust| GitCli::from_env().versions(&repo.path(), trust, &uncommitted("file"), None);
+        assert!(read(Trust::Restricted).is_err());
+        assert!(!repo.ran("fetch"));
+        // Trusted, it runs, so the read above had the chance to.
+        assert!(read(Trust::Trusted).is_err());
+        assert!(repo.ran("fetch"));
+    }
+
+    #[test]
+    fn no_read_runs_what_a_submodule_sets() {
+        let sub = Repo::new();
+        sub.write(".gitattributes", "* filter=planted\n");
+        sub.write("file", "one\n");
+        sub.commit_all("first");
+        let repo = Repo::new();
+        let url = sub.path().to_str().unwrap().to_owned();
+        repo.run(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &url,
+            "sub",
+        ]);
+        repo.commit_all("add the submodule");
+        let planted = "echo ran > ../../clean; cat";
+        repo.run(&["-C", "sub", "config", "filter.planted.clean", planted]);
+        repo.write("sub/file", "one\n");
+        repo.read_all(Trust::Trusted);
+        assert!(!repo.ran("clean"));
+        // Git on its own runs it, so the reads above had the chance to.
+        repo.run(&["status", "--porcelain"]);
+        assert!(repo.ran("clean"));
     }
 
     #[test]
     fn a_folder_outside_any_repository_fails() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(GitCli::from_env().repository(dir.path()).is_err());
+        assert!(
+            GitCli::from_env()
+                .repository(dir.path(), Trust::Trusted)
+                .is_err()
+        );
     }
 }
