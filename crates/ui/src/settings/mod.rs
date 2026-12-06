@@ -30,7 +30,9 @@ use settings::{Scope, Settings};
 use theme::{ActiveTheme, Density, Dp, dp};
 
 use crate::{
-    NOTICE_FOR, PANEL, clear_after, key_binding,
+    PANEL, clear_after,
+    control_notice::ControlNotice,
+    key_binding,
     rail_gear::GearClicked,
     smooth_scroll::SmoothScroll,
     text_input::{Changed, TextInput},
@@ -188,7 +190,7 @@ pub(crate) struct SettingsView {
     hovered: Option<usize>,
     hovered_tool: Option<Tool>,
     gear_hovered: bool,
-    notice: Option<(Tool, Notice, Task<()>)>,
+    notice: Option<ControlNotice<Tool>>,
     /// Whether the rail names its buttons, which fills the room beside a short list of pages.
     names: bool,
     /// Counts the names' toggles, so each one's slide starts over.
@@ -605,8 +607,8 @@ impl SettingsView {
                 Err(error) => Notice::failed("Couldn't open settings.toml", Origin::Config, &error),
             };
             view.update(cx, |view, cx| {
-                let clear = clear_after(NOTICE_FOR, |view: &mut Self| view.notice = None, cx);
-                view.notice = Some((Tool::OpenFile, notice, clear));
+                let clear = |view: &mut Self| view.notice = None;
+                view.notice = Some(ControlNotice::new(Tool::OpenFile, notice, clear, cx));
                 cx.notify();
             })
             .ok();
@@ -1103,7 +1105,7 @@ mod tests {
         let notice = view.read_with(cx, |view, _| {
             view.notice
                 .as_ref()
-                .map(|(tool, notice, _)| (*tool, notice.severity))
+                .map(|shown| (shown.control, shown.notice.severity))
         });
         assert_eq!(notice, Some((Tool::OpenFile, model::Severity::Warning)));
     }
