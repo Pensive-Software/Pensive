@@ -11,7 +11,7 @@ use model::{
 };
 use theme::{DensityPreset, Theme};
 
-use super::{Launch, Pensive};
+use super::{Launch, Pensive, Screen};
 use crate::{
     mock_window,
     palette::{Keyword, PaletteView, Tab},
@@ -43,7 +43,7 @@ fn launching(launch: Launch, window: &mut Window, cx: &mut App) -> AnyView {
     let projects = cx.new(|_| model::fixtures::projects());
     cx.new(|cx| {
         let mut pensive = Pensive::blank(projects, window, cx);
-        pensive.launch = Some(launch);
+        pensive.screen = Screen::Launching(launch);
         pensive
     })
     .into()
@@ -56,8 +56,8 @@ fn untrusted(not_now: bool, window: &mut Window, cx: &mut App) -> AnyView {
         pensive.projects.update(cx, |projects, cx| {
             projects.set_trusted_repositories(TrustedRepositories::default(), cx)
         });
-        if not_now {
-            pensive.not_now = Some(PENSIVE);
+        if let Some(shown) = pensive.screen.project_mut() {
+            shown.not_now = not_now;
         }
     });
     view.into()
