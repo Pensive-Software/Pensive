@@ -9,7 +9,9 @@ use anyhow::Result;
 use gpui::{Context, SharedString, Task};
 
 use super::{ProjectId, Projects, WorktreeState};
-use crate::{Changes, Load, Notice, Notices, Origin, PROJECT_FILE, ProjectFile, Severity, Ticket};
+use crate::{
+    Changes, Load, Notice, Notices, Origin, PROJECT_FILE, ProjectFile, Severity, Source, Ticket,
+};
 
 /// One read of a worktree's changes. Only the latest one's result is kept.
 pub(super) enum ChangesRead {}
@@ -139,7 +141,8 @@ impl Projects {
                         Notices::post(notice, cx);
                     }
                     if result.is_ok() {
-                        this.refresh_documents(&worktree, cx);
+                        let uncommitted = |source: &Source| *source == Source::Uncommitted;
+                        this.refresh_documents(&worktree, uncommitted, cx);
                     }
                     cx.notify();
                 }

@@ -70,6 +70,9 @@ pub struct FakeGit {
     project_ids: Mutex<HashMap<PathBuf, String>>,
     /// The read that fails, as Git does in a broken repository, if any.
     failing: Mutex<Option<FailingRead>>,
+    /// The trust each worktree's changes, and each file's versions by its path, were last read
+    /// with.
+    read_with: Mutex<HashMap<(PathBuf, Option<PathBuf>), Trust>>,
 }
 
 /// A read that [`FakeGit`] can fail.
@@ -106,6 +109,7 @@ impl Default for FakeGit {
             pulled: Mutex::default(),
             project_ids: Mutex::default(),
             failing: Mutex::default(),
+            read_with: Mutex::default(),
         }
     }
 }
@@ -130,6 +134,24 @@ impl FakeGit {
     /// Fails `read` from now on, or no read with `None`.
     pub fn fail(&self, read: Option<FailingRead>) {
         *self.failing.lock().expect("not poisoned") = read;
+    }
+
+    /// The trust the changes in `worktree` were last read with, or the versions of `file`.
+    pub fn read_with(&self, worktree: &Path, file: Option<&Path>) -> Option<Trust> {
+        let read = (worktree.to_path_buf(), file.map(Path::to_path_buf));
+        self.read_with
+            .lock()
+            .expect("not poisoned")
+            .get(&read)
+            .copied()
+    }
+
+    fn note_read(&self, worktree: &Path, file: Option<&Path>, trust: Trust) {
+        let read = (worktree.to_path_buf(), file.map(Path::to_path_buf));
+        self.read_with
+            .lock()
+            .expect("not poisoned")
+            .insert(read, trust);
     }
 
     /// Fails as Git does when `read` is the one failing.
@@ -232,6 +254,7 @@ impl GitBackend for FakeGit {
         base: Option<&str>,
     ) -> Result<Changes> {
         let repository = self.repository(worktree, trust)?;
+        self.note_read(worktree, None, trust);
         self.refuse(FailingRead::Changes, worktree, "status --porcelain=v2 -z")?;
         let known = base.filter(|name| {
             let branches = repository.branches.iter();
@@ -294,11 +317,12 @@ impl GitBackend for FakeGit {
     fn versions(
         &self,
         worktree: &Path,
-        _trust: Trust,
+        trust: Trust,
         key: &FileKey,
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions> {
         Self::sample_root(worktree, &key.path)?;
+        self.note_read(worktree, Some(&key.path), trust);
         let revision = match &key.source {
             Source::Commit(sha) => sha.as_ref(),
             Source::Uncommitted => "HEAD",

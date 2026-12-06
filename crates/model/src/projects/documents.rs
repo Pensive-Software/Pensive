@@ -155,14 +155,20 @@ impl Projects {
         )
     }
 
-    /// Reads each open uncommitted file in `worktree` again, for its document to follow the disk.
-    pub(super) fn refresh_documents(&mut self, worktree: &Path, cx: &mut Context<Self>) {
+    /// Reads each open file in `worktree` from a source `which` picks again, for its document to
+    /// follow the disk and Git.
+    pub(super) fn refresh_documents(
+        &mut self,
+        worktree: &Path,
+        which: impl Fn(&Source) -> bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(state) = self.worktree_state(worktree) else {
             return;
         };
         let open: Vec<_> = state
             .open_documents()
-            .filter(|(key, _)| key.source == Source::Uncommitted)
+            .filter(|(key, _)| which(&key.source))
             .map(|(key, document)| {
                 let stamp = document.update(cx, |document, _| document.start_refresh());
                 (key.clone(), document.downgrade(), stamp)

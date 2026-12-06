@@ -100,7 +100,8 @@ impl Projects {
     }
 
     /// Takes `trusted` as the list, as read from `trusted.toml`. Servers start for the documents
-    /// open in repositories it adds, and stop in those it leaves out.
+    /// open in repositories it adds, and stop in those it leaves out. Git runs a repository's
+    /// filters only once it's trusted, so what it read before is read again.
     pub fn set_trusted_repositories(
         &mut self,
         trusted: TrustedRepositories,
@@ -109,9 +110,22 @@ impl Projects {
         if self.trusted.as_ref() == Some(&trusted) {
             return;
         }
+        let before: Vec<_> = self
+            .worktrees
+            .keys()
+            .map(|worktree| (worktree.clone(), self.trust(worktree)))
+            .collect();
         self.insert_trusted(trusted);
         self.stop_untrusted_language_servers(cx);
         self.attach_language_servers(cx);
+        for (worktree, trust) in before {
+            if self.trust(&worktree) != trust {
+                if self.changes(&worktree).is_some() {
+                    self.read_changes(worktree.clone(), cx).detach();
+                }
+                self.refresh_documents(&worktree, |_| true, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -320,6 +334,33 @@ mod tests {
             let commits = &projects.changes(&root).unwrap().commits;
             assert!(commits.iter().all(|commit| commit.title != "Untrusted"));
         });
+    }
+
+    #[gpui::test]
+    async fn what_was_read_before_trust_is_read_again_with_it(cx: &mut TestAppContext) {
+        let root = PathBuf::from(PENSIVE_ROOT);
+        let git = Arc::new(fixtures::FakeGit::default());
+        // Before the list is read, nothing is trusted.
+        let projects = cx.new(|_| Projects::new(git.clone()));
+        let read = projects.update(cx, |projects, cx| projects.read_changes(root.clone(), cx));
+        read.await.unwrap();
+        let committed = FileKey {
+            source: Source::Commit("6284693".into()),
+            path: "crates/model/src/projects.rs".into(),
+        };
+        let open = projects.update(cx, |projects, cx| {
+            projects.open_document(root.clone(), committed.clone(), cx)
+        });
+        open.await.unwrap();
+        let read_with =
+            || [None, Some(committed.path.as_path())].map(|file| git.read_with(&root, file));
+        assert_eq!(read_with(), [Some(Trust::Restricted); 2]);
+
+        projects.update(cx, |projects, cx| {
+            projects.set_trusted_repositories(fixtures::trusted(), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(read_with(), [Some(Trust::Trusted); 2]);
     }
 
     #[gpui::test]
