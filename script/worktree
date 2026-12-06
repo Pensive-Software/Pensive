@@ -4,7 +4,9 @@
 #   script/worktree claim <branch> [<base>]   puts a free slot on <branch> and prints its path
 #   script/worktree own <path> <owner>        records who holds the slot, such as a T3 thread id
 #   script/worktree release [<path>]          frees the slot at <path>, or the current one
-#   script/worktree list                      shows every slot
+#   script/worktree queue <branch> [<base>]   saves the task on stdin until a slot is free
+#   script/worktree next                      claims a slot for the oldest queued task, and prints it
+#   script/worktree list                      shows every slot and queued task
 #
 # Slots live in PENSIVE_POOL_DIR (default: <main checkout>-pool), at most PENSIVE_POOL_SIZE (default 4).
 set -euo pipefail
@@ -13,6 +15,7 @@ lock_reason="pensive pool"
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 pool=${PENSIVE_POOL_DIR:-$main-pool}
 size=${PENSIVE_POOL_SIZE:-4}
+queue=$pool/queue
 
 die() {
   echo "script/worktree: $*" >&2
@@ -129,6 +132,45 @@ release() {
   echo "released $slot"
 }
 
+# A queued task is a file named by when it was queued, so a glob lists the oldest first. It holds the
+# branch, the base (or an empty line), then the task as given.
+queue() {
+  local branch=${1:?usage: script/worktree queue <branch> [<base>] <task}
+  [ -t 0 ] && die "pipe the task in on stdin"
+  mkdir -p "$queue"
+  local file
+  file=$queue/$(date +%s.%N)-$$.task
+  # Writing under another name first keeps `next` from reading a task half written.
+  {
+    echo "$branch"
+    echo "${2:-}"
+    cat
+  } >"$file.part"
+  mv "$file.part" "$file"
+  local waiting=("$queue"/*.task)
+  echo "queued $branch, number ${#waiting[@]} in line"
+}
+
+next() {
+  local file taken branch base slot
+  for file in "$queue"/*.task; do
+    [ -e "$file" ] || return 0
+    # Renaming is atomic, so only one caller takes each task.
+    taken=$file.taken
+    mv "$file" "$taken" 2>/dev/null || continue
+    { read -r branch && read -r base; } <"$taken"
+    slot=$(claim "$branch" ${base:+"$base"}) || {
+      mv "$taken" "$file"
+      exit 1
+    }
+    echo "$slot"
+    echo "$branch"
+    tail -n +3 "$taken"
+    rm "$taken"
+    return
+  done
+}
+
 age() {
   local seconds=$(($(date +%s) - $1))
   if ((seconds < 3600)); then
@@ -163,9 +205,17 @@ list() {
     is_dirty "$slot" && state=dirty
     printf "$row" "$(basename "$slot")" "$state" "$branch" "$since" "$owner"
   done < <(printf '%s\n' "$pool"/pool-* | sort -V)
+
+  local file name n=0
+  for file in "$queue"/*.task; do
+    [ -e "$file" ] || break
+    name=$(basename "$file")
+    ((n++ == 0)) && printf "\n%-8s %-36s %s\n" queued branch waiting
+    printf "%-8s %-36s %s\n" "$n" "$(head -n 1 "$file")" "$(age "${name%%.*}")"
+  done
 }
 
 case ${1:-} in
-  claim | own | release | list) "$@" ;;
-  *) sed -n '2,9s/^# \{0,1\}//p' "$0" >&2 && exit 1 ;;
+  claim | own | release | queue | next | list) "$@" ;;
+  *) sed -n '2,11s/^# \{0,1\}//p' "$0" >&2 && exit 1 ;;
 esac
