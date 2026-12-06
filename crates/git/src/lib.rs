@@ -1036,6 +1036,46 @@ mod tests {
     }
 
     #[test]
+    fn a_restricted_repository_fetches_no_missing_object() {
+        let repo = Repo::new();
+        repo.write("file", "one\n");
+        repo.commit_all("first");
+        let blob = String::from_utf8(
+            GitCli::from_env()
+                .at(Trust::Trusted)
+                .git(&repo.path(), &["rev-parse", "HEAD:file"])
+                .unwrap(),
+        )
+        .unwrap();
+        let blob = blob.trim();
+        let object = repo.path().join(".git/objects").join(&blob[..2]);
+        let object = object.join(&blob[2..]);
+        // Git writes objects read-only, and Windows won't delete a read-only file.
+        let mut permissions = fs::metadata(&object).unwrap().permissions();
+        #[expect(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&object, permissions).unwrap();
+        fs::remove_file(object).unwrap();
+        // A partial clone fetches what it's missing from this remote.
+        repo.run(&["config", "core.repositoryformatversion", "1"]);
+        repo.run(&["config", "extensions.partialClone", "origin"]);
+        repo.run(&["config", "remote.origin.url", "../nowhere"]);
+        repo.run(&["config", "remote.origin.promisor", "true"]);
+        repo.run(&[
+            "config",
+            "remote.origin.uploadpack",
+            "echo ran > ../fetch; false",
+        ]);
+        let read =
+            |trust| GitCli::from_env().versions(&repo.path(), trust, &uncommitted("file"), None);
+        assert!(read(Trust::Restricted).is_err());
+        assert!(!repo.ran("fetch"));
+        // Trusted, it runs, so the read above had the chance to.
+        assert!(read(Trust::Trusted).is_err());
+        assert!(repo.ran("fetch"));
+    }
+
+    #[test]
     fn no_read_runs_what_a_submodule_sets() {
         let sub = Repo::new();
         sub.write(".gitattributes", "* filter=planted\n");

@@ -76,6 +76,9 @@ impl Runner<'_> {
         let mut command = clean(&self.cli.finder.git()?.path);
         command.arg("-C").arg(dir);
         if self.trust == Trust::Restricted {
+            // A partial clone fetches an object it's missing, running the transport its config
+            // names. This allows no transport, whatever the config says, so the fetch fails first.
+            command.env("GIT_ALLOW_PROTOCOL", "none");
             // Listing the config runs nothing, so it needn't be restricted itself.
             let listed = self.cli.at(Trust::Trusted).git(dir, repo_config::LIST)?;
             let overrides: Vec<_> = repo_config::overrides(&listed).collect();
