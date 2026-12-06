@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use model::Trust;
 
-use crate::{GitCli, repo_config};
+use crate::{GitCli, parse, repo_config};
 
 /// The variables that point Git at one repository, as `git rev-parse --local-env-vars` lists
 /// them. Inherited from a Git hook or a shell, they would override `-C`.
@@ -99,6 +99,15 @@ impl<'a> Runner<'a> {
 
     pub(crate) fn dir(&self) -> &Path {
         self.dir
+    }
+
+    /// What a status or diff adds, so a restricted repository's submodules are compared only by
+    /// their commits.
+    pub(crate) fn submodule_args(&self) -> &'static [&'static str] {
+        match self.trust {
+            Trust::Trusted => &[],
+            Trust::Restricted => &[parse::NO_SUBMODULE_FILES],
+        }
     }
 
     /// `git -C dir`, ready for arguments, or why there's no Git to run.

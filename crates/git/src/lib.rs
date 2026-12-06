@@ -207,7 +207,7 @@ fn branches(git: &Runner<'_>) -> Result<Vec<Branch>> {
 
 /// When the newest uncommitted change in the worktree `git` runs in was saved, if it has any.
 fn newest_change(git: &Runner<'_>) -> Result<Option<SystemTime>> {
-    let status = git.git(parse::STATUS)?;
+    let status = git.git(&[parse::STATUS, git.submodule_args()].concat())?;
     Ok(parse::status_paths(&status)
         .iter()
         // A deleted file has no time to report.
@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     #[test]
-    fn no_read_runs_what_a_submodule_sets() {
+    fn only_a_trusted_read_looks_inside_a_submodule() {
         let sub = Repo::new();
         sub.write(".gitattributes", "* filter=planted\n");
         sub.write("file", "one\n");
@@ -1059,11 +1059,15 @@ mod tests {
         repo.commit_all("add the submodule");
         let planted = "echo ran > ../../clean; cat";
         repo.run(&["-C", "sub", "config", "filter.planted.clean", planted]);
-        repo.write("sub/file", "one\n");
-        repo.read_all(Trust::Trusted);
+        repo.write("sub/file", "two\n");
+        let shown = |(changes, _): (Changes, _)| {
+            let paths = changes.uncommitted.into_iter().map(|file| file.path);
+            paths.collect::<Vec<_>>() == [Path::new("sub")]
+        };
+        assert!(!shown(repo.read_all(Trust::Restricted)));
         assert!(!repo.ran("clean"));
-        // Git on its own runs it, so the reads above had the chance to.
-        repo.run(&["status", "--porcelain"]);
+        // Trusted, the submodule shows its changed file, and its filter runs as Git's own would.
+        assert!(shown(repo.read_all(Trust::Trusted)));
         assert!(repo.ran("clean"));
     }
 

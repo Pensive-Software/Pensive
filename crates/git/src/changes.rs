@@ -116,10 +116,11 @@ fn log(
 
 /// Each changed file with its line counts against HEAD, staged and unstaged together.
 fn uncommitted(cli: &Runner<'_>, has_head: bool) -> Result<Vec<FileChange>> {
-    let mut files = parse::uncommitted(&cli.git(parse::UNCOMMITTED)?);
+    let submodules = cli.submodule_args();
+    let mut files = parse::uncommitted(&cli.git(&[parse::UNCOMMITTED, submodules].concat())?);
     // Before the first commit only staged files can be compared, with nothing.
     let against = if has_head { "HEAD" } else { "--cached" };
-    let args = [parse::LINE_COUNTS, &[against, "--"]].concat();
+    let args = [parse::LINE_COUNTS, submodules, &[against, "--"]].concat();
     let counts = parse::line_counts(&cli.git(&args)?);
     for file in &mut files {
         (file.added, file.removed) = match counts.get(&file.path) {
