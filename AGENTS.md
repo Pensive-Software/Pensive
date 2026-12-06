@@ -18,6 +18,11 @@ Pensive is a review-first Git client written in Rust with GPUI.
 - To check how a window's layout holds up at other window sizes and zooms, use the `responsiveness` skill, or run `cargo mocks --matrix <filter>` and look at the images, the 200% ones first.
 - To click through the app, open it in the T3 preview with the `web-preview` skill. `cargo mocks` is still how to check what a view looks like.
 
+## Worktrees
+
+- To start a new thread for a task in its own worktree, use the `pooled-thread` skill. It reuses a worktree with a warm build.
+- If your checkout is a slot in that pool (`script/worktree list` shows it), run `script/worktree release` when the user says the work is done. It keeps the branch, so delete the branch after releasing if it's merged.
+
 ## Skills
 
 Repo skills live in `.agents/skills/`, and each one is linked from `.claude/skills/`. When adding a skill, turn off automatic invocation for both harnesses unless asked for one that runs on its own: `disable-model-invocation: true` in the frontmatter, and `policy.allow_implicit_invocation: false` in `agents/openai.yaml`.

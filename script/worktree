@@ -2,6 +2,7 @@
 # Hands out reusable worktrees that keep their build cache, so parallel work doesn't build from scratch.
 #
 #   script/worktree claim <branch> [<base>]   puts a free slot on <branch> and prints its path
+#   script/worktree own <path> <owner>        records who holds the slot, such as a T3 thread id
 #   script/worktree release [<path>]          frees the slot at <path>, or the current one
 #   script/worktree list                      shows every slot
 #
@@ -98,10 +99,25 @@ claim() {
   die "all $size slots are claimed or have uncommitted changes. See script/worktree list."
 }
 
+# The pool slot that holds <path>.
+slot_at() {
+  local slot
+  slot=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || die "$1 is not in a worktree"
+  [ "$(dirname "$slot")" = "$(cd "$pool" 2>/dev/null && pwd -P)" ] && is_slot "$slot" || die "$slot is not a slot in $pool"
+  echo "$slot"
+}
+
+own() {
+  local usage="usage: script/worktree own <path> <owner>"
+  local slot
+  slot=$(slot_at "${1:?$usage}")
+  [ -d "$(marker "$slot")" ] || die "$slot is not claimed"
+  echo "${2:?$usage}" >"$(marker "$slot")/owner"
+}
+
 release() {
   local slot
-  slot=$(git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null) || die "${1:-.} is not in a worktree"
-  [ "$(dirname "$slot")" = "$(cd "$pool" && pwd -P)" ] && is_slot "$slot" || die "$slot is not a slot in $pool"
+  slot=$(slot_at "${1:-.}")
   [ -d "$(marker "$slot")" ] || {
     echo "$slot is already free"
     return
@@ -129,23 +145,27 @@ list() {
     echo "No slots yet. script/worktree claim makes the first one in $pool."
     return
   }
-  printf "%-8s %-9s %-36s %s\n" slot state branch claimed
-  local slot state branch since
+  local row="%-8s %-9s %-36s %-9s %s\n"
+  printf "$row" slot state branch claimed owner
+  local slot claim state branch since owner
   while IFS= read -r slot; do
     is_slot "$slot" || continue
     branch=$(git -C "$slot" symbolic-ref --quiet --short HEAD || echo "(detached)")
+    claim=$(marker "$slot")
     since=-
+    owner=-
     state=free
-    if [ -d "$(marker "$slot")" ]; then
+    if [ -d "$claim" ]; then
       state=claimed
-      [ -f "$(marker "$slot")/since" ] && since=$(age "$(cat "$(marker "$slot")/since")")
+      [ -f "$claim/since" ] && since=$(age "$(cat "$claim/since")")
+      [ -f "$claim/owner" ] && owner=$(cat "$claim/owner")
     fi
     is_dirty "$slot" && state=dirty
-    printf "%-8s %-9s %-36s %s\n" "$(basename "$slot")" "$state" "$branch" "$since"
+    printf "$row" "$(basename "$slot")" "$state" "$branch" "$since" "$owner"
   done < <(printf '%s\n' "$pool"/pool-* | sort -V)
 }
 
 case ${1:-} in
-  claim | release | list) "$@" ;;
-  *) sed -n '2,8s/^# \{0,1\}//p' "$0" >&2 && exit 1 ;;
+  claim | own | release | list) "$@" ;;
+  *) sed -n '2,9s/^# \{0,1\}//p' "$0" >&2 && exit 1 ;;
 esac
