@@ -457,14 +457,14 @@ impl ProjectView {
         });
     }
 
-    /// Whether the repository may be changed. One that isn't trusted is only read, so the window
-    /// asks for trust instead.
+    /// Whether the repository may be changed. One that isn't trusted, or not yet known to be, is
+    /// only read, so the window asks for trust instead.
     fn may_change(&self, cx: &mut Context<Self>) -> bool {
-        let restricted = self.projects.read(cx).trusts(self.project) == Some(false);
-        if restricted {
+        let trusted = self.projects.read(cx).trusts(self.project) == Some(true);
+        if !trusted {
             cx.emit(TrustWanted);
         }
-        !restricted
+        trusted
     }
 
     /// Stages everything, or unstages everything once all of it is staged.

@@ -3,6 +3,8 @@
     reason = "tests click and scroll at window pixels"
 )]
 
+use std::sync::Arc;
+
 use gpui::{TestAppContext, VisualTestContext, point, px};
 use model::fixtures::HARBOR;
 
@@ -173,6 +175,24 @@ fn changing_the_repository_asks_for_trust_after_not_now(cx: &mut TestAppContext)
         project.update(cx, change);
         assert!(asking_trust(&view, cx));
     }
+}
+
+#[gpui::test]
+async fn changing_the_repository_before_its_trust_is_known_does_nothing(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let git = Arc::new(model::fixtures::FakeGit::default());
+    let projects = cx.new(|_| Projects::new(git));
+    let root = PathBuf::from(model::fixtures::PENSIVE_ROOT);
+    let open = projects.update(cx, |projects, cx| projects.open(root, cx));
+    let project = open.await.unwrap();
+    let (view, cx) =
+        cx.add_window_view(|window, cx| Pensive::new(projects, Some(project), window, cx));
+    cx.run_until_parked();
+    let project = view.read_with(cx, |pensive, _| pensive.project_view().unwrap());
+    project.update(cx, |project, cx| project.set_all_staged(true, cx));
+    cx.run_until_parked();
+    let (errors, _, _) = view.read_with(cx, |pensive, cx| pensive.notices.read(cx).badge(cx));
+    assert_eq!(errors, 0);
 }
 
 #[gpui::test]
