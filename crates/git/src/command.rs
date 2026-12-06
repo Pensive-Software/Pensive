@@ -81,7 +81,7 @@ impl Runner<'_> {
             command.env("GIT_ALLOW_PROTOCOL", "none");
             // Listing the config runs nothing, so it needn't be restricted itself.
             let listed = self.cli.at(Trust::Trusted).git(dir, repo_config::LIST)?;
-            let overrides: Vec<_> = repo_config::overrides(&listed).collect();
+            let overrides = repo_config::overrides(&listed);
             // These win over every config file and, unlike `-c`, keep a key with `=` in it whole.
             command.env("GIT_CONFIG_COUNT", overrides.len().to_string());
             for (index, (key, value)) in overrides.iter().enumerate() {

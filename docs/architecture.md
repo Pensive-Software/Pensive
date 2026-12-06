@@ -68,10 +68,10 @@ version was for. A definition in another file converts against Pensive's copy wh
 is open there, or else the file on disk, and one outside the worktree isn't reported.
 
 Every `GitBackend` call that runs Git takes the repository's `Trust`, which `Projects` decides
-from the same list. In a restricted repository the `git` crate overrides the settings that
-would have Git run a command the repository names, its fsmonitor, filters and hooks, and
-refuses the calls that would change it. Pensive only reads a repository the user hasn't
-trusted.
+from the same list. In a restricted repository the `git` crate switches off the commands Git
+would run from the repository's config, such as its fsmonitor and filters, and refuses the
+calls that would change it, which are the only ones that run hooks. Pensive only reads a
+repository the user hasn't trusted.
 
 ## Rules
 

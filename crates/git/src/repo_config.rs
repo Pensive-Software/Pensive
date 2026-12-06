@@ -1,5 +1,5 @@
 //! The settings that keep Git from running what a restricted repository names. A folder
-//! unpacked from an archive keeps whatever `.git/config` and hooks it was packed with.
+//! unpacked from an archive keeps whatever `.git/config` it was packed with.
 
 use std::ffi::OsString;
 
@@ -8,24 +8,10 @@ use crate::parse::os_string;
 /// Every setting, each after the scope of the file it came from.
 pub(crate) const LIST: &[&str] = &["config", "--list", "--show-scope", "--null"];
 
-/// Set whatever the repository's config says.
-const ALWAYS: [(&str, &str); 2] = [
-    // A folder that holds no hooks, so none runs, not even one in `.git/hooks`.
-    ("core.hooksPath", "/dev/null"),
-    // Checking a signature runs the program `gpg.program` names.
-    ("log.showSignature", "false"),
-];
-
-/// Reads `LIST`: each key and value that switches off a command Git would run for the repository.
-pub(crate) fn overrides(listed: &[u8]) -> impl Iterator<Item = (OsString, &'static str)> {
-    let always = ALWAYS.map(|(key, value)| (OsString::from(key), value));
-    always.into_iter().chain(listed_commands(listed))
-}
-
 /// Reads `LIST`: a key and value for each command the repository's own config gives `status`,
 /// `diff`, `ls-files` or `cat-file --filters`, that switches it off. The user's global and system
 /// config are left alone, since the user wrote them.
-fn listed_commands(listed: &[u8]) -> Vec<(OsString, &'static str)> {
+pub(crate) fn overrides(listed: &[u8]) -> Vec<(OsString, &'static str)> {
     let mut overrides = Vec::new();
     let mut fields = listed.split(|&byte| byte == 0);
     while let (Some(scope), Some(setting)) = (fields.next(), fields.next()) {
@@ -76,7 +62,7 @@ mod tests {
     use super::*;
 
     fn overridden(listed: &str) -> Vec<(String, &'static str)> {
-        listed_commands(listed.as_bytes())
+        overrides(listed.as_bytes())
             .into_iter()
             .map(|(key, value)| (key.into_string().unwrap(), value))
             .collect()
