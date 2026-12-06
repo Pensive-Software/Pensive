@@ -308,6 +308,9 @@ impl ProjectView {
     }
 
     pub fn set_all_staged(&mut self, staged: bool, cx: &mut Context<Self>) {
+        if !self.may_change(cx) {
+            return;
+        }
         let worktree = self.worktree.clone();
         self.projects.update(cx, |projects, cx| {
             projects.set_all_staged(&worktree, staged, cx)
@@ -444,10 +447,23 @@ impl ProjectView {
         let Some(staging) = self.changes(cx).file(path).map(FileChange::staging) else {
             return;
         };
+        if !self.may_change(cx) {
+            return;
+        }
         let worktree = self.worktree.clone();
         self.projects.update(cx, |projects, cx| {
             projects.set_staged(&worktree, path, staging != Staging::Staged, cx)
         });
+    }
+
+    /// Whether the repository may be changed. One that isn't trusted is only read, so the window
+    /// asks for trust instead.
+    fn may_change(&self, cx: &mut Context<Self>) -> bool {
+        let restricted = self.projects.read(cx).trusts(self.project) == Some(false);
+        if restricted {
+            cx.emit(TrustWanted);
+        }
+        !restricted
     }
 
     /// Stages everything, or unstages everything once all of it is staged.
@@ -618,7 +634,7 @@ impl ProjectView {
         done: fn(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) {
-        if self.is_running(control) {
+        if self.is_running(control) || !self.may_change(cx) {
             return;
         }
         let worktree = self.worktree.clone();
@@ -670,6 +686,9 @@ impl ProjectView {
     /// Checks out a branch, then shows its changes from the top. Git's refusal shows in the
     /// notices.
     pub(crate) fn check_out(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
+        if !self.may_change(cx) {
+            return;
+        }
         let (project, worktree) = (self.project, self.worktree.clone());
         let change = self.projects.update(cx, |projects, cx| {
             projects.check_out(project, &worktree, checkout, cx)
@@ -753,6 +772,11 @@ impl ProjectView {
 
 impl EventEmitter<GearClicked> for ProjectView {}
 
+/// A control would change the repository, which isn't trusted. The window asks for trust.
+pub(crate) struct TrustWanted;
+
+impl EventEmitter<TrustWanted> for ProjectView {}
+
 impl Focusable for ProjectView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -793,7 +817,7 @@ mod tests {
         VisualTestContext, point,
     };
     use model::{
-        GitBackend,
+        GitBackend, Trust,
         fixtures::{self, FailingRead, FakeGit, PENSIVE, PENSIVE_ROOT},
     };
 
@@ -824,7 +848,12 @@ mod tests {
     ) {
         crate::test_support::init(cx);
         let git = Arc::new(git);
-        let projects = cx.new(|_| Projects::new(git.clone()));
+        let projects = cx.new(|cx| {
+            let mut projects = Projects::new(git.clone());
+            // Trusted, so the tests can stage, commit and push.
+            projects.set_trusted_repositories(fixtures::trusted(), cx);
+            projects
+        });
         let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
         let project = open.await.unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
@@ -871,7 +900,7 @@ mod tests {
             |cx: &mut VisualTestContext| changes(&projects, cx).file(&path).unwrap().staging();
 
         cx.deactivate_window();
-        git.set_staged(root, std::slice::from_ref(&path), true)
+        git.set_staged(root, Trust::Trusted, std::slice::from_ref(&path), true)
             .unwrap();
         cx.run_until_parked();
         assert_eq!(staging(cx), Staging::Unstaged);

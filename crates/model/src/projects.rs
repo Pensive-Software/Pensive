@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use futures::channel::oneshot;
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
-pub use trust::TrustedRepositories;
+pub use trust::{Trust, TrustedRepositories};
 
 use crate::{
     Backend, Changes, Checkout, Document, DocumentEvent, FileKey, FileVersions, GitBackend, Load,
@@ -190,11 +190,12 @@ impl Projects {
     /// already here reads it again.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<Result<ProjectId>> {
         let title = format!("Couldn't open {}", path.display());
+        let trust = self.trust(&path);
         let read = self.git.call(
             title,
             {
                 let path = path.clone();
-                move |git| git.repository(&path)
+                move |git| git.repository(&path, trust)
             },
             cx,
         );
@@ -268,7 +269,10 @@ impl Projects {
             return Task::ready(Ok(()));
         };
         let title = format!("Couldn't read {}", root.display());
-        let read = self.git.call(title, move |git| git.repository(&root), cx);
+        let trust = self.trust(&root);
+        let read = self
+            .git
+            .call(title, move |git| git.repository(&root, trust), cx);
         cx.spawn(async move |this, cx| {
             let repository = read.await?;
             this.update(cx, |this, cx| {
@@ -287,10 +291,12 @@ impl Projects {
 
     /// Lists the files in the worktree at `worktree` off the UI thread, replacing what's cached.
     pub fn read_files(&mut self, worktree: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
-        let path = worktree.clone();
-        let read = self
-            .git
-            .call("Couldn't list files", move |git| git.files(&path), cx);
+        let (path, trust) = (worktree.clone(), self.trust(&worktree));
+        let read = self.git.call(
+            "Couldn't list files",
+            move |git| git.files(&path, trust),
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let files = read.await?;
             this.update(cx, |this, cx| {
@@ -493,6 +499,7 @@ impl Projects {
         let chosen = self
             .project_at(&worktree)
             .and_then(|project| self.project_state(project)?.chosen_base.clone());
+        let trust = self.trust(&worktree);
         let read = self.git.call(
             "Couldn't read changes",
             move |git| {
@@ -501,7 +508,7 @@ impl Projects {
                     None => ProjectFile::base_branch_in(git, &path),
                 };
                 let base = named.as_ref().ok().cloned().flatten();
-                let changes = git.changes(&path, earlier, base.as_deref())?;
+                let changes = git.changes(&path, trust, earlier, base.as_deref())?;
                 Ok((changes, named.err()))
             },
             cx,
@@ -698,11 +705,12 @@ impl Projects {
             .changes(worktree)
             .and_then(|changes| changes.find(key))
             .and_then(|file| file.renamed_from.clone());
+        let trust = self.trust(worktree);
         let (worktree, key) = (worktree.to_path_buf(), key.clone());
         let title = format!("Couldn't open {}", key.path.display());
         self.git.call(
             title,
-            move |git| git.versions(&worktree, &key, renamed_from.as_deref()),
+            move |git| git.versions(&worktree, trust, &key, renamed_from.as_deref()),
             cx,
         )
     }
@@ -809,9 +817,10 @@ impl Projects {
             async move |this, cx| {
                 let path = worktree.clone();
                 let Ok(write) = this.update(cx, |this, cx| {
+                    let trust = this.trust(&path);
                     this.git.call(
                         title,
-                        move |git| git.set_staged(&path, &pathspecs, staged),
+                        move |git| git.set_staged(&path, trust, &pathspecs, staged),
                         cx,
                     )
                 }) else {
@@ -835,29 +844,32 @@ impl Projects {
         message: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't commit", cx, move |git, worktree| {
-            git.commit(worktree, &message)
-        })
+        self.write(
+            worktree,
+            "Couldn't commit",
+            cx,
+            move |git, worktree, trust| git.commit(worktree, trust, &message),
+        )
     }
 
     /// Downloads what `worktree`'s remotes have, so its changes say how far behind it is.
     pub fn fetch(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't fetch", cx, |git, worktree| {
-            git.fetch(worktree)
+        self.write(worktree, "Couldn't fetch", cx, |git, worktree, trust| {
+            git.fetch(worktree, trust)
         })
     }
 
     /// Moves `worktree`'s branch up to its upstream, refusing to merge or rebase.
     pub fn pull(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't pull", cx, |git, worktree| {
-            git.pull(worktree)
+        self.write(worktree, "Couldn't pull", cx, |git, worktree, trust| {
+            git.pull(worktree, trust)
         })
     }
 
     /// Sends `worktree`'s commits to its upstream, setting one up when there's none.
     pub fn push(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't push", cx, |git, worktree| {
-            git.push(worktree)
+        self.write(worktree, "Couldn't push", cx, |git, worktree, trust| {
+            git.push(worktree, trust)
         })
     }
 
@@ -874,8 +886,8 @@ impl Projects {
             Checkout::Existing(_) => "Couldn't switch branch",
             Checkout::New(_) => "Couldn't create branch",
         };
-        let write = self.write(worktree, title, cx, move |git, worktree| {
-            git.check_out(worktree, &checkout)
+        let write = self.write(worktree, title, cx, move |git, worktree, trust| {
+            git.check_out(worktree, trust, &checkout)
         });
         let worktree = worktree.to_path_buf();
         cx.spawn(async move |this, cx| {
@@ -897,7 +909,7 @@ impl Projects {
         worktree: &Path,
         title: &'static str,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&dyn GitBackend, &Path) -> Result<()> + Send + 'static,
+        work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<()> + Send + 'static,
     ) -> Task<Result<()>> {
         let (done, written) = oneshot::channel();
         let worktree = worktree.to_path_buf();
@@ -905,7 +917,8 @@ impl Projects {
             async move |this, cx| {
                 let path = worktree.clone();
                 let Ok(write) = this.update(cx, |this, cx| {
-                    this.git.call(title, move |git| work(git, &path), cx)
+                    let trust = this.trust(&path);
+                    this.git.call(title, move |git| work(git, &path, trust), cx)
                 }) else {
                     return;
                 };
@@ -929,10 +942,11 @@ impl Projects {
         };
         project.repository.identity.id = Some(project_id.clone());
         let root = project.repository.root.clone();
+        let trust = self.trust(&root);
         self.git
             .call(
                 "Couldn't keep the project's id in its Git config",
-                move |git| git.set_project_id(&root, &project_id),
+                move |git| git.set_project_id(&root, trust, &project_id),
                 cx,
             )
             .detach();
@@ -1178,10 +1192,17 @@ mod tests {
         });
     }
 
+    /// No projects yet, on the samples, which are trusted so they can be changed.
+    fn trusting_the_samples() -> Projects {
+        let mut projects = Projects::new(Arc::new(FakeGit::default()));
+        projects.insert_trusted(fixtures::trusted());
+        projects
+    }
+
     #[gpui::test]
     async fn staging_is_written_to_git_and_survives_the_next_read(cx: &mut TestAppContext) {
         let root = PathBuf::from(fixtures::PENSIVE_ROOT);
-        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let projects = cx.new(|_| trusting_the_samples());
         let staging = |cx: &mut TestAppContext, path: &Path| {
             projects.read_with(cx, |projects, _| {
                 projects
@@ -1219,7 +1240,7 @@ mod tests {
     #[gpui::test]
     async fn a_commit_waits_for_the_staging_before_it(cx: &mut TestAppContext) {
         let root = PathBuf::from(fixtures::PENSIVE_ROOT);
-        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let projects = cx.new(|_| trusting_the_samples());
         projects
             .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
             .await

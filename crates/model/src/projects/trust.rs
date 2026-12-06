@@ -1,6 +1,7 @@
 //! Which repositories Pensive may run code from, as `trusted.toml` in the config folder lists
 //! them. Language servers start only in a trusted repository, since one like rust-analyzer runs
-//! the repository's build scripts and macros.
+//! the repository's build scripts and macros. Git only reads a repository that isn't trusted, and
+//! runs nothing its config names.
 //!
 //! A repository is trusted by the path of its root alone. Project settings follow a repository
 //! by its id, first commit or remote, but a fork or a copied folder can match those, so trust
@@ -11,11 +12,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use gpui::Context;
 use serde::Deserialize;
 
 use super::{ProjectId, Projects, ProjectsEvent};
+
+/// What Pensive may run from a repository, and whether it may change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trust {
+    /// The user trusts it, so its language servers start and Git runs as it's set up to.
+    Trusted,
+    /// Pensive only reads it, and Git runs nothing its config names.
+    Restricted,
+}
+
+impl Trust {
+    /// Fails for a restricted repository, which Pensive doesn't change.
+    pub fn allow_write(self) -> Result<()> {
+        match self {
+            Self::Trusted => Ok(()),
+            Self::Restricted => bail!("the repository isn't trusted, so Pensive only reads it"),
+        }
+    }
+}
 
 /// The roots of the repositories the user trusts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -119,11 +139,12 @@ impl Projects {
         self.trusted = Some(trusted);
     }
 
-    /// Whether code may run in the worktree at `worktree`: its repository's root is trusted. A
-    /// worktree of no known project counts as its own root.
-    pub(super) fn trusts_worktree(&self, worktree: &Path) -> bool {
+    /// How far the worktree at `worktree` is trusted: as far as its repository's root. A worktree
+    /// of no known project counts as its own root, and nothing is trusted before the list is
+    /// known.
+    pub(super) fn trust(&self, worktree: &Path) -> Trust {
         let Some(trusted) = &self.trusted else {
-            return false;
+            return Trust::Restricted;
         };
         let root = self
             .projects
@@ -134,7 +155,10 @@ impl Projects {
                     || repository.worktrees.iter().any(|it| it.path == worktree)
             })
             .map_or(worktree, |repository| repository.root.as_path());
-        trusted.contains(root)
+        match trusted.contains(root) {
+            true => Trust::Trusted,
+            false => Trust::Restricted,
+        }
     }
 }
 
@@ -146,7 +170,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        FileKey, Source,
+        FileChange, FileKey, Source,
         fixtures::{
             self, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE, PENSIVE_ROOT,
         },
@@ -235,7 +259,7 @@ mod tests {
         let mut projects = Projects::new(Arc::new(fixtures::FakeGit::default()));
         let project = projects.add(pensive, std::time::SystemTime::UNIX_EPOCH);
         assert_eq!(projects.trusts(project), None);
-        assert!(!projects.trusts_worktree(Path::new(PENSIVE_ROOT)));
+        assert_eq!(projects.trust(Path::new(PENSIVE_ROOT)), Trust::Restricted);
     }
 
     #[test]
@@ -248,15 +272,54 @@ mod tests {
             "the sample needs a linked worktree"
         );
         for worktree in &pensive.worktrees {
-            assert!(
-                projects.trusts_worktree(&worktree.path),
+            assert_eq!(
+                projects.trust(&worktree.path),
+                Trust::Trusted,
                 "{}",
                 worktree.path.display()
             );
         }
         // A copy of it elsewhere, or a folder under it that isn't a worktree, isn't trusted.
-        assert!(!projects.trusts_worktree(Path::new("/elsewhere/pensive")));
-        assert!(!projects.trusts_worktree(&Path::new(PENSIVE_ROOT).join("crates")));
+        let elsewhere = Path::new("/elsewhere/pensive");
+        assert_eq!(projects.trust(elsewhere), Trust::Restricted);
+        let folder = Path::new(PENSIVE_ROOT).join("crates");
+        assert_eq!(projects.trust(&folder), Trust::Restricted);
+    }
+
+    #[gpui::test]
+    async fn an_untrusted_repository_is_read_but_never_changed(cx: &mut TestAppContext) {
+        let root = PathBuf::from(PENSIVE_ROOT);
+        let projects = cx.new(|_| {
+            let mut projects = Projects::new(Arc::new(fixtures::FakeGit::default()));
+            projects.insert_trusted(TrustedRepositories::default());
+            projects
+        });
+        let read = projects.update(cx, |projects, cx| projects.read_changes(root.clone(), cx));
+        read.await.unwrap();
+        let staging = |cx: &mut TestAppContext| -> Vec<_> {
+            projects.read_with(cx, |projects, _| {
+                let changes = projects.changes(&root).unwrap();
+                changes
+                    .uncommitted
+                    .iter()
+                    .map(FileChange::staging)
+                    .collect()
+            })
+        };
+        let before = staging(cx);
+
+        let commit = projects.update(cx, |projects, cx| {
+            projects.set_all_staged(&root, true, cx);
+            projects.commit(&root, "Untrusted".into(), cx)
+        });
+        let error = commit.await.unwrap_err();
+        assert!(error.to_string().contains("isn't trusted"), "{error}");
+        cx.run_until_parked();
+        assert_eq!(staging(cx), before);
+        projects.read_with(cx, |projects, _| {
+            let commits = &projects.changes(&root).unwrap().commits;
+            assert!(commits.iter().all(|commit| commit.title != "Untrusted"));
+        });
     }
 
     #[gpui::test]

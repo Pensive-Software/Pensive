@@ -209,7 +209,7 @@ fn parse_version(printed: &str) -> Option<GitVersion> {
 mod tests {
     use std::fs;
 
-    use model::GitBackend as _;
+    use model::{GitBackend as _, Trust};
 
     use super::*;
 
@@ -317,11 +317,15 @@ mod tests {
     fn every_call_fails_with_the_problem_when_git_is_missing_or_broken() {
         let folder = tempfile::tempdir().unwrap();
         let missing = GitCli::looking_in(vec![git_in(folder.path())]);
-        let error = missing.repository(folder.path()).unwrap_err();
+        let error = missing
+            .repository(folder.path(), Trust::Trusted)
+            .unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&GitProblem::Missing));
 
         let broken = GitCli::looking_in(vec![broken_git(folder.path())]);
-        let error = broken.changes(folder.path(), 0, None).unwrap_err();
+        let error = broken
+            .changes(folder.path(), Trust::Trusted, 0, None)
+            .unwrap_err();
         assert!(
             matches!(error.downcast_ref(), Some(GitProblem::Broken { .. })),
             "{error:#}"

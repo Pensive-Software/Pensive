@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    ffi::OsString,
     path::PathBuf,
     time::{Duration, SystemTime},
 };
@@ -61,6 +62,8 @@ pub(crate) const COMMIT_TIMES: &[&str] = &[
     "log",
     "--no-walk=unsorted",
     "--format=%H%x00%ct",
+    // `log.showSignature` would run the signing program on every commit and print what it says.
+    "--no-show-signature",
     "--end-of-options",
 ];
 
@@ -77,7 +80,17 @@ pub(crate) fn named_times(output: &[u8]) -> impl Iterator<Item = (String, System
     })
 }
 
-pub(crate) const STATUS: &[&str] = &["status", "--porcelain=v1", "-z", "--no-renames"];
+/// Leaves out a submodule whose only changes are to its files. Git would look inside it for those,
+/// running what the submodule's own config names. A submodule whose commit changed still shows.
+const NO_SUBMODULE_FILES: &str = "--ignore-submodules=dirty";
+
+pub(crate) const STATUS: &[&str] = &[
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--no-renames",
+    NO_SUBMODULE_FILES,
+];
 
 /// The changed paths, relative to the worktree.
 pub(crate) fn status_paths(output: &[u8]) -> Vec<PathBuf> {
@@ -95,6 +108,7 @@ pub(crate) const UNCOMMITTED: &[&str] = &[
     "-z",
     "--untracked-files=all",
     "--find-renames",
+    NO_SUBMODULE_FILES,
 ];
 
 /// Reads `UNCOMMITTED`: each changed file, with no line counts yet.
@@ -188,7 +202,7 @@ fn nth_rest(entry: &[u8], n: usize) -> Option<&[u8]> {
 }
 
 /// Followed by the commit to compare the worktree with.
-pub(crate) const LINE_COUNTS: &[&str] = &["diff", "-M", "--numstat", "-z"];
+pub(crate) const LINE_COUNTS: &[&str] = &["diff", "-M", "--numstat", "-z", NO_SUBMODULE_FILES];
 
 /// Reads `LINE_COUNTS`: lines added and removed, by each file's new path.
 pub(crate) fn line_counts(output: &[u8]) -> HashMap<PathBuf, (usize, usize)> {
@@ -245,7 +259,7 @@ pub(crate) const LOG: &[&str] = &[
     "-M",
     "--raw",
     "--numstat",
-    // `log.showSignature` would check every commit's signature and print the result.
+    // `log.showSignature` would run the signing program on every commit and print what it says.
     "--no-show-signature",
     "--format=%x1e%H%x1f%s%x1f%b",
 ];
@@ -320,14 +334,20 @@ fn logged_files(entries: &[u8]) -> Vec<FileChange> {
 
 /// Git prints paths as the file system stores them, which on Unix need not be UTF-8.
 fn path_from(bytes: &[u8]) -> PathBuf {
+    os_string(bytes).into()
+}
+
+/// Bytes Git printed, such as a path or a config key, as the OS takes them back. On Unix those
+/// need not be UTF-8.
+pub(crate) fn os_string(bytes: &[u8]) -> OsString {
     #[cfg(unix)]
     {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
-        PathBuf::from(OsStr::from_bytes(bytes))
+        OsStr::from_bytes(bytes).to_owned()
     }
     #[cfg(not(unix))]
     {
-        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+        String::from_utf8_lossy(bytes).into_owned().into()
     }
 }
 

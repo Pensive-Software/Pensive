@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use model::WorktreeFiles;
 
-use crate::GitCli;
+use crate::command::Runner;
 
 /// Tracked files, and untracked ones `.gitignore` doesn't leave out.
 const LISTED: &[&str] = &[
@@ -26,7 +26,7 @@ const IGNORED: &[&str] = &[
     "--directory",
 ];
 
-pub(crate) fn files(cli: &GitCli, worktree: &Path) -> Result<WorktreeFiles> {
+pub(crate) fn files(cli: Runner<'_>, worktree: &Path) -> Result<WorktreeFiles> {
     let mut files: Vec<PathBuf> = entries(&cli.git(worktree, LISTED)?)
         // A tracked file deleted from disk is still in the index.
         .filter(|path| worktree.join(path).exists())

@@ -14,7 +14,7 @@ use anyhow::Result;
 use gpui::{Context, Entity, WeakEntity};
 use language::{Capability, ProviderRegistration, Registry};
 
-use super::Projects;
+use super::{Projects, Trust};
 use crate::{
     Backend, Document, LanguageServerBackend, LanguageSession, Notice, Notices, Origin,
     ServerProvider, Severity, Started,
@@ -95,7 +95,7 @@ impl Projects {
         document: &Entity<Document>,
         cx: &mut Context<Self>,
     ) {
-        if !self.trusts_worktree(worktree) {
+        if self.trust(worktree) == Trust::Restricted {
             return;
         }
         let Some(servers) = &mut self.language_servers else {
@@ -131,12 +131,12 @@ impl Projects {
         let stopping: Vec<_> = servers
             .sessions
             .keys()
-            .filter(|(worktree, _)| !self.trusts_worktree(worktree))
+            .filter(|(worktree, _)| self.trust(worktree) == Trust::Restricted)
             .cloned()
             .collect();
         let documents: Vec<_> = self
             .open_documents()
-            .filter(|(worktree, _, _)| !self.trusts_worktree(worktree))
+            .filter(|(worktree, _, _)| self.trust(worktree) == Trust::Restricted)
             .map(|(_, _, document)| document.clone())
             .collect();
         for document in documents {

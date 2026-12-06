@@ -33,7 +33,7 @@ use crate::{
     NOTICE_FOR, clear_after, key_binding,
     notices::{self, NoticeOverlay},
     palette::{Keyword, OPEN_ON, PaletteEvent, PaletteView, Tab, scrim},
-    project::ProjectView,
+    project::{ProjectView, TrustWanted},
     rail_gear::GearClicked,
     settings::{SettingsEvent, SettingsView},
     shortcut::shortcut,
@@ -352,6 +352,9 @@ impl Pensive {
                 view
             });
             let gear = cx.subscribe_in(&view, window, Self::use_gear);
+            let trust = cx.subscribe_in(&view, window, |this, _, _: &TrustWanted, window, cx| {
+                this.ask_trust(window, cx)
+            });
             let new_project = self.project_id() != Some(project);
             self.projects.update(cx, |projects, cx| {
                 if new_project {
@@ -360,7 +363,7 @@ impl Pensive {
                 }
                 projects.shown(project, worktree, cx);
             });
-            self.screen.show(project, view, gear);
+            self.screen.show(project, view, [gear, trust]);
         }
         if let Some(shown) = self.screen.project() {
             window.focus(&shown.view.focus_handle(cx), cx);
@@ -1254,6 +1257,23 @@ mod tests {
         click(cx, run.center());
         assert!(asking_trust(&view, cx));
         view.read_with(cx, |pensive, _| assert!(pensive.run_notice.is_none()));
+    }
+
+    #[gpui::test]
+    fn changing_the_repository_asks_for_trust_after_not_now(cx: &mut TestAppContext) {
+        let (view, cx) = untrusted_window(cx);
+        let changes: [fn(&mut ProjectView, &mut Context<ProjectView>); 3] = [
+            |project, cx| project.set_all_staged(true, cx),
+            |project, cx| project.sync(crate::project::Control::Push, cx),
+            |project, cx| project.check_out(Checkout::New("restricted".into()), cx),
+        ];
+        for change in changes {
+            cx.simulate_keystrokes("escape");
+            assert!(!asking_trust(&view, cx));
+            let project = view.read_with(cx, |pensive, _| pensive.project_view().unwrap());
+            project.update(cx, change);
+            assert!(asking_trust(&view, cx));
+        }
     }
 
     #[gpui::test]

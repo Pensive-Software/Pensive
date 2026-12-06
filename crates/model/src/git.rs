@@ -8,21 +8,32 @@ use std::{
 use anyhow::Result;
 use gpui::SharedString;
 
-use crate::{Branch, Changes, FileKey, FileVersions, TomlFile, Version, Worktree, WorktreeFiles};
+use crate::{
+    Branch, Changes, FileKey, FileVersions, TomlFile, Trust, Version, Worktree, WorktreeFiles,
+};
 
-/// Calls block, so models run them off the UI thread.
+/// Calls block, so models run them off the UI thread. Each call that runs Git takes the
+/// repository's [`Trust`]. Git runs nothing a restricted repository's config names, and the calls
+/// that would change one fail.
 pub trait GitBackend: Send + Sync + Debug {
     /// Reads the repository that contains `path`.
-    fn repository(&self, path: &Path) -> Result<Repository>;
+    fn repository(&self, path: &Path, trust: Trust) -> Result<Repository>;
     /// Keeps `id` in the Git config of the repository at `path`, where its worktrees all read it.
-    /// Git never commits it.
-    fn set_project_id(&self, path: &Path, id: &str) -> Result<()>;
+    /// Git never commits it. It's kept in a restricted repository too, since setting it runs
+    /// nothing.
+    fn set_project_id(&self, path: &Path, trust: Trust, id: &str) -> Result<()>;
 
     /// Reads the uncommitted changes and the branch's commits in the worktree at `worktree`, with
     /// each file's line counts but not its lines, then up to `earlier` of the base's commits from
     /// where the branch started. The base is the branch named `base` when the repository has it,
     /// and otherwise a guess.
-    fn changes(&self, worktree: &Path, earlier: usize, base: Option<&str>) -> Result<Changes>;
+    fn changes(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        earlier: usize,
+        base: Option<&str>,
+    ) -> Result<Changes>;
 
     /// Reads both versions of the file `key` names. The old version is read at `renamed_from`
     /// when that's given, and at `key.path` otherwise, where a renamed file has none.
@@ -31,12 +42,13 @@ pub trait GitBackend: Send + Sync + Debug {
     fn versions(
         &self,
         worktree: &Path,
+        trust: Trust,
         key: &FileKey,
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions>;
 
     /// Lists every file in the worktree at `worktree`, and what `.gitignore` leaves out.
-    fn files(&self, worktree: &Path) -> Result<WorktreeFiles>;
+    fn files(&self, worktree: &Path, trust: Trust) -> Result<WorktreeFiles>;
 
     /// Reads the file at `path` in the worktree as it is on disk.
     fn read_file(&self, worktree: &Path, path: &Path) -> Result<Version>;
@@ -51,28 +63,34 @@ pub trait GitBackend: Send + Sync + Debug {
     /// to its committed state. A path can be a deleted file. Unstaging a rename takes the path it
     /// came from too, but staging one doesn't: the index no longer has that path, so Git refuses
     /// it.
-    fn set_staged(&self, worktree: &Path, paths: &[PathBuf], staged: bool) -> Result<()>;
+    fn set_staged(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        paths: &[PathBuf],
+        staged: bool,
+    ) -> Result<()>;
 
     /// Commits what's staged in the worktree, with `message`'s first line as the title and the
     /// rest as the description. Fails with nothing staged, an empty message, or a conflict left
     /// to resolve.
-    fn commit(&self, worktree: &Path, message: &str) -> Result<()>;
+    fn commit(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()>;
 
     /// Downloads what the remotes have, so the changes can say how far behind the upstream is.
-    fn fetch(&self, worktree: &Path) -> Result<()>;
+    fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()>;
 
     /// Moves the branch up to its upstream. Fails rather than merge or rebase when both have
     /// commits the other doesn't, and while a merge is left to finish.
-    fn pull(&self, worktree: &Path) -> Result<()>;
+    fn pull(&self, worktree: &Path, trust: Trust) -> Result<()>;
 
     /// Sends the branch's commits to its upstream, setting one up on the repository's remote when
     /// the branch has none.
-    fn push(&self, worktree: &Path) -> Result<()>;
+    fn push(&self, worktree: &Path, trust: Trust) -> Result<()>;
 
     /// Checks out a branch in the worktree. Uncommitted changes come along, and Git refuses when
     /// they'd be overwritten, when the branch is checked out in another worktree, or while a merge
     /// is left to finish. A new branch fails when its name is taken or isn't one Git allows.
-    fn check_out(&self, worktree: &Path, checkout: &Checkout) -> Result<()>;
+    fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()>;
 }
 
 /// The branch to check out.
