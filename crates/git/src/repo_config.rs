@@ -62,13 +62,13 @@ fn filter_section(key: &[u8]) -> Option<&[u8]> {
 }
 
 /// Whether Git reads `value` as a boolean. For `core.fsmonitor` that means Git's own daemon, or
-/// none, rather than a command.
+/// none, rather than a command. Git reads a number as one only when it fits in an `int`.
 fn is_bool(value: &[u8]) -> bool {
     let value = String::from_utf8_lossy(value).to_ascii_lowercase();
     matches!(
         value.as_str(),
         "" | "true" | "yes" | "on" | "false" | "no" | "off"
-    ) || value.parse::<i64>().is_ok()
+    ) || value.parse::<i32>().is_ok()
 }
 
 #[cfg(test)]
@@ -85,10 +85,12 @@ mod tests {
     #[test]
     fn switches_off_the_commands_the_repository_sets() {
         let listed = "local\0core.fsmonitor\n./watch\0\
+                      local\0core.fsmonitor\n99999999999\0\
                       worktree\0filter.a=b.smudge\n./smudge\0";
         assert_eq!(
             overridden(listed),
             [
+                ("core.fsmonitor".into(), "false"),
                 ("core.fsmonitor".into(), "false"),
                 ("filter.a=b.smudge".into(), ""),
                 ("filter.a=b.required".into(), "false"),
