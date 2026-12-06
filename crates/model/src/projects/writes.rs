@@ -199,22 +199,12 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
     use super::*;
-    use crate::{
-        Staging,
-        fixtures::{self, FakeGit},
-    };
-
-    /// No projects yet, on the samples, which are trusted so they can be changed.
-    fn trusting_the_samples() -> Projects {
-        let mut projects = Projects::new(Arc::new(FakeGit::default()));
-        projects.insert_trusted(fixtures::trusted());
-        projects
-    }
+    use crate::{Staging, fixtures};
 
     #[gpui::test]
     async fn staging_is_written_to_git_and_survives_the_next_read(cx: &mut TestAppContext) {
         let root = PathBuf::from(fixtures::PENSIVE_ROOT);
-        let projects = cx.new(|_| trusting_the_samples());
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         let staging = |cx: &mut TestAppContext, path: &Path| {
             projects.read_with(cx, |projects, _| {
                 projects
@@ -252,7 +242,7 @@ mod tests {
     #[gpui::test]
     async fn a_commit_waits_for_the_staging_before_it(cx: &mut TestAppContext) {
         let root = PathBuf::from(fixtures::PENSIVE_ROOT);
-        let projects = cx.new(|_| trusting_the_samples());
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         projects
             .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
             .await

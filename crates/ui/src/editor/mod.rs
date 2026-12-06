@@ -647,8 +647,7 @@ mod tests {
         crate::test_support::init(cx);
         let git = Arc::new(FakeGit::default());
         let projects = cx.new(|cx| {
-            let mut projects = Projects::new(git.clone());
-            projects.set_trusted_repositories(fixtures::trusted(), cx);
+            let mut projects = fixtures::trusting(git.clone());
             projects.set_language_servers(Arc::new(FakeLanguageServers), cx);
             projects
         });

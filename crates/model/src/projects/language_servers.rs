@@ -261,9 +261,7 @@ mod tests {
     use super::*;
     use crate::{
         FileEvent, FileKey, SessionFile, Source, Starting,
-        fixtures::{
-            self, FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT,
-        },
+        fixtures::{self, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT},
     };
 
     /// The fake's server, which starts when a test lets it and stops when told.
@@ -322,9 +320,8 @@ mod tests {
     #[gpui::test]
     async fn a_restarted_server_survives_hearing_the_last_one_stopped(cx: &mut TestAppContext) {
         let servers = Arc::new(Controlled::default());
-        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         projects.update(cx, |projects, cx| {
-            projects.insert_trusted(fixtures::trusted());
             projects.set_language_servers(servers.clone(), cx)
         });
         let open = async |path: &str, cx: &mut TestAppContext| {

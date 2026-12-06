@@ -129,12 +129,18 @@ pub fn trusted() -> TrustedRepositories {
     )
 }
 
+/// No projects yet, reading through `git`, with every sample repository trusted.
+pub fn trusting(git: Arc<FakeGit>) -> Projects {
+    let mut projects = Projects::new(git);
+    projects.insert_trusted(trusted());
+    projects
+}
+
 fn projects_on(git: FakeGit) -> Projects {
-    let mut projects = Projects::new(Arc::new(git));
+    let mut projects = trusting(Arc::new(git));
     for (repository, opened) in repositories() {
         projects.add(repository, opened);
     }
-    projects.insert_trusted(trusted());
     projects.as_of = Some(as_of());
     projects
 }

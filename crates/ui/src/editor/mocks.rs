@@ -6,8 +6,8 @@ use gpui::{
 };
 use mock::Mock;
 use model::{
-    FileKey, Projects, Source,
-    fixtures::{self, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE},
+    FileKey, Source,
+    fixtures::{self, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE},
 };
 use theme::{ActiveTheme, Theme, dp};
 
@@ -108,8 +108,7 @@ fn open(
 ) -> AnyView {
     crate::declare_settings(cx);
     let projects = cx.new(|cx| {
-        let mut projects = Projects::new(Arc::new(FakeGit::default()));
-        projects.set_trusted_repositories(fixtures::trusted(), cx);
+        let mut projects = fixtures::trusting(Arc::default());
         projects.set_language_servers(Arc::new(FakeLanguageServers), cx);
         projects
     });

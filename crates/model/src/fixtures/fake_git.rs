@@ -174,6 +174,32 @@ impl FakeGit {
         }
     }
 
+    /// The sample repository with a worktree at `path`, with the project id kept in its config.
+    fn sample(&self, path: &Path) -> Result<Repository> {
+        let mut repository = self
+            .repositories
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .find(|repository| {
+                repository
+                    .worktrees
+                    .iter()
+                    .any(|worktree| worktree.path == path)
+            })
+            .cloned()
+            .ok_or_else(|| {
+                FixtureGap(format!("{} is not in a sample repository", path.display()))
+            })?;
+        repository.identity.id = self
+            .project_ids
+            .lock()
+            .unwrap()
+            .get(&repository.root)
+            .cloned();
+        Ok(repository)
+    }
+
     /// Refuses, as Git does, to change branch while a merge is left to finish.
     fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
         let changes = self.changes(worktree, Trust::Trusted, 0, None)?;
@@ -213,32 +239,11 @@ impl FakeGit {
 
 impl GitBackend for FakeGit {
     fn repository(&self, path: &Path, _trust: Trust) -> Result<Repository> {
-        let mut repository = self
-            .repositories
-            .lock()
-            .expect("not poisoned")
-            .iter()
-            .find(|repository| {
-                repository
-                    .worktrees
-                    .iter()
-                    .any(|worktree| worktree.path == path)
-            })
-            .cloned()
-            .ok_or_else(|| {
-                FixtureGap(format!("{} is not in a sample repository", path.display()))
-            })?;
-        repository.identity.id = self
-            .project_ids
-            .lock()
-            .unwrap()
-            .get(&repository.root)
-            .cloned();
-        Ok(repository)
+        self.sample(path)
     }
 
-    fn set_project_id(&self, path: &Path, trust: Trust, id: &str) -> Result<()> {
-        let root = self.repository(path, trust)?.root;
+    fn set_project_id(&self, path: &Path, _trust: Trust, id: &str) -> Result<()> {
+        let root = self.sample(path)?.root;
         self.project_ids.lock().unwrap().insert(root, id.into());
         Ok(())
     }
@@ -253,7 +258,7 @@ impl GitBackend for FakeGit {
         earlier: usize,
         base: Option<&str>,
     ) -> Result<Changes> {
-        let repository = self.repository(worktree, trust)?;
+        let repository = self.sample(worktree)?;
         self.note_read(worktree, None, trust);
         self.refuse(FailingRead::Changes, worktree, "status --porcelain=v2 -z")?;
         let known = base.filter(|name| {
@@ -344,8 +349,8 @@ impl GitBackend for FakeGit {
     }
 
     /// Pensive's sample tree, or else the files the worktree's samples leave on disk.
-    fn files(&self, worktree: &Path, trust: Trust) -> Result<WorktreeFiles> {
-        self.repository(worktree, trust)?;
+    fn files(&self, worktree: &Path, _trust: Trust) -> Result<WorktreeFiles> {
+        self.sample(worktree)?;
         if worktree == Path::new(super::PENSIVE_ROOT) {
             return Ok(super::worktree_files());
         }
@@ -365,7 +370,7 @@ impl GitBackend for FakeGit {
             .get(&entry)
             .cloned();
         if path == Path::new(PROJECT_FILE) {
-            self.repository(worktree, Trust::Trusted)?;
+            self.sample(worktree)?;
             return Ok(match saved {
                 Some(text) => Version::Text(text),
                 None if worktree == Path::new(super::PENSIVE_ROOT) => {
@@ -391,7 +396,7 @@ impl GitBackend for FakeGit {
 
     /// The files saved in `folder`, and the pensive sample's shared theme unless it was saved over.
     fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<TomlFile>> {
-        self.repository(worktree, Trust::Trusted)?;
+        self.sample(worktree)?;
         let saved = self.saved.lock().expect("not poisoned");
         let mut files: BTreeMap<String, String> = saved
             .iter()
@@ -518,7 +523,7 @@ impl GitBackend for FakeGit {
     /// The samples' remotes have nothing new.
     fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
-        self.repository(worktree, trust).map(drop)
+        self.sample(worktree).map(drop)
     }
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {

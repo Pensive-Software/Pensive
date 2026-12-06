@@ -475,17 +475,15 @@ mod tests {
 
     use super::*;
     use crate::{
-        DiagnosticSeverity, FileKey, InlayHintKind, Projects, TokenRole,
+        DiagnosticSeverity, FileKey, InlayHintKind, TokenRole,
         fixtures::{
-            self, FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT,
-            SYNTAX_SAMPLE,
+            self, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE,
         },
     };
 
     async fn open(source: Source, path: &str, cx: &mut TestAppContext) -> Entity<Document> {
-        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         projects.update(cx, |projects, cx| {
-            projects.insert_trusted(fixtures::trusted());
             projects.set_language_servers(Arc::new(FakeLanguageServers), cx)
         });
         let key = FileKey {

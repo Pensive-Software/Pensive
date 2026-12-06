@@ -847,12 +847,8 @@ mod tests {
     ) {
         crate::test_support::init(cx);
         let git = Arc::new(git);
-        let projects = cx.new(|cx| {
-            let mut projects = Projects::new(git.clone());
-            // Trusted, so the tests can stage, commit and push.
-            projects.set_trusted_repositories(fixtures::trusted(), cx);
-            projects
-        });
+        // Trusted, so the tests can stage, commit and push.
+        let projects = cx.new(|_| fixtures::trusting(git.clone()));
         let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
         let project = open.await.unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
