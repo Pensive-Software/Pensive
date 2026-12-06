@@ -107,11 +107,11 @@ impl Projects {
                     document
                 });
                 let changes_in = worktree.clone();
-                let saved = cx.subscribe(&document, move |this, _, event, cx| match event {
+                cx.subscribe(&document, move |this, _, event, cx| match event {
                     DocumentEvent::Saved => this.read_changes(changes_in.clone(), cx).detach(),
                     DocumentEvent::Changed(_) => {}
-                });
-                this._saves.push(saved);
+                })
+                .detach();
                 let opened = Load::Ready(Opened::Document(document.clone()));
                 this.insert_opened(&worktree, key, opened);
                 this.attach_language_server(&worktree, &document, cx);

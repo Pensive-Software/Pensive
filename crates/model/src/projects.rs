@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use changes::ChangesRead;
 pub use documents::Opened;
-use gpui::{Context, EventEmitter, SharedString, Subscription, Task};
+use gpui::{Context, EventEmitter, SharedString, Task};
 pub use trust::TrustedRepositories;
 
 use crate::{
@@ -145,7 +145,6 @@ pub struct Projects {
     writes: Queue,
     /// The projects remembered for the next launch, once [`Self::launch`] gives a backend.
     recent: Option<recent::Recent>,
-    _saves: Vec<Subscription>,
 }
 
 impl Projects {
@@ -163,7 +162,6 @@ impl Projects {
             git: Backend::new(git, Origin::Git),
             writes: Queue::default(),
             recent: None,
-            _saves: Vec::new(),
         }
     }
 
