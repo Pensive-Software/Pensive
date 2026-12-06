@@ -93,8 +93,8 @@ impl GitBackend for GitCli {
     }
 
     fn set_project_id(&self, path: &Path, trust: Trust, id: &str) -> Result<()> {
-        let cli = self.at(trust);
-        cli.git(path, &["config", "--local", PROJECT_ID, id])?;
+        self.at(trust)
+            .git(path, &["config", "--local", PROJECT_ID, id])?;
         Ok(())
     }
 
@@ -141,33 +141,27 @@ impl GitBackend for GitCli {
         paths: &[PathBuf],
         staged: bool,
     ) -> Result<()> {
-        trust.allow_write()?;
-        staging::set_staged(self.at(trust), worktree, paths, staged)
+        staging::set_staged(self.writing(trust)?, worktree, paths, staged)
     }
 
     fn commit(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
-        trust.allow_write()?;
-        commit::commit(self.at(trust), worktree, message)
+        commit::commit(self.writing(trust)?, worktree, message)
     }
 
     fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()> {
-        trust.allow_write()?;
-        remote::fetch(self.at(trust), worktree)
+        remote::fetch(self.writing(trust)?, worktree)
     }
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
-        trust.allow_write()?;
-        remote::pull(self.at(trust), worktree)
+        remote::pull(self.writing(trust)?, worktree)
     }
 
     fn push(&self, worktree: &Path, trust: Trust) -> Result<()> {
-        trust.allow_write()?;
-        remote::push(self.at(trust), worktree)
+        remote::push(self.writing(trust)?, worktree)
     }
 
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
-        trust.allow_write()?;
-        checkout::check_out(self.at(trust), worktree, checkout)
+        checkout::check_out(self.writing(trust)?, worktree, checkout)
     }
 }
 

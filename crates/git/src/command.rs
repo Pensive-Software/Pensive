@@ -61,6 +61,12 @@ impl GitCli {
     pub(crate) fn at(&self, trust: Trust) -> Runner<'_> {
         Runner { cli: self, trust }
     }
+
+    /// Runs Git that changes the repository, which only a trusted one allows.
+    pub(crate) fn writing(&self, trust: Trust) -> Result<Runner<'_>> {
+        trust.allow_write()?;
+        Ok(self.at(trust))
+    }
 }
 
 /// Runs Git for one repository. A restricted repository's commands run nothing its config names.
