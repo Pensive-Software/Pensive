@@ -36,7 +36,7 @@ impl Projects {
         staged: bool,
         cx: &mut Context<Self>,
     ) {
-        self.write_staging(worktree, vec![path.to_path_buf()], staged, cx);
+        self.write_staging(worktree, &[path.to_path_buf()], staged, cx);
     }
 
     /// [`Self::set_staged`] for every uncommitted file.
@@ -48,18 +48,18 @@ impl Projects {
                 .map(|file| file.path.clone())
                 .collect()
         });
-        self.write_staging(worktree, paths, staged, cx);
+        self.write_staging(worktree, &paths, staged, cx);
     }
 
     fn write_staging(
         &mut self,
         worktree: &Path,
-        paths: Vec<PathBuf>,
+        paths: &[PathBuf],
         staged: bool,
         cx: &mut Context<Self>,
     ) {
         let state = self.worktrees.get_mut(worktree);
-        let Some(pathspecs) = state.and_then(|state| state.set_staged(&paths, staged)) else {
+        let Some(pathspecs) = state.and_then(|state| state.set_staged(paths, staged)) else {
             return;
         };
         cx.notify();
