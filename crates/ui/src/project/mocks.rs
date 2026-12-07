@@ -1,10 +1,10 @@
 //! One mock per board on the app shell canvas: the pensive project's window in each state,
 //! built from the sample changes, then harbor's window partway through a merge.
 
-use gpui::{AnyView, App, AppContext, Context, Window};
+use gpui::{AnyView, App, Context, Window};
 use mock::Mock;
 use model::{
-    Notices, Projects,
+    Notice, Notices, Projects,
     fixtures::{self, FailingRead, HARBOR, PENSIVE},
 };
 use theme::DensityPreset;
@@ -16,7 +16,6 @@ use super::{
 use crate::{
     editor::{Mode, SAVE, SaveMode},
     mock_window,
-    root::Pensive,
 };
 
 pub(crate) fn mocks() -> Vec<Mock> {
@@ -98,6 +97,16 @@ pub(crate) fn mocks() -> Vec<Mock> {
                     let error = "`git commit -q --file=-` failed in ~/Projects/pensive: \
                         Author identity unknown";
                     view.show_failure(Control::Commit, error, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "nothing_to_stash", |window, cx| {
+            framed_on(
+                fixtures::clean_projects(),
+                |view, _, cx| {
+                    view.show_lasting(Control::Stash, Notice::hint("Nothing to stash"), cx)
                 },
                 window,
                 cx,
@@ -219,12 +228,9 @@ pub(crate) fn mocks() -> Vec<Mock> {
 
 /// The pensive project's window on `projects`, which it reads its changes from as the app does.
 fn reading(projects: fn() -> Projects, window: &mut Window, cx: &mut App) -> AnyView {
-    crate::declare_settings(cx);
     // A failed read posts a toast, whose timer drains on the notices' clock.
     Notices::global(cx).update(cx, |notices, _| notices.as_of = Some(fixtures::as_of()));
-    let projects = cx.new(|_| projects());
-    cx.new(|cx| Pensive::new(projects, Some(PENSIVE), window, cx))
-        .into()
+    mock_window::pensive_on(projects(), Some(PENSIVE), window, cx).into()
 }
 
 fn untouched(_: &mut ProjectView, _: &mut Window, _: &mut Context<ProjectView>) {}
@@ -235,7 +241,17 @@ fn framed(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    let pensive = mock_window::pensive(Some(PENSIVE), window, cx);
+    framed_on(fixtures::projects(), setup, window, cx)
+}
+
+/// [`framed`] on `projects`, a variation on the samples.
+fn framed_on(
+    projects: Projects,
+    setup: fn(&mut ProjectView, &mut Window, &mut Context<ProjectView>),
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    let pensive = mock_window::pensive_on(projects, Some(PENSIVE), window, cx);
     let view = pensive
         .read(cx)
         .project_view()

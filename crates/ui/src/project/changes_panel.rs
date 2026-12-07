@@ -640,6 +640,7 @@ impl ProjectView {
                         )
                     }),
             )
+            .child(self.stash_button(total > 0, cx))
             .child(
                 SegmentedControl::icons(
                     "file-layout",

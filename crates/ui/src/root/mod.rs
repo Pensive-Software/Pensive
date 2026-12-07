@@ -517,6 +517,19 @@ impl Pensive {
         cx.notify();
     }
 
+    /// Closes the palette, then has the project shown do `act`.
+    fn close_palette_for(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut ProjectView, &mut Window, &mut Context<ProjectView>),
+    ) {
+        self.close_palette(window, cx);
+        if let Some(view) = self.project_view() {
+            view.update(cx, |view, cx| act(view, window, cx));
+        }
+    }
+
     /// Focuses what the window shows: Settings, the project, or the landing screen's palette.
     fn focus_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.asking_trust(cx).is_some() {
@@ -581,17 +594,12 @@ impl Pensive {
                 ref checkout,
             } => self.check_out(project, checkout.clone(), window, cx),
             PaletteEvent::Commit => {
-                self.close_palette(window, cx);
-                if let Some(view) = self.project_view() {
-                    view.update(cx, |view, cx| view.focus_commit_message(window, cx));
-                }
+                self.close_palette_for(window, cx, ProjectView::focus_commit_message)
             }
             PaletteEvent::Sync(control) => {
-                self.close_palette(window, cx);
-                if let Some(view) = self.project_view() {
-                    view.update(cx, |view, cx| view.sync(control, cx));
-                }
+                self.close_palette_for(window, cx, |view, _, cx| view.sync(control, cx))
             }
+            PaletteEvent::Stash => self.close_palette_for(window, cx, |view, _, cx| view.stash(cx)),
             PaletteEvent::Dismiss => self.close_palette(window, cx),
         }
     }
@@ -612,10 +620,7 @@ impl Pensive {
             }
             _ => self.show_project(project, window, cx),
         }
-        self.close_palette(window, cx);
-        if let Some(view) = self.project_view() {
-            view.update(cx, |view, cx| view.check_out(checkout, cx));
-        }
+        self.close_palette_for(window, cx, |view, _, cx| view.check_out(checkout, cx));
     }
 
     /// Whether this is the window's own view rather than one inside a mock.

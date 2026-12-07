@@ -115,7 +115,7 @@ pub(crate) fn commands(
                     "Stash changes",
                     None,
                     "Git",
-                    Action::NotWired("Stash"),
+                    Action::Stash,
                 ),
             ),
             (
