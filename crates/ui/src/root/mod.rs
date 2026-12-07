@@ -301,9 +301,15 @@ impl Pensive {
             }
         };
         let tab = tab.unwrap_or_else(|| OPEN_ON.get(cx));
-        let project = self.project_id();
-        self.palette
-            .update(cx, |palette, cx| palette.reset(project, tab, overlay, cx));
+        let shown = self
+            .shown_worktree(cx)
+            .map(|(project, worktree)| (project, worktree.to_path_buf()));
+        self.palette.update(cx, |palette, cx| {
+            let shown = shown
+                .as_ref()
+                .map(|(project, worktree)| (*project, worktree.as_path()));
+            palette.reset(shown, tab, overlay, cx)
+        });
         window.focus(&self.palette.focus_handle(cx), cx);
         cx.notify();
     }
@@ -580,6 +586,15 @@ impl Pensive {
                 project,
                 ref checkout,
             } => self.check_out(project, checkout.clone(), window, cx),
+            PaletteEvent::AddWorktree {
+                project,
+                ref folder,
+                ref checkout,
+                new_window,
+            } => {
+                let (folder, checkout) = (folder.clone(), checkout.clone());
+                self.add_worktree(project, folder, checkout, new_window, window, cx)
+            }
             PaletteEvent::Commit => {
                 self.close_palette(window, cx);
                 if let Some(view) = self.project_view() {
@@ -616,6 +631,54 @@ impl Pensive {
         if let Some(view) = self.project_view() {
             view.update(cx, |view, cx| view.check_out(checkout, cx));
         }
+    }
+
+    /// Checks out a branch in a new worktree of `project` at `folder`, a new branch starting where
+    /// the worktree shown is, then shows it here or in a new window. An untrusted repository asks
+    /// for trust first, since Git runs its hooks.
+    fn add_worktree(
+        &mut self,
+        project: ProjectId,
+        folder: PathBuf,
+        checkout: Checkout,
+        new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_palette(window, cx);
+        let projects = self.projects.read(cx);
+        if projects.trusts(project) != Some(true) {
+            self.ask_trust(window, cx);
+            return;
+        }
+        let from = match self.shown_worktree(cx) {
+            Some((shown, worktree)) if shown == project => worktree.to_path_buf(),
+            _ => match projects.project(project) {
+                Some(project) => project.repository.root.clone(),
+                None => return,
+            },
+        };
+        let added = self.projects.update(cx, |projects, cx| {
+            projects.add_worktree(project, &from, folder.clone(), checkout, cx)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if added.await.is_err() {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| match new_window {
+                true => open_beside(
+                    window,
+                    this.projects.clone(),
+                    Some(project),
+                    Some(folder),
+                    false,
+                    cx,
+                ),
+                false => this.show_worktree(project, folder, window, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Whether this is the window's own view rather than one inside a mock.

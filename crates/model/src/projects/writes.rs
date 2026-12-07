@@ -140,7 +140,7 @@ impl Projects {
     ) -> Task<Result<()>> {
         let title = match checkout {
             Checkout::Existing(_) => "Couldn't switch branch",
-            Checkout::New(_) => "Couldn't create branch",
+            Checkout::New(_) | Checkout::NewFrom { .. } => "Couldn't create branch",
         };
         let write = self.write(worktree, title, cx, move |git, worktree, trust| {
             git.check_out(worktree, trust, &checkout)
@@ -154,6 +154,29 @@ impl Projects {
                 this.read_files(worktree, cx).detach();
             })?;
             result
+        })
+    }
+
+    /// Adds a worktree at `folder` with a branch checked out, a new one starting where `worktree`
+    /// is, then reads the project's worktrees and branches again, so the new one can be shown.
+    pub fn add_worktree(
+        &mut self,
+        project: ProjectId,
+        worktree: &Path,
+        folder: PathBuf,
+        checkout: Checkout,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let write = self.write(
+            worktree,
+            "Couldn't create worktree",
+            cx,
+            move |git, worktree, trust| git.add_worktree(worktree, trust, &folder, &checkout),
+        );
+        cx.spawn(async move |this, cx| {
+            write.await?;
+            this.update(cx, |this, cx| this.read_repository(project, cx))?
+                .await
         })
     }
 

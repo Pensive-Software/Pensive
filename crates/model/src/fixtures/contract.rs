@@ -20,7 +20,7 @@ use Trust::{Restricted, Trusted};
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
 /// is one. Its repository needs a remote to push to. The checks write a file, change what's
-/// staged, commit, push, and create and switch branches.
+/// staged, commit, push, create and switch branches, and add worktrees beside the repository.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     every_worktree_reads_the_project_id(backend, worktree);
@@ -35,6 +35,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
+    a_worktree_is_added_with_its_branch(backend, worktree);
     // Last, as the files it writes stay.
     a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
@@ -360,6 +361,10 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
             "switching branch",
             backend.check_out(worktree, Restricted, &branch),
         ),
+        (
+            "adding a worktree",
+            backend.add_worktree(worktree, Restricted, &before.2.join("restricted"), &branch),
+        ),
     ];
     for (call, result) in refused {
         assert!(
@@ -539,6 +544,66 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
     assert_eq!(branch(), Some(first));
     let branches = backend.repository(worktree, Trusted).unwrap().branches;
     assert!(branches.iter().any(|branch| branch.name == "contract/new"));
+}
+
+/// A worktree is added for a new branch, for one from a remote branch, and for one that isn't
+/// checked out, and is listed with its branch. A branch checked out in another worktree, and a
+/// folder that's already a worktree, are refused.
+fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path) {
+    let repository = backend.repository(worktree, Trusted).unwrap();
+    let folder = |branch: &str| repository.worktree_folder(branch, None);
+    let listed = |folder: &Path| {
+        let repository = backend.repository(worktree, Trusted).unwrap();
+        let mut worktrees = repository.worktrees.into_iter();
+        let added = worktrees.find(|it| resolved(&it.path) == resolved(folder));
+        added.and_then(|added| added.branch)
+    };
+    let add = |checkout: &Checkout| {
+        backend.add_worktree(worktree, Trusted, &folder(checkout.branch()), checkout)
+    };
+
+    let new = Checkout::New("contract/worktree".into());
+    add(&new).unwrap();
+    assert_eq!(
+        listed(&folder("contract/worktree")).as_deref(),
+        Some("contract/worktree")
+    );
+    assert!(
+        add(&Checkout::Existing("contract/worktree".into())).is_err(),
+        "checked out contract/worktree in a second worktree"
+    );
+    let taken = Checkout::New("contract/taken".into());
+    let into_taken = backend.add_worktree(worktree, Trusted, &folder("contract/worktree"), &taken);
+    assert!(into_taken.is_err(), "added a worktree where there's one");
+
+    let remote = repository
+        .remote_branches
+        .first()
+        .expect("the push made a remote branch");
+    let from_remote = Checkout::NewFrom {
+        branch: "contract/from-remote".into(),
+        start: remote.name.clone(),
+    };
+    add(&from_remote).unwrap();
+    assert_eq!(
+        listed(&folder("contract/from-remote")).as_deref(),
+        Some("contract/from-remote")
+    );
+
+    let free = backend.repository(worktree, Trusted).unwrap().branches;
+    let checked_out = |name: &str| {
+        let repository = backend.repository(worktree, Trusted).unwrap();
+        repository
+            .worktrees
+            .iter()
+            .any(|it| it.branch.as_deref() == Some(name))
+    };
+    let free = free
+        .iter()
+        .find(|branch| !checked_out(&branch.name))
+        .expect("a branch is free");
+    add(&Checkout::Existing(free.name.clone())).unwrap();
+    assert_eq!(listed(&folder(&free.name)), Some(free.name.clone()));
 }
 
 /// Both versions of `file`, checked against its status: a new file has no old version, a deleted

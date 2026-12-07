@@ -1,10 +1,10 @@
 //! What the palette lists for a query: the sections, their rows, and what each row does.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
-use model::{Checkout, ProjectId, Projects, Work};
+use model::{Checkout, Desktop, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState, Scope};
 
 use super::{
@@ -12,6 +12,7 @@ use super::{
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
     options::days_label,
+    worktrees,
 };
 
 const BEST_MATCHES: usize = 6;
@@ -22,6 +23,12 @@ pub(crate) struct Query<'a> {
     pub projects: &'a Projects,
     /// The project open in this window, if any.
     pub current: Option<ProjectId>,
+    /// The worktree this window shows, if any.
+    pub worktree: Option<&'a Path>,
+    /// The folder the current project's new worktrees go in, when one is picked.
+    pub worktree_parent: Option<&'a Path>,
+    /// For paths, written from the home folder.
+    pub desktop: &'a Desktop,
     pub tab: Tab,
     pub keyword: Option<&'a Keyword>,
     pub text: &'a str,
@@ -98,6 +105,7 @@ pub(crate) fn results(query: &Query) -> Results {
             ),
         ),
         (Some(Keyword::Setting), _) => setting_results(query),
+        (Some(Keyword::Worktree), _) => worktrees::results(query),
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -143,7 +151,7 @@ fn one_section(label: &str, items: Vec<Item>) -> Results {
 }
 
 /// A section, or nothing when it has no rows.
-fn section(label: &str, items: Vec<Item>) -> Option<Section> {
+pub(super) fn section(label: &str, items: Vec<Item>) -> Option<Section> {
     (!items.is_empty()).then(|| Section {
         label: label.to_string().into(),
         aside: None,
@@ -521,6 +529,9 @@ mod tests {
         Query {
             projects,
             current: Some(PENSIVE),
+            worktree: None,
+            worktree_parent: None,
+            desktop: Box::leak(Box::default()),
             tab,
             keyword,
             text,
@@ -613,6 +624,72 @@ mod tests {
             _ => None,
         });
         assert_eq!(create, Some((PENSIVE, "fix".into())));
+    }
+
+    /// Each row's action under the `worktree:` keyword, with `text` typed.
+    fn worktree_actions(text: &str) -> Vec<Action> {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Worktree;
+        let results = results(&query(&projects, Tab::All, Some(&keyword), text));
+        results.into_items().map(|item| item.action).collect()
+    }
+
+    fn add_worktree(folder: &str, checkout: Checkout) -> Action {
+        Action::AddWorktree {
+            project: PENSIVE,
+            folder: folder.into(),
+            checkout,
+            new_window: false,
+        }
+    }
+
+    #[test]
+    fn the_worktree_keyword_lists_branches_no_worktree_has_beside_the_project() {
+        // feat/command-palette is checked out, and origin's master has a local branch.
+        assert_eq!(
+            worktree_actions(""),
+            [
+                add_worktree(
+                    "~/Projects/pensive-worktrees/master",
+                    Checkout::Existing("master".into())
+                ),
+                add_worktree(
+                    "~/Projects/pensive-worktrees/morgan-devtools-panel",
+                    Checkout::NewFrom {
+                        branch: "morgan/devtools-panel".into(),
+                        start: "origin/morgan/devtools-panel".into(),
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_worktree_branch_starts_here_or_from_the_newest_base() {
+        let folder = "~/Projects/pensive-worktrees/fix-tooltip";
+        assert_eq!(
+            worktree_actions("fix/tooltip"),
+            [
+                add_worktree(folder, Checkout::New("fix/tooltip".into())),
+                add_worktree(
+                    folder,
+                    Checkout::NewFrom {
+                        branch: "fix/tooltip".into(),
+                        start: "origin/master".into(),
+                    }
+                ),
+            ]
+        );
+        assert!(
+            !worktree_actions("master").iter().any(|action| matches!(
+                action,
+                Action::AddWorktree {
+                    checkout: Checkout::New(_),
+                    ..
+                }
+            )),
+            "offered to create a branch that exists"
+        );
     }
 
     #[test]

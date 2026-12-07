@@ -14,7 +14,7 @@ use super::changes;
 use crate::{
     Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus,
     FileVersions, FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source,
-    TomlFile, Trust, Upstream, Version, WorktreeFiles,
+    TomlFile, Trust, Upstream, Version, Worktree, WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -560,43 +560,110 @@ impl GitBackend for FakeGit {
         trust.allow_write()?;
         self.refuse_mid_merge(worktree)?;
         let mut repositories = self.repositories.lock().expect("not poisoned");
-        let Repository {
-            worktrees,
-            branches,
-            ..
-        } = repositories
-            .iter_mut()
-            .find(|repository| repository.worktrees.iter().any(|it| it.path == worktree))
-            .ok_or_else(|| FixtureGap(format!("{} has no sample", worktree.display())))?;
-        let (here, elsewhere): (Vec<_>, Vec<_>) =
-            worktrees.iter_mut().partition(|it| it.path == worktree);
-        let here = here.into_iter().next().expect("found above");
-        let branch = match checkout {
-            Checkout::Existing(name) => {
-                if !branches.iter().any(|it| it.name == *name) {
-                    bail!("there's no branch named {name}");
-                }
-                if let Some(other) = elsewhere.iter().find(|it| it.branch.as_ref() == Some(name)) {
-                    bail!("{name} is checked out at {}", other.path.display());
-                }
-                name
+        let repository = sample_mut(&mut repositories, worktree)?;
+        let here = repository
+            .worktrees
+            .iter()
+            .position(|it| it.path == worktree);
+        let here = here.expect("the sample has the worktree");
+        let branch = repository.branch_for(checkout, worktree, true)?;
+        repository.worktrees[here].branch = Some(branch);
+        Ok(())
+    }
+
+    /// The new worktree has none of the sample changes.
+    fn add_worktree(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        folder: &Path,
+        checkout: &Checkout,
+    ) -> Result<()> {
+        trust.allow_write()?;
+        let mut repositories = self.repositories.lock().expect("not poisoned");
+        let repository = sample_mut(&mut repositories, worktree)?;
+        if repository.worktrees.iter().any(|it| it.path == folder) {
+            bail!("{} already exists", folder.display());
+        }
+        let branch = repository.branch_for(checkout, worktree, false)?;
+        let last_change = repository.branch_commit(&branch);
+        repository.worktrees.push(Worktree {
+            path: folder.to_path_buf(),
+            branch: Some(branch),
+            last_change,
+        });
+        Ok(())
+    }
+}
+
+/// The sample repository with a worktree at `worktree`.
+fn sample_mut<'a>(
+    repositories: &'a mut [Repository],
+    worktree: &Path,
+) -> Result<&'a mut Repository> {
+    repositories
+        .iter_mut()
+        .find(|repository| repository.worktrees.iter().any(|it| it.path == worktree))
+        .ok_or_else(|| FixtureGap(format!("{} has no sample", worktree.display())).into())
+}
+
+impl Repository {
+    /// The branch `checkout` checks out, run in the worktree at `here`, created if it's new, and
+    /// refused as Git refuses it. A branch checked out `here` is only free when `replacing` it.
+    fn branch_for(
+        &mut self,
+        checkout: &Checkout,
+        here: &Path,
+        replacing: bool,
+    ) -> Result<SharedString> {
+        let name = checkout.branch();
+        let known = |branches: &[Branch], name: &str| branches.iter().any(|it| it.name == name);
+        if let Checkout::Existing(_) = checkout {
+            if !known(&self.branches, name) {
+                bail!("there's no branch named {name}");
             }
-            Checkout::New(name) => {
-                if name.is_empty() || name.contains(char::is_whitespace) {
-                    bail!("{name:?} isn't a valid branch name");
+            let mut holding = self
+                .worktrees
+                .iter()
+                .filter(|it| it.branch.as_ref() == Some(name));
+            if let Some(other) = holding.find(|it| !replacing || it.path != here) {
+                bail!("{name} is checked out at {}", other.path.display());
+            }
+            return Ok(name.clone());
+        }
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            bail!("{name:?} isn't a valid branch name");
+        }
+        if known(&self.branches, name) {
+            bail!("a branch named {name} already exists");
+        }
+        let last_commit = match checkout {
+            Checkout::NewFrom { start, .. } => {
+                if !known(&self.branches, start) && !known(&self.remote_branches, start) {
+                    bail!("there's no branch named {start}");
                 }
-                if branches.iter().any(|it| it.name == *name) {
-                    bail!("a branch named {name} already exists");
-                }
-                branches.push(Branch {
-                    name: name.clone(),
-                    last_commit: here.last_change,
-                });
-                name
+                self.branch_commit(start)
+            }
+            _ => {
+                let here = self.worktrees.iter().find(|it| it.path == here);
+                here.map_or(std::time::SystemTime::UNIX_EPOCH, |here| here.last_change)
             }
         };
-        here.branch = Some(branch.clone());
-        Ok(())
+        self.branches.push(Branch {
+            name: name.clone(),
+            last_commit,
+        });
+        Ok(name.clone())
+    }
+
+    /// When the local or remote branch `name` was last committed to, or the epoch for none.
+    fn branch_commit(&self, name: &str) -> std::time::SystemTime {
+        let mut branches = self.branches.iter().chain(&self.remote_branches);
+        branches
+            .find(|branch| branch.name == name)
+            .map_or(std::time::SystemTime::UNIX_EPOCH, |branch| {
+                branch.last_commit
+            })
     }
 }
 

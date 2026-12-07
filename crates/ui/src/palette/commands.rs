@@ -125,7 +125,7 @@ pub(crate) fn commands(
                     "New worktree…",
                     None,
                     "Git",
-                    Action::NotWired("New worktree"),
+                    Action::Narrow(Keyword::Worktree),
                 ),
             ),
         ]);

@@ -543,6 +543,7 @@ mod tests {
                 last_change: opened,
             }],
             branches: Vec::new(),
+            remote_branches: Vec::new(),
             identity: Identity::default(),
         };
         projects.add(repository, opened);
@@ -568,6 +569,7 @@ mod tests {
             root: "~/code/new".into(),
             worktrees: Vec::new(),
             branches: Vec::new(),
+            remote_branches: Vec::new(),
             identity: Identity::default(),
         };
         let id = projects.add(repository, SystemTime::UNIX_EPOCH);
@@ -603,6 +605,7 @@ mod tests {
             root: root.clone(),
             worktrees: Vec::new(),
             branches: Vec::new(),
+            remote_branches: Vec::new(),
             identity: Identity::default(),
         };
         let project = projects.update(cx, |projects, _| projects.add(before, opened));

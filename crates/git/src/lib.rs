@@ -86,7 +86,8 @@ impl GitBackend for GitCli {
         let git = self.at(&root, trust)?;
         Ok(Repository {
             worktrees: worktrees(&git, listed)?,
-            branches: branches(&git)?,
+            branches: branches(&git, parse::BRANCHES)?,
+            remote_branches: branches(&git, parse::REMOTE_BRANCHES)?,
             identity: identity(&git),
             root,
         })
@@ -163,6 +164,16 @@ impl GitBackend for GitCli {
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
         checkout::check_out(&self.writing(worktree, trust)?, checkout)
     }
+
+    fn add_worktree(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        folder: &Path,
+        checkout: &Checkout,
+    ) -> Result<()> {
+        checkout::add_worktree(&self.writing(worktree, trust)?, folder, checkout)
+    }
 }
 
 fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktree>> {
@@ -196,8 +207,10 @@ fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktr
         .collect())
 }
 
-fn branches(git: &Runner<'_>) -> Result<Vec<Branch>> {
-    Ok(parse::named_times(&git.git(parse::BRANCHES)?)
+/// The branches `list` gives. A remote's `HEAD` only points at one of them.
+fn branches(git: &Runner<'_>, list: &[&str]) -> Result<Vec<Branch>> {
+    Ok(parse::named_times(&git.git(list)?)
+        .filter(|(name, _)| !name.ends_with("/HEAD"))
         .map(|(name, last_commit)| Branch {
             name: name.into(),
             last_commit,
@@ -394,6 +407,48 @@ mod tests {
                 ("main".to_string(), at(1_100_000_000)),
                 ("old".to_string(), at(1_000_000_000))
             ]
+        );
+    }
+
+    #[test]
+    fn a_worktree_from_a_remote_branch_doesnt_track_it() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        repo.run(&["config", "remote.origin.url", "../remote.git"]);
+        repo.run(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]);
+        repo.run(&["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+        repo.run(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/feat",
+        ]);
+        let remote: Vec<_> = repo
+            .read()
+            .remote_branches
+            .into_iter()
+            .map(|it| it.name)
+            .collect();
+        assert_eq!(remote, ["origin/feat"]);
+
+        let checkout = Checkout::NewFrom {
+            branch: "feat".into(),
+            start: "origin/feat".into(),
+        };
+        let folder = repo.dir.path().join("feat");
+        GitCli::from_env()
+            .add_worktree(&repo.path(), Trust::Trusted, &folder, &checkout)
+            .unwrap();
+        let upstream = repo
+            .command()
+            .args(["rev-parse", "feat@{upstream}"])
+            .output();
+        assert!(
+            !upstream.unwrap().status.success(),
+            "feat tracks origin/feat"
         );
     }
 

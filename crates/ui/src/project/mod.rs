@@ -12,6 +12,7 @@ mod main_view;
 mod mocks;
 mod side_panel;
 mod tree;
+pub(crate) mod worktree_folder;
 
 use std::{
     collections::HashMap,

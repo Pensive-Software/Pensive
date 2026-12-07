@@ -90,6 +90,17 @@ pub trait GitBackend: Send + Sync + Debug {
     /// they'd be overwritten, when the branch is checked out in another worktree, or while a merge
     /// is left to finish. A new branch fails when its name is taken or isn't one Git allows.
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()>;
+
+    /// Adds a worktree at `folder` with a branch checked out, as [`Self::check_out`] would in
+    /// `worktree`. Git refuses when `folder` has files in it, and when the branch is checked out
+    /// in another worktree.
+    fn add_worktree(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        folder: &Path,
+        checkout: &Checkout,
+    ) -> Result<()>;
 }
 
 /// The branch to check out.
@@ -98,6 +109,20 @@ pub enum Checkout {
     Existing(SharedString),
     /// Starts where the worktree is.
     New(SharedString),
+    /// Starts at `start`, a local or remote branch, without tracking it.
+    NewFrom {
+        branch: SharedString,
+        start: SharedString,
+    },
+}
+
+impl Checkout {
+    /// The local branch checked out.
+    pub fn branch(&self) -> &SharedString {
+        match self {
+            Self::Existing(branch) | Self::New(branch) | Self::NewFrom { branch, .. } => branch,
+        }
+    }
 }
 
 /// A repository as Git reports it.
@@ -109,6 +134,8 @@ pub struct Repository {
     /// The worktrees that are checked out, the main one first.
     pub worktrees: Vec<Worktree>,
     pub branches: Vec<Branch>,
+    /// The branches fetched from remotes, each named `remote/branch`.
+    pub remote_branches: Vec<Branch>,
     pub identity: Identity,
 }
 
@@ -122,6 +149,34 @@ impl Repository {
             .filter(|worktree| path.starts_with(worktree))
             .max_by_key(|worktree| worktree.components().count())
             .unwrap_or(&self.root)
+    }
+
+    /// Where new work from the base branch `name` starts: the newest of the local branch and its
+    /// copies on `remote` and on `origin`, since any of them may be ahead.
+    pub fn base_start(&self, name: &str, remote: &str) -> Option<SharedString> {
+        let copies = [format!("{remote}/{name}"), format!("origin/{name}")];
+        let local = self.branches.iter().filter(|branch| branch.name == name);
+        let remote = self.remote_branches.iter();
+        let copies = remote.filter(|branch| copies.contains(&branch.name.to_string()));
+        local
+            .chain(copies)
+            .max_by_key(|branch| branch.last_commit)
+            .map(|branch| branch.name.clone())
+    }
+
+    /// Where a new worktree for `branch` goes: in `parent`, or else in a folder beside the
+    /// repository named after it. A `/` in the branch's name would make a folder in a folder.
+    pub fn worktree_folder(&self, branch: &str, parent: Option<&Path>) -> PathBuf {
+        let parent = parent.map_or_else(
+            || {
+                let name = self.root.file_name().unwrap_or(self.root.as_os_str());
+                let mut name = name.to_os_string();
+                name.push("-worktrees");
+                self.root.with_file_name(name)
+            },
+            Path::to_path_buf,
+        );
+        parent.join(branch.replace('/', "-"))
     }
 }
 
@@ -191,6 +246,7 @@ mod tests {
                 worktree("/code/app-wt/feature"),
             ],
             branches: Vec::new(),
+            remote_branches: Vec::new(),
             identity: Identity::default(),
         };
         for (picked, worktree) in [
@@ -202,5 +258,53 @@ mod tests {
             let found = repository.worktree_containing(Path::new(picked));
             assert_eq!(found, Path::new(worktree), "{picked}");
         }
+    }
+
+    #[test]
+    fn new_work_on_the_base_starts_from_its_newest_copy() {
+        let branch = |name: &str, seconds| Branch {
+            name: name.to_string().into(),
+            last_commit: std::time::SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_secs(seconds),
+        };
+        let repository = Repository {
+            root: "/code/app".into(),
+            worktrees: Vec::new(),
+            branches: vec![branch("main", 20), branch("dev", 10)],
+            remote_branches: vec![branch("origin/main", 30), branch("fork/main", 40)],
+            identity: Identity::default(),
+        };
+        assert_eq!(
+            repository.base_start("main", "origin").as_deref(),
+            Some("origin/main")
+        );
+        assert_eq!(
+            repository.base_start("main", "fork").as_deref(),
+            Some("fork/main")
+        );
+        assert_eq!(
+            repository.base_start("dev", "origin").as_deref(),
+            Some("dev")
+        );
+        assert_eq!(repository.base_start("gone", "origin"), None);
+    }
+
+    #[test]
+    fn a_new_worktree_goes_beside_the_repository_unless_told_where() {
+        let repository = Repository {
+            root: "/code/app".into(),
+            worktrees: Vec::new(),
+            branches: Vec::new(),
+            remote_branches: Vec::new(),
+            identity: Identity::default(),
+        };
+        assert_eq!(
+            repository.worktree_folder("fix/crash", None),
+            Path::new("/code/app-worktrees/fix-crash")
+        );
+        assert_eq!(
+            repository.worktree_folder("fix/crash", Some(Path::new("/worktrees"))),
+            Path::new("/worktrees/fix-crash")
+        );
     }
 }
