@@ -616,6 +616,30 @@ mod tests {
     }
 
     #[test]
+    fn only_worktrees_open_in_a_new_window() {
+        let projects = fixtures::projects();
+        let items: Vec<Item> = results(&query(&projects, Tab::Active, None, ""))
+            .into_items()
+            .collect();
+        let branch = items
+            .iter()
+            .find(|item| matches!(item.action, Action::CheckOut { .. }))
+            .expect("a branch that isn't checked out anywhere");
+        assert_eq!(branch.secondary, Action::None);
+        let worktree = items
+            .iter()
+            .find(|item| matches!(item.action, Action::Open { .. }))
+            .expect("a worktree");
+        assert!(matches!(
+            worktree.secondary,
+            Action::Open {
+                new_window: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn nothing_matching_in_a_project_offers_to_search_everywhere() {
         let projects = fixtures::projects();
         let keyword = Keyword::Project(Some(HARBOR));

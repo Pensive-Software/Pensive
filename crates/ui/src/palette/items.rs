@@ -1,6 +1,6 @@
 //! Turns projects, settings and work into palette rows, and ranks them against the query.
 
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
 use components::{IconName, KeyHint, Leading, PaletteEntry, TrailingText};
 use gpui::SharedString;
@@ -165,49 +165,55 @@ fn setting_item(query: &Query, row: &SettingRow, matches: Vec<Range<usize>>) -> 
     }
 }
 
-/// Switching to a branch checks it out, and switching to a worktree shows it.
+/// Switching to a branch checks it out, and switching to a worktree shows it. Only a worktree
+/// opens in a new window, since a branch isn't checked out anywhere to show.
 fn work_item(
     query: &Query,
     work: Work,
     detail: Option<SharedString>,
     matches: Vec<Range<usize>>,
 ) -> Item {
-    let icon = match work.kind {
-        WorkKind::Linked(_) => IconName::FolderGit2,
-        WorkKind::Main | WorkKind::Branch => IconName::GitBranch,
+    let open = |worktree: Option<PathBuf>, new_window| Action::Open {
+        project: work.project,
+        worktree,
+        new_window,
     };
-    let mut entry = PaletteEntry::new(work.name.clone())
+    let (icon, action, secondary, hints) = match &work.kind {
+        WorkKind::Branch => (
+            IconName::GitBranch,
+            Action::CheckOut {
+                project: work.project,
+                checkout: Checkout::Existing(work.name.clone()),
+            },
+            Action::None,
+            query.hint(&Confirm, "Switch").into_iter().collect(),
+        ),
+        WorkKind::Main => (
+            IconName::GitBranch,
+            open(None, false),
+            open(None, true),
+            open_hints(query, "Switch"),
+        ),
+        WorkKind::Linked(path) => (
+            IconName::FolderGit2,
+            open(Some(path.clone()), false),
+            open(Some(path.clone()), true),
+            open_hints(query, "Switch"),
+        ),
+    };
+    let mut entry = PaletteEntry::new(work.name)
         .icon(icon)
         .code()
         .matches(matches)
         .when(age(query.projects.now(), work.last_change))
-        .hints(open_hints(query, "Switch"));
+        .hints(hints);
     if let Some(detail) = detail {
         entry = entry.detail(detail);
     }
-    let worktree = match &work.kind {
-        WorkKind::Linked(path) => Some(path.clone()),
-        WorkKind::Main | WorkKind::Branch => None,
-    };
-    let action = match work.kind {
-        WorkKind::Branch => Action::CheckOut {
-            project: work.project,
-            checkout: Checkout::Existing(work.name),
-        },
-        WorkKind::Main | WorkKind::Linked(_) => Action::Open {
-            project: work.project,
-            worktree: worktree.clone(),
-            new_window: false,
-        },
-    };
     Item {
         entry,
         action,
-        secondary: Action::Open {
-            project: work.project,
-            worktree,
-            new_window: true,
-        },
+        secondary,
         narrow: None,
     }
 }
