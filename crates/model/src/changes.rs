@@ -1,9 +1,11 @@
-//! A worktree's uncommitted files and its branch's commits, with how far it is from its upstream.
+//! A worktree's uncommitted files and its branch's commits, with how far it is from its upstream
+//! and the work its repository has stashed.
 
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use gpui::SharedString;
@@ -148,6 +150,19 @@ pub fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
+/// Uncommitted work set aside with `git stash`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stash {
+    pub sha: SharedString,
+    /// The branch it was made on, or none when no branch was checked out or Git didn't say, as
+    /// for an autostash.
+    pub branch: Option<SharedString>,
+    /// The message it was made with, or else the commit it was made on, or for a stash Git made
+    /// itself, such as an autostash, what Git called it.
+    pub message: SharedString,
+    pub made: SystemTime,
+}
+
 /// The branch this one started from.
 #[derive(Clone, Debug)]
 pub struct Base {
@@ -178,6 +193,8 @@ pub struct Changes {
     /// The base's commits from where the branch started, newest first, as many as were asked
     /// for.
     pub earlier: Vec<Commit>,
+    /// Every stash in the repository, newest first, since its worktrees share them.
+    pub stashes: Vec<Stash>,
 }
 
 impl Changes {

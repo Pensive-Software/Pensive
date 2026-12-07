@@ -90,6 +90,26 @@ pub trait GitBackend: Send + Sync + Debug {
     /// they'd be overwritten, when the branch is checked out in another worktree, or while a merge
     /// is left to finish. A new branch fails when its name is taken or isn't one Git allows.
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()>;
+
+    /// Sets aside every uncommitted change in the worktree, untracked files too but not ignored
+    /// ones, as a stash with `message`, and leaves nothing uncommitted. Fails when there's nothing
+    /// to stash, and while a conflict is left to resolve.
+    fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()>;
+
+    /// Brings back the stash at `sha`, with its staged files staged again when nothing is staged
+    /// and Git can do that. A conflict leaves its files to resolve and keeps the stash, even when
+    /// popping. Fails when there's no such stash, and when the stash would overwrite uncommitted
+    /// changes, which Git may refuse partway through.
+    fn restore_stash(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        sha: &str,
+        restore: Restore,
+    ) -> Result<Restored>;
+
+    /// Deletes the stash at `sha` without bringing it back.
+    fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()>;
 }
 
 /// The branch to check out.
@@ -98,6 +118,23 @@ pub enum Checkout {
     Existing(SharedString),
     /// Starts where the worktree is.
     New(SharedString),
+}
+
+/// What happens to a stash once it's brought back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restore {
+    /// Drops it.
+    Pop,
+    /// Keeps it.
+    Apply,
+}
+
+/// How a stash came back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restored {
+    Clean,
+    /// With files left to resolve, and the stash kept.
+    Conflicted,
 }
 
 /// A repository as Git reports it.
