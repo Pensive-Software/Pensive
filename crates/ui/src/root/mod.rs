@@ -55,6 +55,7 @@ actions!(
         OpenSettings,
         OpenFolder,
         SwitchBranch,
+        ShowStashes,
         ZoomIn,
         ZoomOut,
         ResetZoom,
@@ -301,9 +302,10 @@ impl Pensive {
             }
         };
         let tab = tab.unwrap_or_else(|| OPEN_ON.get(cx));
-        let project = self.project_id();
+        let shown = self.shown_worktree(cx);
+        let shown = shown.map(|(project, worktree)| (project, worktree.to_path_buf()));
         self.palette
-            .update(cx, |palette, cx| palette.reset(project, tab, overlay, cx));
+            .update(cx, |palette, cx| palette.reset(shown, tab, overlay, cx));
         window.focus(&self.palette.focus_handle(cx), cx);
         cx.notify();
     }
@@ -600,6 +602,10 @@ impl Pensive {
                 self.close_palette_for(window, cx, |view, _, cx| view.sync(control, cx))
             }
             PaletteEvent::Stash => self.close_palette_for(window, cx, |view, _, cx| view.stash(cx)),
+            PaletteEvent::Stashed(verb, ref sha) => {
+                let sha = sha.clone();
+                self.close_palette_for(window, cx, |view, _, cx| view.use_stash(verb, sha, cx))
+            }
             PaletteEvent::Dismiss => self.close_palette(window, cx),
         }
     }
@@ -870,6 +876,9 @@ impl Render for Pensive {
             .on_action(
                 cx.listener(|pensive, _: &OpenFolder, window, cx| pensive.open_folder(window, cx)),
             )
+            .on_action(cx.listener(|pensive, _: &ShowStashes, window, cx| {
+                pensive.open_palette_scoped(Keyword::Stash, window, cx)
+            }))
             .on_action(cx.listener(|pensive, _: &SwitchBranch, window, cx| {
                 pensive.open_palette_scoped(Keyword::Branch, window, cx)
             }))

@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use components::{CommandPalette, PaletteChip, PaletteSection};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Subscription, Window,
-    actions, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription,
+    Window, actions, div, prelude::*,
 };
 use model::{Checkout, Notice, Notices, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use settings::{AnySetting, ControlState, Scope, Settings};
 
 use crate::{
     key_binding,
-    project::Control,
+    project::{Control, StashVerb},
     settings::Place,
     smooth_scroll::SmoothScroll,
     text_editing,
@@ -38,6 +38,7 @@ actions!(
         Confirm,
         ConfirmSecondary,
         CreateBranch,
+        DropStash,
         Dismiss,
     ]
 );
@@ -53,6 +54,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("enter", Confirm, Some(CONTEXT), cx),
         key_binding("secondary-enter", ConfirmSecondary, Some(CONTEXT), cx),
         key_binding("secondary-n", CreateBranch, Some(CONTEXT), cx),
+        key_binding("secondary-backspace", DropStash, Some(CONTEXT), cx),
         key_binding("escape", Dismiss, Some(CONTEXT), cx),
     ]);
 }
@@ -92,6 +94,8 @@ pub enum Keyword {
     Branch,
     /// Every setting, each with its control.
     Setting,
+    /// The repository's stashes, this branch's first.
+    Stash,
 }
 
 /// A keyword typed at the start of the query, which becomes a chip or switches tab.
@@ -108,6 +112,7 @@ impl Typed {
             ("project:", Typed::Keyword(Keyword::Project(None))),
             ("branch:", Typed::Keyword(Keyword::Branch)),
             ("setting:", Typed::Keyword(Keyword::Setting)),
+            ("stash:", Typed::Keyword(Keyword::Stash)),
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
         ]
@@ -145,6 +150,8 @@ pub(crate) enum Action {
     Sync(Control),
     /// Stashes the uncommitted changes.
     Stash,
+    /// Pops, applies or drops the stash with this sha.
+    Stashed(StashVerb, SharedString),
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
     NotWired(&'static str),
     /// Nothing, for a row with no second action.
@@ -174,12 +181,16 @@ pub enum PaletteEvent {
     Sync(Control),
     /// Closes the palette and stashes the uncommitted changes.
     Stash,
+    /// Closes the palette and pops, applies or drops the stash with this sha.
+    Stashed(StashVerb, SharedString),
     Dismiss,
 }
 
 pub struct PaletteView {
     projects: Entity<Projects>,
     current: Option<ProjectId>,
+    /// The worktree of `current` this window shows.
+    worktree: Option<PathBuf>,
     input: Entity<TextInput>,
     tab: Tab,
     keyword: Option<Keyword>,
@@ -200,6 +211,7 @@ impl PaletteView {
         let mut palette = Self {
             projects,
             current: None,
+            worktree: None,
             input,
             tab: Tab::All,
             keyword: None,
@@ -212,16 +224,16 @@ impl PaletteView {
         palette
     }
 
-    /// Starts over on `tab`, for the project open in this window. `overlay` adds the shadow the
-    /// palette casts over a window.
+    /// Starts over on `tab`, for the project and worktree open in this window. `overlay` adds the
+    /// shadow the palette casts over a window.
     pub fn reset(
         &mut self,
-        current: Option<ProjectId>,
+        current: Option<(ProjectId, PathBuf)>,
         tab: Tab,
         overlay: bool,
         cx: &mut Context<Self>,
     ) {
-        self.current = current;
+        (self.current, self.worktree) = current.unzip();
         self.tab = tab;
         self.keyword = None;
         self.selected = 0;
@@ -276,6 +288,7 @@ impl PaletteView {
             Some(Keyword::Project(None)) => "Search projects",
             Some(Keyword::Branch) => "Search branches and worktrees",
             Some(Keyword::Setting) => "Search settings",
+            Some(Keyword::Stash) => "Search stashes",
             None => self.tab.placeholder(),
         };
         self.input
@@ -313,6 +326,7 @@ impl PaletteView {
             keymap: &keymap,
             projects: self.projects.read(cx),
             current: self.current,
+            worktree: self.worktree.as_deref(),
             tab: self.tab,
             keyword: self.keyword.as_ref(),
             text,
@@ -395,6 +409,27 @@ impl PaletteView {
         }
     }
 
+    fn drop_stash(&mut self, _: &DropStash, _: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.results(cx).into_items().nth(self.selected);
+        if let Some(Action::Stashed(_, sha)) = selected.map(|item| item.action) {
+            cx.emit(PaletteEvent::Stashed(StashVerb::Drop, sha));
+        }
+    }
+
+    /// Ctrl Backspace deletes a word in the query on Linux and Windows, where the query's own
+    /// binding wins over [`DropStash`]. In `stash:` it drops the selected stash instead.
+    fn drop_stash_for_word(
+        &mut self,
+        _: &text_editing::DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cfg!(target_os = "macos") || self.keyword != Some(Keyword::Stash) {
+            return cx.propagate();
+        }
+        self.drop_stash(&DropStash, window, cx);
+    }
+
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(PaletteEvent::Dismiss);
     }
@@ -442,6 +477,7 @@ impl PaletteView {
             Action::Commit => cx.emit(PaletteEvent::Commit),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             Action::Stash => cx.emit(PaletteEvent::Stash),
+            Action::Stashed(verb, sha) => cx.emit(PaletteEvent::Stashed(verb, sha)),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {
                 Notices::post(Notice::not_wired(what), cx);
@@ -564,6 +600,7 @@ impl Render for PaletteView {
             Keyword::Project(None) => PaletteChip::new("project:").removable(),
             Keyword::Branch => PaletteChip::new("branch:").removable(),
             Keyword::Setting => PaletteChip::new("setting:").removable(),
+            Keyword::Stash => PaletteChip::new("stash:").removable(),
         });
         let tab = self.keyword.is_none().then(|| self.tab.index());
         let on_tab = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {
@@ -629,6 +666,8 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::confirm_secondary))
             .on_action(cx.listener(Self::confirm_create))
+            .on_action(cx.listener(Self::drop_stash))
+            .capture_action(cx.listener(Self::drop_stash_for_word))
             .on_action(cx.listener(Self::dismiss))
             .capture_action(cx.listener(Self::narrow))
             .capture_action(cx.listener(Self::previous_choice))
@@ -640,6 +679,8 @@ impl Render for PaletteView {
 #[cfg(test)]
 #[expect(clippy::disallowed_methods, reason = "tests size the window in pixels")]
 mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
     use gpui::{TestAppContext, VisualTestContext, px, size};
     use model::fixtures;
 
@@ -799,6 +840,38 @@ mod tests {
             Typed::parse("setting:scrim"),
             Some((Typed::Keyword(Keyword::Setting), "scrim"))
         );
+        assert_eq!(
+            Typed::parse("stash: row"),
+            Some((Typed::Keyword(Keyword::Stash), "row"))
+        );
         assert_eq!(Typed::parse("projects"), None);
+    }
+
+    #[gpui::test]
+    fn ctrl_backspace_drops_the_selected_stash(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let projects = cx.new(|_| fixtures::stashed_projects(|_| {}));
+        let (view, cx) = cx.add_window_view(|_, cx| PaletteView::new(projects, cx));
+        let used = Rc::new(RefCell::new(None));
+        cx.update(|_, cx| {
+            let used = used.clone();
+            cx.subscribe(&view, move |_, event: &PaletteEvent, _| {
+                if let PaletteEvent::Stashed(verb, sha) = event {
+                    *used.borrow_mut() = Some((*verb, sha.clone()));
+                }
+            })
+            .detach();
+        });
+        view.update_in(cx, |view, window, cx| {
+            let shown = (fixtures::PENSIVE, PathBuf::from(fixtures::PENSIVE_ROOT));
+            view.reset(Some(shown), Tab::All, false, cx);
+            view.set_keyword(Some(Keyword::Stash), cx);
+            window.focus(&view.focus_handle(cx), cx);
+        });
+
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes(&crate::test_support::secondary("backspace"));
+        let second = fixtures::stashes()[1].sha.clone();
+        assert_eq!(*used.borrow(), Some((StashVerb::Drop, second)));
     }
 }

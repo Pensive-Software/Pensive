@@ -1,6 +1,6 @@
 //! What the palette lists for a query: the sections, their rows, and what each row does.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
@@ -22,6 +22,8 @@ pub(crate) struct Query<'a> {
     pub projects: &'a Projects,
     /// The project open in this window, if any.
     pub current: Option<ProjectId>,
+    /// The worktree of it this window shows.
+    pub worktree: Option<&'a Path>,
     pub tab: Tab,
     pub keyword: Option<&'a Keyword>,
     pub text: &'a str,
@@ -98,6 +100,7 @@ pub(crate) fn results(query: &Query) -> Results {
             ),
         ),
         (Some(Keyword::Setting), _) => setting_results(query),
+        (Some(Keyword::Stash), _) => stash_results(query),
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -330,6 +333,47 @@ fn setting_results(query: &Query) -> Results {
     }
 }
 
+/// The stashes made on the branch this window shows, then the other branches', each newest first.
+fn stash_results(query: &Query) -> Results {
+    let worktree = query.worktree;
+    let stashes = worktree.and_then(|worktree| query.projects.changes(worktree));
+    let stashes = stashes.map_or(&[][..], |changes| &changes.stashes);
+    let branch = query.current.zip(worktree);
+    let branch = branch.and_then(|(project, worktree)| query.projects.branch(project, worktree));
+    let (here, elsewhere): (Vec<_>, Vec<_>) = stashes
+        .iter()
+        .partition(|stash| branch.is_some() && stash.branch.as_ref() == branch);
+    let here_count = here.len();
+    let here = rank(query, here.into_iter().map(Candidate::StashHere));
+    let elsewhere = rank(query, elsewhere.into_iter().map(Candidate::StashElsewhere));
+    let mut sections: Vec<Section> = [
+        section(&format!("On {}", branch.cloned().unwrap_or_default()), here),
+        section("Other branches", elsewhere),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(first) = sections.first_mut().filter(|_| query.text.is_empty()) {
+        first.aside = (here_count > 0).then(|| here_count.to_string().into());
+    }
+    Results {
+        empty: sections.is_empty().then(|| {
+            if query.text.is_empty() {
+                (
+                    "No stashes".into(),
+                    "Stash changes saves your uncommitted work here".into(),
+                )
+            } else {
+                (
+                    format!("No stash matches \"{}\"", query.text).into(),
+                    "Searched every stash".into(),
+                )
+            }
+        }),
+        sections,
+    }
+}
+
 /// "this week" for the default of 7 days.
 fn within(days: u32) -> String {
     match days {
@@ -521,6 +565,7 @@ mod tests {
         Query {
             projects,
             current: Some(PENSIVE),
+            worktree: Some(Path::new(fixtures::PENSIVE_ROOT)),
             tab,
             keyword,
             text,

@@ -21,6 +21,7 @@ macro_rules! bundled {
 const FILES: &[(&str, &[u8])] = bundled![
     "logo.svg",
     "icons/archive.svg",
+    "icons/archive-restore.svg",
     "icons/arrow-down.svg",
     "icons/arrow-down-to-line.svg",
     "icons/arrow-up-from-line.svg",
