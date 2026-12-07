@@ -212,6 +212,15 @@ impl FakeGit {
         created.map(|(_, path)| path.clone()).collect()
     }
 
+    /// The newest commit made here that took the file at `path`, if any.
+    fn last_commit_of(&self, worktree: &Path, path: &Path) -> Option<SharedString> {
+        let commits = self.commits.lock().expect("not poisoned");
+        let made = commits.get(worktree)?.iter();
+        let mut made = made.map(|made| &made.commit);
+        let commit = made.find(|commit| commit.files.iter().any(|file| file.path == path))?;
+        Some(commit.sha.clone())
+    }
+
     /// Refuses, as Git does, to change branch while a merge is left to finish.
     fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
         let changes = self.changes(worktree, Trust::Trusted, 0, None)?;
@@ -307,19 +316,23 @@ impl GitBackend for FakeGit {
         if let Some(left) = self.uncommitted.lock().expect("not poisoned").get(worktree) {
             changes.uncommitted = left.clone();
         }
-        changes.uncommitted.extend(
-            self.created_in(worktree)
-                .into_iter()
-                .map(|path| FileChange {
-                    path,
-                    renamed_from: None,
-                    index: None,
-                    worktree: Some(FileStatus::Untracked),
-                    added: 0,
-                    removed: 0,
-                    symbols: Vec::new(),
-                }),
-        );
+        let untracked: Vec<_> = self
+            .created_in(worktree)
+            .into_iter()
+            .filter(|path| self.last_commit_of(worktree, path).is_none())
+            .filter(|path| changes.file(path).is_none())
+            .collect();
+        changes
+            .uncommitted
+            .extend(untracked.into_iter().map(|path| FileChange {
+                path,
+                renamed_from: None,
+                index: None,
+                worktree: Some(FileStatus::Untracked),
+                added: 0,
+                removed: 0,
+                symbols: Vec::new(),
+            }));
         if let Some(pushed) = self.pushed.lock().expect("not poisoned").get(worktree) {
             for commit in &mut changes.commits {
                 commit.pushed |= pushed.contains(&commit.sha);
@@ -360,14 +373,29 @@ impl GitBackend for FakeGit {
         let show = format!("show {revision}:{}", key.path.display());
         self.refuse(FailingRead::Versions, worktree, &show)?;
         if key.source == Source::Uncommitted && self.created_in(worktree).contains(&key.path) {
-            let changes = self.changes(worktree, trust, 0, None)?;
-            let newest = changes.commits.first().map(|commit| commit.sha.to_string());
+            let (old, origin) = match self.last_commit_of(worktree, &key.path) {
+                Some(sha) => {
+                    let made = self.made_versions(worktree, &sha, &key.path, &key.path);
+                    (
+                        made.map_or(Version::Missing, |made| made.new),
+                        Some(sha.to_string()),
+                    )
+                }
+                None => {
+                    let changes = self.changes(worktree, trust, 0, None)?;
+                    let newest = changes.commits.first();
+                    (
+                        Version::Missing,
+                        newest.map(|commit| commit.sha.to_string()),
+                    )
+                }
+            };
             return Ok(FileVersions {
-                old: Version::Missing,
+                old,
                 new: self.read_file(worktree, &key.path)?,
                 old_source: FileSource {
                     path: renamed_from.unwrap_or(&key.path).to_path_buf(),
-                    origin: FileOrigin::Commit(newest),
+                    origin: FileOrigin::Commit(origin),
                 },
                 new_source: FileSource {
                     path: key.path.clone(),
@@ -472,7 +500,10 @@ impl GitBackend for FakeGit {
 
     fn create_file(&self, worktree: &Path, path: &Path) -> Result<()> {
         let listed = self.files(worktree, Trust::Trusted)?.files;
-        let taken = listed.iter().any(|file| file.starts_with(path));
+        // A file or folder at the path, or a file where a folder on the way would go.
+        let taken = listed
+            .iter()
+            .any(|file| file.starts_with(path) || path.starts_with(file));
         if taken || self.read_file(worktree, path)? != Version::Missing {
             bail!("{} already exists", path.display());
         }

@@ -56,18 +56,30 @@ pub fn replace_file(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Creates an empty file at `path`, along with any folder it needs. Fails, leaving it alone, when
-/// a file, folder or link is already there.
-pub fn create_file(path: &Path) -> Result<()> {
-    let folder = path
+/// Creates an empty file at `path` in the folder at `root`, along with any folder it needs. Fails,
+/// leaving it alone, when a file, folder or link is already there, and when a folder on the way is
+/// a link, which could lead out of `root`. Errors name `path`, not `root`.
+pub fn create_file(root: &Path, path: &Path) -> Result<()> {
+    let folders = path.ancestors().skip(1);
+    for folder in folders.filter(|folder| !folder.as_os_str().is_empty()) {
+        let metadata = fs::symlink_metadata(root.join(folder));
+        if metadata.is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            anyhow::bail!("{} is a link", folder.display());
+        }
+    }
+    let full = root.join(path);
+    let folder = full
         .parent()
         .with_context(|| format!("{} has no folder", path.display()))?;
-    fs::create_dir_all(folder)?;
-    match fs::File::create_new(path) {
+    fs::create_dir_all(folder)
+        .with_context(|| format!("Couldn't make the folders for {}", path.display()))?;
+    match fs::File::create_new(&full) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             anyhow::bail!("{} already exists", path.display())
         }
-        created => Ok(created.map(drop)?),
+        created => created
+            .map(drop)
+            .with_context(|| format!("Couldn't create {}", path.display())),
     }
 }
 
@@ -133,17 +145,30 @@ mod tests {
     #[test]
     fn creating_makes_folders_and_never_replaces_what_is_there() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("new").join("file.rs");
+        let root = dir.path();
+        let file = Path::new("new/file.rs");
 
-        create_file(&file).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+        create_file(root, file).unwrap();
+        assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "");
 
-        fs::write(&file, "kept\n").unwrap();
-        assert!(create_file(&file).is_err());
-        assert_eq!(fs::read_to_string(&file).unwrap(), "kept\n");
-        assert!(create_file(&dir.path().join("new")).is_err());
-        symlink("missing", dir.path().join("dangling")).unwrap();
-        assert!(create_file(&dir.path().join("dangling")).is_err());
+        fs::write(root.join(file), "kept\n").unwrap();
+        let error = create_file(root, file).unwrap_err();
+        assert_eq!(error.to_string(), "new/file.rs already exists");
+        assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "kept\n");
+        assert!(create_file(root, Path::new("new")).is_err());
+        let inside_a_file = create_file(root, Path::new("new/file.rs/inside.rs")).unwrap_err();
+        assert!(format!("{inside_a_file:#}").contains("new/file.rs/inside.rs"));
+        symlink("missing", root.join("dangling")).unwrap();
+        assert!(create_file(root, Path::new("dangling")).is_err());
+    }
+
+    #[test]
+    fn creating_never_follows_a_folder_thats_a_link() {
+        let (outside, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        symlink(outside.path(), dir.path().join("link")).unwrap();
+
+        assert!(create_file(dir.path(), Path::new("link/escaped.rs")).is_err());
+        assert!(!outside.path().join("escaped.rs").exists());
     }
 
     #[test]

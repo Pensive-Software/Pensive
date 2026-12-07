@@ -43,8 +43,7 @@ pub(super) struct NewFileRow {
 }
 
 impl ProjectView {
-    /// Shows the Files panel with a row to name a new file in, in the open file's folder, or at
-    /// the root when no file is open or its folder isn't in the tree.
+    /// Starts naming a new file in the open file's folder, or at the root when no file is open.
     pub(crate) fn new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self
             .selected_uncommitted()
@@ -55,7 +54,7 @@ impl ProjectView {
     }
 
     /// Shows the Files panel with a row to name a new file in `folder`, relative to the root, or
-    /// at the root when the tree doesn't show `folder`.
+    /// at the root when the tree doesn't show `folder` or the files aren't listed yet.
     pub(super) fn new_file_in(
         &mut self,
         folder: PathBuf,
@@ -65,10 +64,8 @@ impl ProjectView {
         // A row already open would otherwise cancel the new one as its field loses focus.
         self.files_panel.new_file = None;
         self.show_panel(Panel::Files, cx);
-        let Some(files) = self.files(cx) else {
-            return;
-        };
-        let folder = self.files_panel.reveal_folder(folder, &files, cx);
+        let files = self.files(cx);
+        let folder = self.files_panel.reveal_folder(folder, files.as_deref(), cx);
         let input = cx.new(TextInput::new);
         let focus = input.focus_handle(cx);
         window.focus(&focus, cx);
@@ -162,6 +159,7 @@ impl ProjectView {
         &self,
         index: usize,
         depth: usize,
+        guides: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(row) = &self.files_panel.new_file else {
@@ -171,6 +169,7 @@ impl ProjectView {
         let name = row.input.read(cx).text().to_string();
         let field = ListRow::new(index, "")
             .depth(depth)
+            .guides(guides)
             .field(row.input.clone(), row.refused)
             .when(icons != FileIcons::Off, |field| {
                 field

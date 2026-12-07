@@ -5,7 +5,7 @@ use gpui::{Keymap, SharedString};
 
 use super::{Action, Keyword};
 use crate::{
-    project::{Control, NewFile},
+    project::Control,
     root::{OpenFolder, OpenSettings, SwitchBranch},
     shortcut::shortcut_in,
 };
@@ -113,7 +113,8 @@ pub(crate) fn commands(
                 command(
                     IconName::File,
                     "New file…",
-                    Some(&NewFile),
+                    // Ctrl N makes a branch while the palette is open, so it isn't shown here.
+                    None,
                     "Files",
                     Action::NewFile,
                 ),

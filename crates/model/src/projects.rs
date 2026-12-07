@@ -286,7 +286,8 @@ impl Projects {
 
     /// Creates an empty file at `path` in `worktree` off the UI thread, then lists the files and
     /// reads the changes again, so it shows as untracked. Fails, leaving the file alone, when
-    /// something is already there.
+    /// something is already there. A read that fails after the file is created reports itself,
+    /// and doesn't make the creation fail.
     pub fn create_file(
         &mut self,
         worktree: PathBuf,
@@ -307,8 +308,9 @@ impl Projects {
                 let files = this.read_files(worktree.clone(), cx);
                 (files, this.read_changes(worktree, cx))
             })?;
-            files.await?;
-            changes.await
+            files.await.ok();
+            changes.await.ok();
+            Ok(())
         })
     }
 
