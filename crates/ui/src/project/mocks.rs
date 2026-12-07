@@ -253,7 +253,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 |view, window, cx| {
                     view.show_panel(Panel::Files, cx);
                     let at = at(window, 190., 182.);
-                    view.show_tree_menu("crates", true, at, Some(0), cx)
+                    view.show_tree_menu("crates", true, at, Some(0), window, cx)
                 },
                 window,
                 cx,
@@ -265,7 +265,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
                     view.show_panel(Panel::Files, cx);
                     let at = at(window, 240., 362.);
                     let path = "crates/components/src/palette.rs";
-                    view.show_tree_menu(path, false, at, None, cx)
+                    view.show_tree_menu(path, false, at, None, window, cx)
                 },
                 window,
                 cx,

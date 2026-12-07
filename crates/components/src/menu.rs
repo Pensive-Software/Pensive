@@ -1,5 +1,5 @@
-//! A raised list of options that opens under the control that owns it, or wherever a context menu
-//! is placed, with a check on the current option, and closes on a click outside it.
+//! A raised list of options that closes on a click outside it. A dropdown's opens under the control
+//! that owns it, with a check on the current option, and a context menu's opens at the pointer.
 
 use gpui::{
     AnyElement, App, Div, ElementId, SharedString, Stateful, Window, anchored, deferred, div,

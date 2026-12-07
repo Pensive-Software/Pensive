@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use components::{ContextMenu, IconName};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Pixels, Point, Window, actions, anchored, deferred,
-    prelude::*,
+    AnyElement, App, ClipboardItem, Context, FocusHandle, Focusable, Pixels, Point, Subscription,
+    Window, actions, div, prelude::*,
 };
 
 use super::ProjectView;
@@ -14,8 +14,8 @@ use crate::{key_binding, view_callback, view_callback_with};
 
 actions!(project, [CloseTreeMenu]);
 
-/// The key context set while the menu is open.
-pub(super) const CONTEXT: &str = "TreeMenu";
+/// The menu's key context, which it has while it's focused.
+const CONTEXT: &str = "TreeMenu";
 
 pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([key_binding("escape", CloseTreeMenu, Some(CONTEXT), cx)]);
@@ -31,6 +31,10 @@ pub(super) struct TreeMenu {
     folder: PathBuf,
     /// The item filled as if the pointer were on it, for a mock.
     hovered: Option<usize>,
+    /// Focused while it's open, so Escape reaches it before anything it opened over.
+    focus: FocusHandle,
+    /// Closes it when something else takes the focus, such as the palette.
+    _blurred: Subscription,
 }
 
 #[derive(Clone, Copy)]
@@ -51,12 +55,13 @@ impl TreeMenu {
 
 impl ProjectView {
     /// Opens the menu at `position` on the row at `path`, a folder when `folder`, or on the space
-    /// under the rows when `path` is empty.
+    /// under the rows when `path` is empty, and focuses it.
     pub(super) fn open_tree_menu(
         &mut self,
         path: PathBuf,
         folder: bool,
         position: Point<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let folder = if folder {
@@ -64,43 +69,57 @@ impl ProjectView {
         } else {
             path.parent().map(Path::to_path_buf).unwrap_or_default()
         };
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let blurred = cx.on_blur(&focus, window, |this, window, cx| {
+            this.close_tree_menu(window, cx)
+        });
         self.files_panel.menu = Some(TreeMenu {
             position,
             path,
             folder,
             hovered: None,
+            focus,
+            _blurred: blurred,
         });
         cx.notify();
     }
 
-    fn close_tree_menu(&mut self, cx: &mut Context<Self>) {
-        if self.files_panel.menu.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn on_close_tree_menu(
-        &mut self,
-        _: &CloseTreeMenu,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_tree_menu(cx);
-    }
-
-    pub(super) fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the menu, handing the focus back to the project while the menu has it.
+    pub(super) fn close_tree_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.files_panel.menu.take() else {
             return;
         };
-        match menu.items().get(index).map(|(_, _, item)| *item) {
-            Some(Item::NewFile) => self.new_file_in(menu.folder, window, cx),
-            Some(Item::CopyPath) => {
-                let path = menu.path.display().to_string();
-                cx.write_to_clipboard(ClipboardItem::new_string(path));
-            }
-            None => {}
+        if menu.focus.is_focused(window) {
+            window.focus(&self.focus_handle(cx), cx);
         }
         cx.notify();
+    }
+
+    fn on_close_tree_menu(
+        &mut self,
+        _: &CloseTreeMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_tree_menu(window, cx);
+    }
+
+    pub(super) fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.files_panel.menu.as_ref().and_then(|menu| {
+            let item = menu.items().get(index).map(|(_, _, item)| *item)?;
+            Some((item, menu.path.clone(), menu.folder.clone()))
+        }) else {
+            return;
+        };
+        self.close_tree_menu(window, cx);
+        match item {
+            (Item::NewFile, _, folder) => self.new_file_in(folder, window, cx),
+            (Item::CopyPath, path, _) => {
+                let path = path.display().to_string();
+                cx.write_to_clipboard(ClipboardItem::new_string(path));
+            }
+        }
     }
 
     /// The menu at the place it was opened, drawn above every pane.
@@ -111,21 +130,16 @@ impl ProjectView {
             .into_iter()
             .map(|(icon, label, _)| (icon, label));
         let element = ContextMenu::new(items)
+            .position(menu.position)
+            .focus(&menu.focus)
             .hovered(menu.hovered)
             .on_pick(view_callback_with(cx, Self::pick))
-            .on_dismiss(view_callback(cx, |this: &mut Self, _, cx| {
-                this.close_tree_menu(cx)
-            }));
-        Some(
-            deferred(
-                anchored()
-                    .position(menu.position)
-                    .snap_to_window()
-                    .child(element),
-            )
-            .priority(2)
-            .into_any_element(),
-        )
+            .on_dismiss(view_callback(cx, Self::close_tree_menu));
+        let menu = div()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::on_close_tree_menu))
+            .child(element);
+        Some(menu.into_any_element())
     }
 
     /// Opens the menu on the row at `path` with `hovered` filled, as if it had been right-clicked
@@ -137,9 +151,10 @@ impl ProjectView {
         folder: bool,
         position: Point<Pixels>,
         hovered: Option<usize>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_tree_menu(path.into(), folder, position, cx);
+        self.open_tree_menu(path.into(), folder, position, window, cx);
         if let Some(menu) = &mut self.files_panel.menu {
             menu.hovered = hovered;
         }

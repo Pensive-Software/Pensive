@@ -276,12 +276,17 @@ impl ProjectView {
                         .pt_1()
                         .track_scroll(&self.files_panel.tree.scroll),
                     )
-                    .child(self.files_panel.tree.glide.wheel_layer(cx))
+                    .child({
+                        // The menu stays where it opened, so it closes once its row moves.
+                        let close = view_callback(cx, Self::close_tree_menu);
+                        let glide = &self.files_panel.tree.glide;
+                        glide.wheel_layer_then(cx, move |_, window, cx| close(window, cx))
+                    })
                     // A row takes its own right click, so this is the space under the rows.
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            this.open_tree_menu(PathBuf::new(), true, event.position, cx)
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.open_tree_menu(PathBuf::new(), true, event.position, window, cx)
                         }),
                     ),
             )
@@ -416,8 +421,8 @@ impl ProjectView {
                     .hovered(self.files_panel.menu.as_ref().is_some_and(menu_on))
                     .on_secondary_click({
                         let path = path.clone();
-                        view_callback_with(cx, move |this: &mut Self, position, _, cx| {
-                            this.open_tree_menu(path.clone(), folder, position, cx)
+                        view_callback_with(cx, move |this: &mut Self, position, window, cx| {
+                            this.open_tree_menu(path.clone(), folder, position, window, cx)
                         })
                     });
                 let base = match status.and_then(|status| status_color(status, style)) {

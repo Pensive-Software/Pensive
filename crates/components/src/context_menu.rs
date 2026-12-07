@@ -1,9 +1,9 @@
-//! A menu of actions on something right-clicked, each with an icon. The view places it at the
-//! pointer, and it closes on a click outside it.
+//! A menu of actions on something right-clicked, each with an icon, at the pointer and above every
+//! pane. It closes on a click outside it.
 
 use std::rc::Rc;
 
-use gpui::{App, SharedString, Window, prelude::*};
+use gpui::{App, FocusHandle, Pixels, Point, SharedString, Window, anchored, deferred, prelude::*};
 
 use crate::{
     Callback, IconName, callback,
@@ -13,6 +13,8 @@ use crate::{
 #[derive(IntoElement)]
 pub struct ContextMenu {
     items: Vec<(IconName, SharedString)>,
+    position: Option<Point<Pixels>>,
+    focus: Option<FocusHandle>,
     hovered: Option<usize>,
     on_pick: Option<Callback<usize>>,
     on_dismiss: Option<Callback<()>>,
@@ -25,10 +27,25 @@ impl ContextMenu {
                 .into_iter()
                 .map(|(icon, label)| (icon, label.into()))
                 .collect(),
+            position: None,
+            focus: None,
             hovered: None,
             on_pick: None,
             on_dismiss: None,
         }
+    }
+
+    /// Where it opens, in the window, such as where the pointer was. Without one it sits in place,
+    /// as in a gallery.
+    pub fn position(mut self, position: Point<Pixels>) -> Self {
+        self.position = Some(position);
+        self
+    }
+
+    /// The focus it takes while it's open, so its owner's key bindings reach it first.
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
     }
 
     /// Fills the item at `hovered` as if the pointer were on it, for a mock.
@@ -70,7 +87,7 @@ impl RenderOnce for ContextMenu {
             })
             .collect();
         let on_dismiss = self.on_dismiss;
-        menu_surface(
+        let surface = menu_surface(
             rows,
             move |window, cx| {
                 if let Some(handler) = &on_dismiss {
@@ -79,6 +96,18 @@ impl RenderOnce for ContextMenu {
             },
             cx,
         )
+        .when_some(self.focus, |surface, focus| surface.track_focus(&focus));
+        match self.position {
+            Some(position) => deferred(
+                anchored()
+                    .position(position)
+                    .snap_to_window()
+                    .child(surface),
+            )
+            .priority(2)
+            .into_any_element(),
+            None => surface.into_any_element(),
+        }
     }
 }
 

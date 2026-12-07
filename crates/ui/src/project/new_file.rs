@@ -176,6 +176,8 @@ impl ProjectView {
                     .disclosure_space()
                     .leading(FileIcon::file(&name).mono(icons == FileIcons::Mono))
             })
+            // Not the menu for the space under the rows, which a right click would otherwise reach.
+            .on_secondary_click(|_, _, _| {})
             .when_some(self.notice_on(Control::NewFile), |field, notice| {
                 field.below(notices::tooltip(notice))
             });
