@@ -4,13 +4,16 @@ use components::IconName;
 use gpui::{Context, div, prelude::*};
 use model::Notice;
 
-use super::{Control, ProjectView};
+use super::{Control, Panel, ProjectView};
 use crate::view_callback;
 
 impl ProjectView {
-    /// Stashes every uncommitted change, or says there's nothing to stash.
+    /// Stashes every uncommitted change, or says there's nothing to stash. The Changes panel
+    /// shows, since its Stash button reports how it went.
     pub(crate) fn stash(&mut self, cx: &mut Context<Self>) {
-        if self.changes(cx).uncommitted.is_empty() {
+        self.show_panel(Panel::Changes, cx);
+        let read = self.projects.read(cx).changes(&self.worktree);
+        if read.is_some_and(|changes| changes.uncommitted.is_empty()) {
             return self.show_notice(Control::Stash, Notice::hint("Nothing to stash"), cx);
         }
         self.run_git(

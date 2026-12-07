@@ -346,9 +346,7 @@ impl ProjectView {
     /// Shows that `control` isn't wired up yet, as if it had just been used.
     #[cfg(feature = "mocks")]
     pub fn show_not_wired(&mut self, control: Control, cx: &mut Context<Self>) {
-        let notice = Notice::not_wired(control.name());
-        self.notice = Some(ControlNotice::lasting(control, notice));
-        cx.notify();
+        self.show_lasting(control, Notice::not_wired(control.name()), cx);
     }
 
     /// Shows that `control` failed with Git's `error`, as if it had just been used.
@@ -356,8 +354,7 @@ impl ProjectView {
     pub fn show_failure(&mut self, control: Control, error: &str, cx: &mut Context<Self>) {
         let error = anyhow::anyhow!(error.to_owned());
         let notice = Notice::failed(control.failed(), Origin::Git, &error);
-        self.notice = Some(ControlNotice::lasting(control, notice));
-        cx.notify();
+        self.show_lasting(control, notice, cx);
     }
 
     /// Shows `notice` on `control`, as if it had just been used.
@@ -968,12 +965,14 @@ mod tests {
     #[gpui::test]
     async fn a_stash_sets_every_file_aside(cx: &mut TestAppContext) {
         let (view, projects, _, cx) = project_window(cx).await;
+        view.update(cx, |view, _| assert!(view.selected.is_some()));
 
         view.update(cx, |view, cx| view.stash(cx));
         cx.run_until_parked();
         let stashed = changes(&projects, cx);
         assert!(stashed.uncommitted.is_empty());
         assert_eq!(stashed.stashes.len(), 1);
+        view.update(cx, |view, _| assert_eq!(view.selected, None));
         view.update(cx, |view, cx| {
             view.stash(cx);
             let shown = view.notice.as_ref().unwrap();
