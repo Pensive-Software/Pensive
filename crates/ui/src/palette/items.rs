@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use components::{IconName, KeyHint, Leading, PaletteEntry, TrailingText};
 use gpui::SharedString;
-use model::{Checkout, Project, Work, WorkKind};
+use model::{Branch, Checkout, Project, Work, WorkKind};
 use settings::ControlState;
 
 use crate::{age::age, fuzzy::Fuzzy, setting_control::setting_control};
@@ -12,6 +12,7 @@ use crate::{age::age, fuzzy::Fuzzy, setting_control::setting_control};
 use super::{
     Action, Confirm, ConfirmSecondary, Keyword,
     commands::Command,
+    merges::MergeFrom,
     results::{Item, Query, SettingRow, kbd},
     worktrees::FreeBranch,
 };
@@ -27,6 +28,8 @@ pub(super) enum Candidate<'a> {
     Setting(&'a SettingRow),
     /// A branch a new worktree can check out.
     FreeBranch(FreeBranch<'a>),
+    /// A branch to merge into the window's.
+    MergeFrom(MergeFrom<'a>),
 }
 
 impl Candidate<'_> {
@@ -37,6 +40,7 @@ impl Candidate<'_> {
             Self::Command(command) => &command.name,
             Self::Setting(row) => row.setting.name(),
             Self::FreeBranch(branch) => branch.label(),
+            Self::MergeFrom(branch) => branch.label(),
         }
     }
 
@@ -71,6 +75,7 @@ impl Candidate<'_> {
             }
             Self::Setting(row) => setting_item(query, row, matches),
             Self::FreeBranch(branch) => branch.item(query, matches),
+            Self::MergeFrom(branch) => branch.item(query, matches),
         }
     }
 }
@@ -99,6 +104,24 @@ pub(super) fn rank<'a>(
         .into_iter()
         .map(|(_, candidate, ranges)| candidate.item(query, ranges))
         .collect()
+}
+
+/// A local or remote branch, with its last commit's age.
+pub(super) fn branch_entry(
+    query: &Query,
+    branch: &Branch,
+    remote: bool,
+    matches: Vec<Range<usize>>,
+) -> PaletteEntry {
+    let icon = match remote {
+        true => IconName::Cloud,
+        false => IconName::GitBranch,
+    };
+    PaletteEntry::new(branch.name.clone())
+        .icon(icon)
+        .code()
+        .matches(matches)
+        .when(age(query.projects.now(), branch.last_commit))
 }
 
 fn open_hints(query: &Query, verb: &str) -> Vec<KeyHint> {

@@ -101,6 +101,23 @@ pub trait GitBackend: Send + Sync + Debug {
         folder: &Path,
         checkout: &Checkout,
     ) -> Result<()>;
+
+    /// Merges the local or remote branch `branch` into the worktree's, committing the merge with
+    /// Git's message unless it stops on conflicts, which it leaves to resolve. Git refuses when
+    /// uncommitted changes would be overwritten, and while a merge is left to finish.
+    fn merge(&self, worktree: &Path, trust: Trust, branch: &str) -> Result<Merged>;
+
+    /// Puts the worktree back as it was before the merge left to finish. Fails with none.
+    fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()>;
+}
+
+/// How a merge went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Merged {
+    /// Committed, or there was nothing to merge.
+    Done,
+    /// Stopped on conflicts, with the merge left to finish.
+    Conflicted,
 }
 
 /// The branch to check out.

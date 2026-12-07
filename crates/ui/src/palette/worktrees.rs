@@ -8,10 +8,9 @@ use model::{Branch, Checkout, Project, ProjectId};
 
 use super::{
     Action, Confirm, ConfirmSecondary, CreateBranch,
-    items::{Candidate, rank},
+    items::{Candidate, branch_entry, rank},
     results::{Item, Query, Results, Section, kbd, section},
 };
-use crate::age::age;
 
 /// A branch with no worktree, local or on a remote, and the folder its worktree would get.
 pub(super) struct FreeBranch<'a> {
@@ -36,16 +35,8 @@ impl FreeBranch<'_> {
             },
             false => Checkout::Existing(self.branch.name.clone()),
         };
-        let icon = match self.remote {
-            true => IconName::Cloud,
-            false => IconName::GitBranch,
-        };
-        let entry = PaletteEntry::new(self.branch.name.clone())
-            .icon(icon)
-            .code()
-            .matches(matches)
+        let entry = branch_entry(query, self.branch, self.remote, matches)
             .detail(query.desktop.shown(&self.folder))
-            .when(age(query.projects.now(), self.branch.last_commit))
             .hints(create_hints(query));
         add(entry, self.project, self.folder, checkout)
     }
@@ -128,11 +119,10 @@ fn create_rows(query: &Query, project: &Project) -> Vec<Item> {
     if name.is_empty() || taken {
         return Vec::new();
     }
-    let worktree = query.worktree.unwrap_or(&project.repository.root);
     let folder = project
         .repository
         .worktree_folder(name, query.worktree_parent);
-    let here = query.projects.branch(project.id, worktree);
+    let here = query.branch();
     let from_here = PaletteEntry::new("From this branch")
         .icon(IconName::Plus)
         .detail(here.cloned().unwrap_or_else(|| "Detached".into()))
@@ -143,7 +133,10 @@ fn create_rows(query: &Query, project: &Project) -> Vec<Item> {
         folder.clone(),
         Checkout::New(name.to_owned().into()),
     )];
-    let base = query.projects.changes(worktree).and_then(|changes| {
+    let changes = query
+        .shown_worktree()
+        .and_then(|it| query.projects.changes(it));
+    let base = changes.and_then(|changes| {
         let remote = changes.upstream.as_ref().map_or("origin", |it| &it.remote);
         let base = changes.base.as_ref()?;
         project.repository.base_start(&base.branch, remote)

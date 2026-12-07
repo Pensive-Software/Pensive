@@ -7,10 +7,10 @@ use std::{
 
 use anyhow::Result;
 use futures::channel::oneshot;
-use gpui::{Context, Task};
+use gpui::{Context, SharedString, Task};
 
 use super::{ProjectId, Projects, Trust, WorktreeState};
-use crate::{Checkout, GitBackend, Load};
+use crate::{Checkout, GitBackend, Load, Merged};
 
 impl WorktreeState {
     /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
@@ -180,16 +180,42 @@ impl Projects {
         })
     }
 
+    /// Merges the local or remote branch `branch` into `worktree`'s. Stopping on conflicts isn't
+    /// a failure: the changes then show the merge left to finish.
+    pub fn merge(
+        &mut self,
+        worktree: &Path,
+        branch: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Merged>> {
+        self.write(
+            worktree,
+            "Couldn't merge",
+            cx,
+            move |git, worktree, trust| git.merge(worktree, trust, &branch),
+        )
+    }
+
+    /// Puts `worktree` back as it was before the merge left to finish.
+    pub fn abort_merge(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(
+            worktree,
+            "Couldn't abort the merge",
+            cx,
+            |git, worktree, trust| git.abort_merge(worktree, trust),
+        )
+    }
+
     /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
     /// made, then reads the changes again whether or not Git accepted it. A failure is reported
     /// under `title` and returned.
-    fn write(
+    fn write<T: Send + 'static>(
         &mut self,
         worktree: &Path,
         title: &'static str,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<()> + Send + 'static,
-    ) -> Task<Result<()>> {
+        work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
+    ) -> Task<Result<T>> {
         let (done, written) = oneshot::channel();
         let worktree = worktree.to_path_buf();
         self.writes.push(

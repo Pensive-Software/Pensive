@@ -11,6 +11,7 @@ use super::{
     Action, Confirm, ConfirmSecondary, CreateBranch, Keyword, Tab,
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
+    merges,
     options::days_label,
     worktrees,
 };
@@ -43,6 +44,33 @@ impl Query<'_> {
     /// The keys bound to `action`, or none when nothing binds it.
     pub fn keys(&self, action: &dyn gpui::Action) -> Option<SharedString> {
         crate::shortcut::shortcut_in(self.keymap, action)
+    }
+
+    /// The worktree this window shows, or else the current project's root.
+    pub fn shown_worktree(&self) -> Option<&Path> {
+        let root = || {
+            Some(
+                self.projects
+                    .project(self.current?)?
+                    .repository
+                    .root
+                    .as_path(),
+            )
+        };
+        self.worktree.or_else(root)
+    }
+
+    /// The branch checked out in the worktree this window shows.
+    pub fn branch(&self) -> Option<&SharedString> {
+        self.projects.branch(self.current?, self.shown_worktree()?)
+    }
+
+    /// Whether the worktree this window shows has a merge left to finish.
+    fn merging(&self) -> bool {
+        let changes = self
+            .shown_worktree()
+            .and_then(|it| self.projects.changes(it));
+        changes.is_some_and(|changes| changes.merging.is_some())
     }
 
     /// A hint that the keys bound to `action` do `label`, unless nothing binds them.
@@ -106,6 +134,7 @@ pub(crate) fn results(query: &Query) -> Results {
         ),
         (Some(Keyword::Setting), _) => setting_results(query),
         (Some(Keyword::Worktree), _) => worktrees::results(query),
+        (Some(Keyword::Merge), _) => merges::results(query),
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -462,12 +491,7 @@ fn clone(query: &Query, repo: Repo) -> Results {
 }
 
 fn available_commands(query: &Query) -> Vec<(Listed, Command)> {
-    commands(
-        query
-            .current
-            .and_then(|current| query.projects.current_branch(current)),
-        query.keymap,
-    )
+    commands(query.branch(), query.merging(), query.keymap)
 }
 
 /// `entry` showing `keys` at its end, when there are some.
@@ -690,6 +714,54 @@ mod tests {
             )),
             "offered to create a branch that exists"
         );
+    }
+
+    #[test]
+    fn the_merge_keyword_lists_every_other_local_branch_then_the_remote_ones() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Merge;
+        let results = results(&query(&projects, Tab::All, Some(&keyword), ""));
+        assert_eq!(
+            results.sections[0].aside.as_deref(),
+            Some("Into feat/command-palette")
+        );
+        let merged: Vec<_> = results
+            .into_items()
+            .map(|item| match item.action {
+                Action::Merge { project, branch } => (project, branch.to_string()),
+                action => panic!("{action:?} isn't a merge"),
+            })
+            .collect();
+        let from = |branch: &str| (PENSIVE, branch.to_string());
+        assert_eq!(
+            merged,
+            [
+                from("master"),
+                from("origin/master"),
+                from("origin/feat/command-palette"),
+                from("origin/morgan/devtools-panel"),
+            ]
+        );
+    }
+
+    #[test]
+    fn abort_merge_takes_merges_place_while_a_merge_is_left_to_finish() {
+        let projects = fixtures::projects();
+        let actions = |current| -> Vec<Action> {
+            let query = Query {
+                current: Some(current),
+                ..query(&projects, Tab::Commands, None, "")
+            };
+            results(&query)
+                .into_items()
+                .map(|item| item.action)
+                .collect()
+        };
+        let merge = Action::Narrow(Keyword::Merge);
+        assert!(actions(PENSIVE).contains(&merge));
+        assert!(!actions(PENSIVE).contains(&Action::AbortMerge));
+        assert!(actions(HARBOR).contains(&Action::AbortMerge));
+        assert!(!actions(HARBOR).contains(&merge));
     }
 
     #[test]

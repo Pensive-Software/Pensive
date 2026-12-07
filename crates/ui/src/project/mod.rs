@@ -23,12 +23,12 @@ use std::{
 
 use components::{IconName, Rail, RailItem};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
-    Window, actions, deferred, div, prelude::*,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
+    Subscription, Task, Window, actions, deferred, div, prelude::*,
 };
 use model::{
-    Changes, Checkout, FileChange, FileKey, Load, Notice, Origin, ProjectId, Projects, Source,
-    Staging, WorktreeFiles,
+    Changes, Checkout, FileChange, FileKey, Load, Merged, Notice, Notices, Origin, ProjectId,
+    Projects, Severity, Source, Staging, WorktreeFiles,
 };
 use strum::VariantArray;
 use theme::Dp;
@@ -708,6 +708,62 @@ impl ProjectView {
             }
         })
         .detach();
+    }
+
+    /// Merges `branch` into the worktree's. Stopping on conflicts leaves them to resolve, with
+    /// Git's message for the merge in place of an empty commit message.
+    pub(crate) fn merge(&mut self, branch: SharedString, cx: &mut Context<Self>) {
+        if !self.trusted_or_ask(cx) {
+            return;
+        }
+        let worktree = self.worktree.clone();
+        let merge = self
+            .projects
+            .update(cx, |projects, cx| projects.merge(&worktree, branch, cx));
+        cx.spawn(async move |this, cx| {
+            if merge.await.ok() != Some(Merged::Conflicted) {
+                return;
+            }
+            this.update(cx, |this, cx| this.merge_stopped(cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Says how many conflicts the merge stopped on, and offers Git's message to commit it with.
+    pub(crate) fn merge_stopped(&mut self, cx: &mut Context<Self>) {
+        let changes = self.changes(cx);
+        let Some(merging) = changes.merging.clone() else {
+            return;
+        };
+        let conflicts = changes.conflicted_count();
+        Notices::post(
+            Notice {
+                severity: Severity::Warning,
+                origin: Origin::Git,
+                title: match conflicts {
+                    1 => "Merge stopped on 1 conflict".into(),
+                    conflicts => format!("Merge stopped on {conflicts} conflicts").into(),
+                },
+                detail: Some("Fix the conflicted files, then commit".into()),
+            },
+            cx,
+        );
+        self.message.update(cx, |message, cx| {
+            if message.text().is_empty() {
+                message.set_text(merging.message.to_string(), cx);
+            }
+        });
+    }
+
+    /// Puts the worktree back as it was before the merge left to finish.
+    pub(crate) fn abort_merge(&mut self, cx: &mut Context<Self>) {
+        if !self.trusted_or_ask(cx) {
+            return;
+        }
+        let worktree = self.worktree.clone();
+        self.projects
+            .update(cx, |projects, cx| projects.abort_merge(&worktree, cx))
+            .detach();
     }
 
     /// Shows the Changes panel with the commit message focused, as the palette's Commit does.

@@ -13,7 +13,7 @@ use gpui::SharedString;
 use super::changes;
 use crate::{
     Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus,
-    FileVersions, FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source,
+    FileVersions, FixtureGap, GitBackend, Merged, PROJECT_FILE, PROJECT_THEMES, Repository, Source,
     TomlFile, Trust, Upstream, Version, Worktree, WorktreeFiles,
 };
 
@@ -66,6 +66,8 @@ pub struct FakeGit {
     pushed: Mutex<HashMap<PathBuf, HashSet<SharedString>>>,
     /// Main worktrees pulled since their samples, which leaves them behind by nothing.
     pulled: Mutex<HashSet<PathBuf>>,
+    /// Main worktrees whose sample merge was aborted or committed.
+    merge_ended: Mutex<HashSet<PathBuf>>,
     /// Project ids kept in each repository's Git config, by its root.
     project_ids: Mutex<HashMap<PathBuf, String>>,
     /// The read that fails, as Git does in a broken repository, if any.
@@ -107,6 +109,7 @@ impl Default for FakeGit {
             uncommitted: Mutex::default(),
             pushed: Mutex::default(),
             pulled: Mutex::default(),
+            merge_ended: Mutex::default(),
             project_ids: Mutex::default(),
             failing: Mutex::default(),
             read_with: Mutex::default(),
@@ -200,14 +203,18 @@ impl FakeGit {
         Ok(repository)
     }
 
-    /// Refuses, as Git does, to change branch while a merge is left to finish.
+    /// Refuses, as Git does, to change branch or merge while a merge is left to finish.
     fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
         let changes = self.changes(worktree, Trust::Trusted, 0, None)?;
-        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
-        if changes.uncommitted.iter().any(conflicted) {
+        if changes.merging.is_some() {
             bail!("a merge is left to finish");
         }
         Ok(())
+    }
+
+    fn end_merge(&self, worktree: &Path) {
+        let ended = &mut self.merge_ended.lock().expect("not poisoned");
+        ended.insert(worktree.to_path_buf());
     }
 
     /// The versions of the file at `path` in the commit with `sha`, if it was made here, with
@@ -308,6 +315,14 @@ impl GitBackend for FakeGit {
             && let Some(upstream) = &mut changes.upstream
         {
             upstream.behind = 0;
+        }
+        if self
+            .merge_ended
+            .lock()
+            .expect("not poisoned")
+            .contains(worktree)
+        {
+            changes.merging = None;
         }
         // Git lists an unstaged rename as its old path deleted and its new path untracked. This
         // keeps it one renamed file.
@@ -516,7 +531,8 @@ impl GitBackend for FakeGit {
         self.uncommitted
             .lock()
             .expect("not poisoned")
-            .insert(worktree, left);
+            .insert(worktree.clone(), left);
+        self.end_merge(&worktree);
         Ok(())
     }
 
@@ -528,11 +544,8 @@ impl GitBackend for FakeGit {
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
+        self.refuse_mid_merge(worktree)?;
         let changes = self.changes(worktree, trust, 0, None)?;
-        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
-        if changes.uncommitted.iter().any(conflicted) {
-            bail!("a merge is left to finish");
-        }
         if changes.upstream.is_none() {
             bail!("the branch has no upstream to pull from");
         }
@@ -568,6 +581,43 @@ impl GitBackend for FakeGit {
         let here = here.expect("the sample has the worktree");
         let branch = repository.branch_for(checkout, worktree, true)?;
         repository.worktrees[here].branch = Some(branch);
+        Ok(())
+    }
+
+    /// The samples share one history, so a merge has nothing to bring in.
+    fn merge(&self, worktree: &Path, trust: Trust, branch: &str) -> Result<Merged> {
+        trust.allow_write()?;
+        self.refuse_mid_merge(worktree)?;
+        let repository = self.sample(worktree)?;
+        let mut branches = repository
+            .branches
+            .iter()
+            .chain(&repository.remote_branches);
+        if !branches.any(|it| it.name == branch) {
+            bail!("merge: {branch} - not something we can merge");
+        }
+        Ok(Merged::Done)
+    }
+
+    /// Drops the sample merge's conflicted files, as if they came with it.
+    fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        trust.allow_write()?;
+        let changes = self.changes(worktree, trust, 0, None)?;
+        if changes.merging.is_none() {
+            bail!("there is no merge to abort (MERGE_HEAD missing)");
+        }
+        let conflicted = |file: &FileChange| file.status() == FileStatus::Conflicted;
+        let left = changes
+            .uncommitted
+            .into_iter()
+            .filter(|file| !conflicted(file));
+        let left = left.collect();
+        let worktree = worktree.to_path_buf();
+        self.uncommitted
+            .lock()
+            .expect("not poisoned")
+            .insert(worktree.clone(), left);
+        self.end_merge(&worktree);
         Ok(())
     }
 

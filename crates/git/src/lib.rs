@@ -6,6 +6,7 @@ mod command;
 mod commit;
 mod files;
 mod find;
+mod merge;
 mod parse;
 mod remote;
 mod repo_config;
@@ -20,8 +21,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, TomlFile,
-    Trust, Version, Worktree, WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, Repository,
+    TomlFile, Trust, Version, Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -173,6 +174,14 @@ impl GitBackend for GitCli {
         checkout: &Checkout,
     ) -> Result<()> {
         checkout::add_worktree(&self.writing(worktree, trust)?, folder, checkout)
+    }
+
+    fn merge(&self, worktree: &Path, trust: Trust, branch: &str) -> Result<Merged> {
+        merge::merge(&self.writing(worktree, trust)?, branch)
+    }
+
+    fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        merge::abort(&self.writing(worktree, trust)?)
     }
 }
 
@@ -450,6 +459,39 @@ mod tests {
             !upstream.unwrap().status.success(),
             "feat tracks origin/feat"
         );
+    }
+
+    #[test]
+    fn a_merge_stopped_on_a_conflict_is_aborted_or_finished_by_a_commit() {
+        let repo = Repo::new();
+        repo.write("a.rs", "a\n");
+        repo.commit_all("first");
+        repo.run(&["checkout", "-q", "-b", "side"]);
+        repo.write("a.rs", "side\n");
+        repo.commit_all("on side");
+        repo.run(&["checkout", "-q", "main"]);
+        repo.write("a.rs", "main\n");
+        repo.commit_all("on main");
+        let (cli, path) = (GitCli::from_env(), repo.path());
+        let merge = || cli.merge(&path, Trust::Trusted, "side").unwrap();
+
+        assert_eq!(merge(), Merged::Conflicted);
+        let changes = repo.changes();
+        let merging = changes.merging.as_ref().unwrap();
+        assert_eq!(merging.from, "side");
+        assert_eq!(merging.message, "Merge branch 'side'");
+        assert_eq!(changes.conflicted_count(), 1);
+        cli.abort_merge(&path, Trust::Trusted).unwrap();
+        assert_eq!(repo.changes().merging, None);
+        assert_eq!(fs::read_to_string(path.join("a.rs")).unwrap(), "main\n");
+
+        assert_eq!(merge(), Merged::Conflicted);
+        repo.write("a.rs", "both\n");
+        repo.set_staged(&[PathBuf::from("a.rs")], true).unwrap();
+        cli.commit(&path, Trust::Trusted, "Merge branch 'side'")
+            .unwrap();
+        assert_eq!(repo.changes().merging, None);
+        assert_eq!(repo.rev_parse("HEAD^2"), repo.rev_parse("side"));
     }
 
     #[test]

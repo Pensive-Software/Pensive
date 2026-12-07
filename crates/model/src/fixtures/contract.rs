@@ -11,8 +11,8 @@ use text::{Rope, SourceId, SourceStamp, TextSnapshot};
 
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
-    FileVersions, GitBackend, LanguageServerBackend, RecentBackend, RecentProject, SessionFile,
-    Source, Staging, Started, TokenRole, TomlFile, Trust, Version,
+    FileVersions, GitBackend, LanguageServerBackend, Merged, RecentBackend, RecentProject,
+    SessionFile, Source, Staging, Started, TokenRole, TomlFile, Trust, Version,
 };
 use Trust::{Restricted, Trusted};
 
@@ -20,7 +20,8 @@ use Trust::{Restricted, Trusted};
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
 /// is one. Its repository needs a remote to push to. The checks write a file, change what's
-/// staged, commit, push, create and switch branches, and add worktrees beside the repository.
+/// staged, commit, push, create and switch branches, add worktrees beside the repository, and
+/// merge, aborting a merge left to finish.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     every_worktree_reads_the_project_id(backend, worktree);
@@ -36,6 +37,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
     a_worktree_is_added_with_its_branch(backend, worktree);
+    a_merge_left_to_finish_is_aborted_and_a_merge_of_nothing_new_is_done(backend, worktree);
     // Last, as the files it writes stay.
     a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
@@ -362,6 +364,14 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
             backend.check_out(worktree, Restricted, &branch),
         ),
         (
+            "merging",
+            backend.merge(worktree, Restricted, "restricted").map(drop),
+        ),
+        (
+            "aborting a merge",
+            backend.abort_merge(worktree, Restricted),
+        ),
+        (
             "adding a worktree",
             backend.add_worktree(worktree, Restricted, &before.2.join("restricted"), &branch),
         ),
@@ -604,6 +614,38 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
         .expect("a branch is free");
     add(&Checkout::Existing(free.name.clone())).unwrap();
     assert_eq!(listed(&folder(&free.name)), Some(free.name.clone()));
+}
+
+/// While a merge is left to finish, another is refused, and aborting it leaves no conflict.
+/// Merging the branch the worktree is on brings nothing in, so it's done with no merge left, and
+/// aborting then fails.
+fn a_merge_left_to_finish_is_aborted_and_a_merge_of_nothing_new_is_done(
+    backend: &dyn GitBackend,
+    worktree: &Path,
+) {
+    let changes = || backend.changes(worktree, Trusted, 0, None).unwrap();
+    let repository = backend.repository(worktree, Trusted).unwrap();
+    let own = repository.worktrees[0].branch.clone();
+    let own = own.expect("the worktree is on a branch");
+    if changes().merging.is_some() {
+        assert!(
+            backend.merge(worktree, Trusted, &own).is_err(),
+            "merged with a merge left to finish"
+        );
+        backend.abort_merge(worktree, Trusted).unwrap();
+        let aborted = changes();
+        assert_eq!(aborted.merging, None);
+        assert_eq!(aborted.conflicted_count(), 0);
+    }
+    assert_eq!(
+        backend.merge(worktree, Trusted, &own).unwrap(),
+        Merged::Done
+    );
+    assert_eq!(changes().merging, None);
+    assert!(
+        backend.abort_merge(worktree, Trusted).is_err(),
+        "aborted a merge that wasn't there"
+    );
 }
 
 /// Both versions of `file`, checked against its status: a new file has no old version, a deleted

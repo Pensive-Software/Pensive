@@ -33,9 +33,10 @@ pub(crate) enum Listed {
 }
 
 /// The commands available with this project open, or on the landing screen without one. Most
-/// answer with a notice until their feature lands.
+/// answer with a notice until their feature lands. While `merging`, Merge gives way to Abort.
 pub(crate) fn commands(
     current_branch: Option<&SharedString>,
+    merging: bool,
     keymap: &Keymap,
 ) -> Vec<(Listed, Command)> {
     let command = |icon, name: &str, keys: Option<&dyn gpui::Action>, group, action| Command {
@@ -60,13 +61,22 @@ pub(crate) fn commands(
             ),
             (
                 Listed::Project,
-                command(
-                    IconName::GitMerge,
-                    &format!("Merge into {branch}…"),
-                    None,
-                    "Git",
-                    Action::NotWired("Merge"),
-                ),
+                match merging {
+                    false => command(
+                        IconName::GitMerge,
+                        &format!("Merge into {branch}…"),
+                        None,
+                        "Git",
+                        Action::Narrow(Keyword::Merge),
+                    ),
+                    true => command(
+                        IconName::RotateCcw,
+                        "Abort merge",
+                        None,
+                        "Git",
+                        Action::AbortMerge,
+                    ),
+                },
             ),
             (
                 Listed::Tab,
@@ -195,7 +205,7 @@ mod tests {
         crate::test_support::init(cx);
         let keymap = cx.update(|cx| cx.key_bindings());
         let keymap = keymap.borrow();
-        let commands = commands(Some(&"main".into()), &keymap);
+        let commands = commands(Some(&"main".into()), false, &keymap);
         let kbd = |name: &str| {
             let (_, command) = commands.iter().find(|(_, it)| it.name == name).unwrap();
             command.kbd.clone()

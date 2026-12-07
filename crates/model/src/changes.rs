@@ -156,6 +156,15 @@ pub struct Base {
     pub named: bool,
 }
 
+/// A merge Git stopped partway through, which a commit finishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merging {
+    /// What's being merged in, as Git's message names it.
+    pub from: SharedString,
+    /// Git's message for the merge commit.
+    pub message: SharedString,
+}
+
 /// The remote branch this one tracks.
 #[derive(Clone, Debug)]
 pub struct Upstream {
@@ -178,6 +187,8 @@ pub struct Changes {
     /// The base's commits from where the branch started, newest first, as many as were asked
     /// for.
     pub earlier: Vec<Commit>,
+    /// The merge left to finish, if any.
+    pub merging: Option<Merging>,
 }
 
 impl Changes {
@@ -189,6 +200,12 @@ impl Changes {
     /// How many commits the upstream doesn't have yet.
     pub fn ahead_of_upstream(&self) -> usize {
         self.commits.iter().filter(|commit| !commit.pushed).count()
+    }
+
+    /// Files with a conflict left to resolve.
+    pub fn conflicted_count(&self) -> usize {
+        let conflicted = |file: &&FileChange| file.status() == FileStatus::Conflicted;
+        self.uncommitted.iter().filter(conflicted).count()
     }
 
     /// Files with at least part of their change staged.
