@@ -2,7 +2,7 @@
 //! otherwise over the project, or over Settings in place of either, with the command palette over
 //! them when Ctrl K opens it.
 
-mod cloning;
+mod making;
 mod mock_mode;
 #[cfg(feature = "mocks")]
 mod mocks;
@@ -31,7 +31,7 @@ use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 use window::open_beside;
 
-use self::cloning::{CloneActivity, Cloning};
+use self::making::{Cloning, Made};
 pub use window::open_window;
 
 #[cfg(feature = "mocks")]
@@ -101,7 +101,7 @@ pub struct Pensive {
     notices: Entity<NoticeOverlay>,
     run_notice: ControlNotice<RunControl>,
     cloning: Option<Cloning>,
-    clone_notice: ControlNotice<CloneActivity>,
+    made_notice: ControlNotice<Made>,
     /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
     trust_focus: FocusHandle,
     /// Set while the window shows the mock browser, or a mock opened from it.
@@ -194,7 +194,7 @@ impl Pensive {
             notices,
             run_notice: ControlNotice::default(),
             cloning: None,
-            clone_notice: ControlNotice::default(),
+            made_notice: ControlNotice::default(),
             trust_focus: cx.focus_handle(),
             #[cfg(feature = "mocks")]
             mocks: None,
@@ -585,7 +585,9 @@ impl Pensive {
                         .update(cx, |view, cx| view.jump_to_place(place, cx));
                 }
             }
-            PaletteEvent::Clone(ref request) => self.clone_repository(request.clone(), window, cx),
+            PaletteEvent::MakeRepository(ref request) => {
+                self.make_repository(request.clone(), window, cx)
+            }
             PaletteEvent::OpenFolder => {
                 self.close_palette(window, cx);
                 self.open_folder(window, cx);
@@ -670,7 +672,7 @@ impl Pensive {
         let (errors, warnings, list_open) = self.notices.read(cx).badge(cx);
         let settings_open = self.settings.is_some();
         let title_bar = TitleBar::new(project)
-            .when_some(self.clone_activity(), TitleBar::activity)
+            .when_some(self.made_activity(), TitleBar::activity)
             .controls(draws_window_controls(window))
             .notices(errors, warnings, list_open)
             .errors_reported(self.notices.read(cx).errors_reported(cx))

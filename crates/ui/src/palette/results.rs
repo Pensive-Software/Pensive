@@ -1,6 +1,9 @@
 //! What the palette lists for a query: the sections, their rows, and what each row does.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
@@ -8,7 +11,7 @@ use model::{Checkout, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState, Scope};
 
 use super::{
-    Action, CloneRequest, Confirm, ConfirmSecondary, CreateBranch, Keyword, Tab,
+    Action, Confirm, ConfirmSecondary, CreateBranch, Keyword, NewRepository, Tab,
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
     options::days_label,
@@ -111,6 +114,7 @@ pub(crate) fn results(query: &Query) -> Results {
                 sections: Vec::new(),
             },
         },
+        (Some(Keyword::New), _) => new_repository(query),
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -430,14 +434,71 @@ fn commands_tab(query: &Query) -> Results {
     }
 }
 
+/// A row that makes a repository named for the query, or why the query can't name one.
+fn new_repository(query: &Query) -> Results {
+    let name = query.text.trim();
+    let into = |name: &str| match query.projects_folder {
+        Some(folder) => format!("in {}/{name}", folder.shown),
+        None => "in a folder you pick".into(),
+    };
+    let empty = |title: &str, detail: String| Results {
+        empty: Some((title.to_string().into(), detail.into())),
+        sections: Vec::new(),
+    };
+    if name.is_empty() {
+        let detail = match query.projects_folder {
+            Some(folder) => format!("Pensive makes a folder with that name in {}", folder.shown),
+            None => "Pensive makes a folder with that name in one you pick".into(),
+        };
+        return empty("Name the new repository", detail);
+    }
+    // One plain folder name, which rules out . and .., and a drive such as C: on Windows. A \\
+    // separates folders on Windows, so it's refused everywhere for the same name to work there.
+    let mut parts = Path::new(name).components();
+    let plain = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    if !plain || name.contains(['/', '\\', ':']) {
+        return empty(
+            "That can't be a folder's name",
+            "A name can't be . or .., or have /, \\ or : in it".into(),
+        );
+    }
+    let request = |into: Option<PathBuf>| {
+        Action::MakeRepository(NewRepository {
+            url: None,
+            name: name.to_string(),
+            into,
+        })
+    };
+    let create = Item {
+        entry: PaletteEntry::new(format!("Create {name}"))
+            .icon(IconName::Plus)
+            .detail(into(name))
+            .hints(
+                [
+                    query.hint(&Confirm, "Create"),
+                    query.hint(&ConfirmSecondary, "Create in…"),
+                ]
+                .into_iter()
+                .flatten(),
+            ),
+        action: request(query.projects_folder.map(|folder| folder.path.clone())),
+        secondary: request(None),
+        narrow: None,
+    };
+    one_section("New repository", vec![create])
+}
+
 fn clone(query: &Query, repo: Repo) -> Results {
     let detail = match query.projects_folder {
         Some(folder) => format!("into {}/{}", folder.shown, repo.name),
         None => "into a folder you pick".into(),
     };
     let request = |into: Option<PathBuf>| {
-        Action::Clone(CloneRequest {
-            url: repo.url.clone(),
+        Action::MakeRepository(NewRepository {
+            url: Some(repo.url.clone()),
             name: repo.name.clone(),
             into,
         })
@@ -580,14 +641,45 @@ mod tests {
         };
         let clone = results(&query).into_items().next().unwrap();
         let request = |into: Option<&str>| {
-            Action::Clone(CloneRequest {
-                url: url.into(),
+            Action::MakeRepository(NewRepository {
+                url: Some(url.into()),
                 name: "zed".into(),
                 into: into.map(PathBuf::from),
             })
         };
         assert_eq!(clone.action, request(Some("/home/you/Projects")));
         assert_eq!(clone.secondary, request(None));
+    }
+
+    #[test]
+    fn the_new_keyword_makes_a_repository_named_for_the_query() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::New;
+        let folder = ProjectsFolder {
+            path: "/home/you/Projects".into(),
+            shown: "~/Projects".into(),
+        };
+        let typed = |text| {
+            let query = Query {
+                projects_folder: Some(&folder),
+                ..query(&projects, Tab::All, Some(&keyword), text)
+            };
+            results(&query)
+        };
+        assert!(typed("").empty.is_some());
+        assert!(typed("docs/site").empty.is_some());
+        assert!(typed("..").empty.is_some());
+        assert!(typed("C:docs").empty.is_some());
+        let create = typed(" lantern-docs ").into_items().next().unwrap();
+        let request = |into: Option<&str>| {
+            Action::MakeRepository(NewRepository {
+                url: None,
+                name: "lantern-docs".into(),
+                into: into.map(PathBuf::from),
+            })
+        };
+        assert_eq!(create.action, request(Some("/home/you/Projects")));
+        assert_eq!(create.secondary, request(None));
     }
 
     #[test]

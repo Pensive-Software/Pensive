@@ -18,6 +18,14 @@ use crate::{
     palette::{Keyword, PaletteView, Tab},
 };
 
+/// Makes ~ the home folder, where the samples live, so the Projects folder is beside them.
+fn home_with_the_samples(cx: &mut App) {
+    cx.set_global(model::Desktop {
+        home: Some("~".into()),
+        ..model::Desktop::default()
+    });
+}
+
 /// A window on the sample projects, with the palette open on `tab` and set up by `setup`.
 fn window(
     project: Option<ProjectId>,
@@ -156,11 +164,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
             )
         }),
         mock_window::mock("root", "clone", |w, cx| {
-            // The samples live under ~, so the Projects folder does too.
-            cx.set_global(model::Desktop {
-                home: Some("~".into()),
-                ..model::Desktop::default()
-            });
+            home_with_the_samples(cx);
             window(
                 Some(PENSIVE),
                 Some(Tab::All),
@@ -200,6 +204,36 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 'https://github.com': terminal prompts disabled";
             let url = "https://github.com/zed-industries/zed.git";
             view.update(cx, |pensive, _| pensive.show_clone_failed(url, error));
+            view.into()
+        }),
+        mock_window::mock("root", "new_keyword", |w, cx| {
+            home_with_the_samples(cx);
+            window(
+                Some(PENSIVE),
+                Some(Tab::All),
+                |palette, cx| palette.set_keyword(Some(Keyword::New), cx),
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "new_named", |w, cx| {
+            home_with_the_samples(cx);
+            window(
+                Some(PENSIVE),
+                Some(Tab::All),
+                |palette, cx| {
+                    palette.set_keyword(Some(Keyword::New), cx);
+                    palette.set_query("lantern-docs", cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "create_failed", |w, cx| {
+            let view = mock_window::pensive(Some(PENSIVE), w, cx);
+            let path = std::path::Path::new("~/Projects/lantern-docs");
+            let error = "~/Projects/lantern-docs already has files in it";
+            view.update(cx, |pensive, _| pensive.show_create_failed(path, error));
             view.into()
         }),
         mock_window::mock("root", "settings", |w, cx| {

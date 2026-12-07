@@ -68,6 +68,13 @@ impl<C: Copy + PartialEq> ControlNotice<C> {
             .map(|shown| &shown.notice)
     }
 
+    /// The control a notice is on, and the notice.
+    pub(crate) fn shown(&self) -> Option<(C, &Notice)> {
+        self.shown
+            .as_ref()
+            .map(|shown| (shown.control, &shown.notice))
+    }
+
     /// The tone `control` shows: its notice's, or neutral with none on it.
     pub(crate) fn tone(&self, control: C) -> Tone {
         self.on(control)
