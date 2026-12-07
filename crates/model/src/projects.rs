@@ -284,6 +284,34 @@ impl Projects {
         })
     }
 
+    /// Creates an empty file at `path` in `worktree` off the UI thread, then lists the files and
+    /// reads the changes again, so it shows as untracked. Fails, leaving the file alone, when
+    /// something is already there.
+    pub fn create_file(
+        &mut self,
+        worktree: PathBuf,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let created = self.git.call(
+            "Couldn't create file",
+            {
+                let worktree = worktree.clone();
+                move |git| git.create_file(&worktree, &path)
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            created.await?;
+            let (files, changes) = this.update(cx, |this, cx| {
+                let files = this.read_files(worktree.clone(), cx);
+                (files, this.read_changes(worktree, cx))
+            })?;
+            files.await?;
+            changes.await
+        })
+    }
+
     pub(crate) fn insert_files(&mut self, worktree: PathBuf, files: WorktreeFiles) {
         self.worktree_state_mut(&worktree).files = Some(Arc::new(files));
     }

@@ -56,6 +56,21 @@ pub fn replace_file(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Creates an empty file at `path`, along with any folder it needs. Fails, leaving it alone, when
+/// a file, folder or link is already there.
+pub fn create_file(path: &Path) -> Result<()> {
+    let folder = path
+        .parent()
+        .with_context(|| format!("{} has no folder", path.display()))?;
+    fs::create_dir_all(folder)?;
+    match fs::File::create_new(path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            anyhow::bail!("{} already exists", path.display())
+        }
+        created => Ok(created.map(drop)?),
+    }
+}
+
 /// Where `path` ends up after following its symlinks. Unlike `fs::canonicalize`, the end doesn't
 /// have to exist.
 pub fn link_target(path: &Path) -> PathBuf {
@@ -113,6 +128,22 @@ mod tests {
         assert_eq!(fs::read_to_string(&script).unwrap(), "echo new\n");
         let mode = fs::metadata(&script).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[test]
+    fn creating_makes_folders_and_never_replaces_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new").join("file.rs");
+
+        create_file(&file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+
+        fs::write(&file, "kept\n").unwrap();
+        assert!(create_file(&file).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "kept\n");
+        assert!(create_file(&dir.path().join("new")).is_err());
+        symlink("missing", dir.path().join("dangling")).unwrap();
+        assert!(create_file(&dir.path().join("dangling")).is_err());
     }
 
     #[test]

@@ -130,6 +130,10 @@ impl GitBackend for GitCli {
         disk::replace_file(&worktree.join(path), text)
     }
 
+    fn create_file(&self, worktree: &Path, path: &Path) -> Result<()> {
+        disk::create_file(&worktree.join(path))
+    }
+
     fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<TomlFile>> {
         disk::toml_files(&worktree.join(folder))
     }

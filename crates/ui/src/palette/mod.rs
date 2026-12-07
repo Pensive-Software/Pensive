@@ -141,6 +141,8 @@ pub(crate) enum Action {
     },
     /// Goes to the commit message.
     Commit,
+    /// Starts naming a new file in the Files panel.
+    NewFile,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
     Sync(Control),
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
@@ -168,6 +170,8 @@ pub enum PaletteEvent {
     },
     /// Closes the palette on the project's commit message.
     Commit,
+    /// Closes the palette on a row in the Files panel for naming a new file.
+    NewFile,
     /// Closes the palette and fetches, pulls or pushes the project.
     Sync(Control),
     Dismiss,
@@ -436,6 +440,7 @@ impl PaletteView {
                 cx.emit(PaletteEvent::CheckOut { project, checkout })
             }
             Action::Commit => cx.emit(PaletteEvent::Commit),
+            Action::NewFile => cx.emit(PaletteEvent::NewFile),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {

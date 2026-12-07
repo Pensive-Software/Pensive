@@ -35,7 +35,8 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
-    // Last, as the files it writes stay.
+    // Last, as the files they write stay.
+    a_created_file_is_untracked_and_empty(backend, worktree);
     a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
 
@@ -232,6 +233,43 @@ fn a_written_file_reads_back(backend: &dyn GitBackend, worktree: &Path) {
         backend.read_file(worktree, &modified.path).unwrap(),
         Version::Text(text.into())
     );
+}
+
+/// A created file is listed, untracked and empty, along with the folder it made. Creating it again,
+/// over a modified file or over a folder fails and leaves them alone.
+fn a_created_file_is_untracked_and_empty(backend: &dyn GitBackend, worktree: &Path) {
+    let path = Path::new("created/by/the/contract.txt");
+    backend.create_file(worktree, path).unwrap();
+    assert_eq!(
+        backend.read_file(worktree, path).unwrap(),
+        Version::Text("".into())
+    );
+    assert!(
+        backend
+            .files(worktree, Trusted)
+            .unwrap()
+            .files
+            .contains(&path.to_path_buf())
+    );
+    let uncommitted = backend
+        .changes(worktree, Trusted, 0, None)
+        .unwrap()
+        .uncommitted;
+    let created = uncommitted.iter().find(|file| file.path == path);
+    let created = created.expect("the created file is uncommitted");
+    assert_eq!(created.status(), FileStatus::Untracked);
+    checked_versions(backend, worktree, Source::Uncommitted, created);
+
+    let modified = find(&uncommitted, &[FileStatus::Modified], "a modified file");
+    let text = backend.read_file(worktree, &modified.path).unwrap();
+    for taken in [path, &modified.path, Path::new("created/by")] {
+        let display = taken.display();
+        assert!(
+            backend.create_file(worktree, taken).is_err(),
+            "created {display} again"
+        );
+    }
+    assert_eq!(backend.read_file(worktree, &modified.path).unwrap(), text);
 }
 
 /// An uncommitted file's new version is the file as it is on disk.

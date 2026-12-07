@@ -58,6 +58,10 @@ pub trait GitBackend: Send + Sync + Debug {
     /// Replaces the file at `path` in the worktree with `text`.
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()>;
 
+    /// Creates an empty file at `path` in the worktree, along with any folder it needs. Fails,
+    /// leaving it alone, when a file or folder is already there.
+    fn create_file(&self, worktree: &Path, path: &Path) -> Result<()>;
+
     /// Stages all of each file at `paths`, relative to the worktree's root, or unstages it back
     /// to its committed state. A path can be a deleted file. Unstaging a rename takes the path it
     /// came from too, but staging one doesn't: the index no longer has that path, so Git refuses

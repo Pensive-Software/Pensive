@@ -5,7 +5,7 @@ use gpui::{Keymap, SharedString};
 
 use super::{Action, Keyword};
 use crate::{
-    project::Control,
+    project::{Control, NewFile},
     root::{OpenFolder, OpenSettings, SwitchBranch},
     shortcut::shortcut_in,
 };
@@ -106,6 +106,16 @@ pub(crate) fn commands(
                     None,
                     "Git",
                     Action::Sync(Control::Push),
+                ),
+            ),
+            (
+                Listed::Tab,
+                command(
+                    IconName::File,
+                    "New file…",
+                    Some(&NewFile),
+                    "Files",
+                    Action::NewFile,
                 ),
             ),
             (
