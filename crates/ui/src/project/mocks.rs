@@ -4,7 +4,7 @@
 use gpui::{AnyView, App, AppContext, Context, Window};
 use mock::Mock;
 use model::{
-    Notices, Projects,
+    Notice, Notices, Projects,
     fixtures::{self, FailingRead, HARBOR, PENSIVE},
 };
 use theme::DensityPreset;
@@ -98,6 +98,16 @@ pub(crate) fn mocks() -> Vec<Mock> {
                     let error = "`git commit -q --file=-` failed in ~/Projects/pensive: \
                         Author identity unknown";
                     view.show_failure(Control::Commit, error, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "nothing_to_stash", |window, cx| {
+            framed_on(
+                fixtures::clean_projects(),
+                |view, _, cx| {
+                    view.show_lasting(Control::Stash, Notice::hint("Nothing to stash"), cx)
                 },
                 window,
                 cx,
@@ -235,7 +245,17 @@ fn framed(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    let pensive = mock_window::pensive(Some(PENSIVE), window, cx);
+    framed_on(fixtures::projects(), setup, window, cx)
+}
+
+/// [`framed`] on `projects`, a variation on the samples.
+fn framed_on(
+    projects: Projects,
+    setup: fn(&mut ProjectView, &mut Window, &mut Context<ProjectView>),
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    let pensive = mock_window::pensive_on(projects, Some(PENSIVE), window, cx);
     let view = pensive
         .read(cx)
         .project_view()

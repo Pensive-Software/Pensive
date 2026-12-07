@@ -143,6 +143,8 @@ pub(crate) enum Action {
     Commit,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
     Sync(Control),
+    /// Stashes the uncommitted changes.
+    Stash,
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
     NotWired(&'static str),
     /// Nothing, for a row with no second action.
@@ -170,6 +172,8 @@ pub enum PaletteEvent {
     Commit,
     /// Closes the palette and fetches, pulls or pushes the project.
     Sync(Control),
+    /// Closes the palette and stashes the uncommitted changes.
+    Stash,
     Dismiss,
 }
 
@@ -437,6 +441,7 @@ impl PaletteView {
             }
             Action::Commit => cx.emit(PaletteEvent::Commit),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
+            Action::Stash => cx.emit(PaletteEvent::Stash),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {
                 Notices::post(Notice::not_wired(what), cx);
