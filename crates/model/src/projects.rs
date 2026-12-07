@@ -1,6 +1,7 @@
 //! The projects Pensive knows about, with their worktrees and branches.
 
 mod changes;
+mod create;
 mod documents;
 mod language_servers;
 mod recent;

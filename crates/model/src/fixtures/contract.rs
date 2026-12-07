@@ -35,6 +35,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
+    a_clone_and_a_new_repository_open_empty(backend, worktree);
     // Last, as the files it writes stay.
     a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
@@ -492,6 +493,37 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
         .upstream
         .unwrap();
     assert_eq!(upstream.behind, 0, "the pull left commits behind");
+}
+
+/// A clone of the repository is on its branch, and a new repository opens with nothing in it.
+/// Each is made in a folder that doesn't exist yet, beside the repository, and neither takes a
+/// folder that has files in it.
+fn a_clone_and_a_new_repository_open_empty(backend: &dyn GitBackend, worktree: &Path) {
+    let beside = worktree.parent().expect("the worktree is in a folder");
+    let branch = |path: &Path| {
+        let repository = backend.repository(path, Trusted).unwrap();
+        assert_eq!(repository.root, path);
+        repository.worktrees[0].branch.clone()
+    };
+
+    let clone = beside.join("contract-clones").join("clone");
+    let url = worktree.to_str().expect("the worktree's path is UTF-8");
+    backend.clone_repository(url, &clone).unwrap();
+    assert_eq!(branch(&clone), branch(worktree));
+    assert!(
+        backend.clone_repository(url, &clone).is_err(),
+        "cloned into a folder that has files in it"
+    );
+
+    let new = beside.join("contract-new").join("repository");
+    backend.init(&new).unwrap();
+    assert!(branch(&new).is_some(), "the new repository is on no branch");
+    let changes = backend.changes(&new, Trusted, 0, None).unwrap();
+    assert!(changes.commits.is_empty() && changes.uncommitted.is_empty());
+    assert!(
+        backend.init(worktree).is_err(),
+        "made a repository in a folder that has files in it"
+    );
 }
 
 /// A new branch is checked out where it starts, and switching back returns to the first one. A

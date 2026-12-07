@@ -14,7 +14,7 @@ use super::changes;
 use crate::{
     Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus,
     FileVersions, FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source,
-    TomlFile, Trust, Upstream, Version, WorktreeFiles,
+    TomlFile, Trust, Upstream, Version, Worktree, WorktreeFiles, clock,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -198,6 +198,36 @@ impl FakeGit {
             .get(&repository.root)
             .cloned();
         Ok(repository)
+    }
+
+    /// Adds an empty repository at `path` on `branch`, unless a sample is there already.
+    fn make(&self, path: &Path, branch: SharedString) -> Result<()> {
+        let mut repositories = self.repositories.lock().expect("not poisoned");
+        let taken = repositories.iter().any(|repository| {
+            repository.root.starts_with(path)
+                || repository
+                    .worktrees
+                    .iter()
+                    .any(|it| it.path.starts_with(path))
+        });
+        if taken {
+            bail!("{} already has files in it", path.display());
+        }
+        let now = clock::now();
+        repositories.push(Repository {
+            root: path.to_path_buf(),
+            worktrees: vec![Worktree {
+                path: path.to_path_buf(),
+                branch: Some(branch.clone()),
+                last_change: now,
+            }],
+            branches: vec![Branch {
+                name: branch,
+                last_commit: now,
+            }],
+            identity: Default::default(),
+        });
+        Ok(())
     }
 
     /// Refuses, as Git does, to change branch while a merge is left to finish.
@@ -597,6 +627,20 @@ impl GitBackend for FakeGit {
         };
         here.branch = Some(branch.clone());
         Ok(())
+    }
+
+    /// A clone of a sample, named by its main worktree's path, is on the sample's branch. Any
+    /// other clone is on main. Neither has commits or files.
+    fn clone_repository(&self, url: &str, path: &Path) -> Result<()> {
+        let branch = self
+            .sample(Path::new(url))
+            .ok()
+            .and_then(|sample| sample.worktrees.into_iter().next()?.branch);
+        self.make(path, branch.unwrap_or_else(|| "main".into()))
+    }
+
+    fn init(&self, path: &Path) -> Result<()> {
+        self.make(path, "main".into())
     }
 }
 

@@ -4,6 +4,7 @@ mod changes;
 mod checkout;
 mod command;
 mod commit;
+mod create;
 mod files;
 mod find;
 mod parse;
@@ -162,6 +163,14 @@ impl GitBackend for GitCli {
 
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
         checkout::check_out(&self.writing(worktree, trust)?, checkout)
+    }
+
+    fn clone_repository(&self, url: &str, path: &Path) -> Result<()> {
+        create::clone(self, url, path)
+    }
+
+    fn init(&self, path: &Path) -> Result<()> {
+        create::init(self, path)
     }
 }
 
