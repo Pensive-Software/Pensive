@@ -46,7 +46,6 @@ use crate::{
 
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
-pub(crate) use new_file::NewFile;
 
 actions!(project, [CopyPath, CommitStaged, FilterFiles]);
 
@@ -1137,6 +1136,27 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(new_file_folder(&view, cx), None);
         view.read_with(cx, |view, _| assert!(view.notice.is_none()));
+    }
+
+    #[gpui::test]
+    async fn a_file_the_tree_doesnt_list_yet_is_refused_by_the_backend(cx: &mut TestAppContext) {
+        let (view, _, git, cx) = project_window(cx).await;
+        let open = view.read_with(cx, |view, _| view.selected.clone().unwrap().path);
+        let unlisted = open.parent().unwrap().join("unlisted.rs");
+        git.write_file(Path::new(PENSIVE_ROOT), &unlisted, "kept\n")
+            .unwrap();
+
+        name_new_file(&view, "unlisted.rs", cx);
+        assert!(new_file_folder(&view, cx).is_some(), "the row closed");
+        view.read_with(cx, |view, _| {
+            let notice = view
+                .notice_on(Control::NewFile)
+                .expect("no notice says why");
+            assert_eq!(notice.title, "Couldn't create file");
+            assert_eq!(notice.origin, Origin::Git);
+        });
+        let kept = git.read_file(Path::new(PENSIVE_ROOT), &unlisted).unwrap();
+        assert_eq!(kept, model::Version::Text("kept\n".into()));
     }
 
     #[gpui::test]

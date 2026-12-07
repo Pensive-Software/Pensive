@@ -139,18 +139,18 @@ impl FilesPanel {
 
     /// Clears the filter and opens `folder` and the folders above it, then scrolls to where a
     /// new file's row goes inside it. Returns `folder`, or the root when the tree doesn't show
-    /// it, such as a dotfile's folder with dotfiles hidden.
+    /// it, such as a dotfile's folder with dotfiles hidden, or before `files` are listed.
     pub(super) fn reveal_folder(
         &mut self,
         folder: PathBuf,
-        files: &WorktreeFiles,
+        files: Option<&WorktreeFiles>,
         cx: &mut App,
     ) -> PathBuf {
         self.filter.update(cx, |filter, cx| filter.set_text("", cx));
-        if folder.as_os_str().is_empty() {
+        let Some(files) = files.filter(|_| !folder.as_os_str().is_empty()) else {
             self.scroll_to_index(0);
-            return folder;
-        }
+            return PathBuf::new();
+        };
         self.open_to(&folder);
         self.open.insert(folder.clone());
         match self.row_index(&folder, files, cx) {
@@ -383,7 +383,7 @@ impl ProjectView {
             .filter_map(|index| {
                 let row = match new_file {
                     Some((at, depth)) if index == at => {
-                        return Some(self.new_file_row(index, depth, cx));
+                        return Some(self.new_file_row(index, depth, guides, cx));
                     }
                     Some((at, _)) if index > at => tree.rows.get(index - 1)?,
                     _ => tree.rows.get(index)?,

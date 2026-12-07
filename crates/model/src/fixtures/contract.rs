@@ -37,6 +37,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
     // Last, as the files they write stay.
     a_created_file_is_untracked_and_empty(backend, worktree);
+    a_committed_new_file_leaves_the_uncommitted_files(backend, worktree);
     a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
 
@@ -236,7 +237,7 @@ fn a_written_file_reads_back(backend: &dyn GitBackend, worktree: &Path) {
 }
 
 /// A created file is listed, untracked and empty, along with the folder it made. Creating it again,
-/// over a modified file or over a folder fails and leaves them alone.
+/// over a modified file, over a folder or inside a file fails and leaves them alone.
 fn a_created_file_is_untracked_and_empty(backend: &dyn GitBackend, worktree: &Path) {
     let path = Path::new("created/by/the/contract.txt");
     backend.create_file(worktree, path).unwrap();
@@ -262,7 +263,13 @@ fn a_created_file_is_untracked_and_empty(backend: &dyn GitBackend, worktree: &Pa
 
     let modified = find(&uncommitted, &[FileStatus::Modified], "a modified file");
     let text = backend.read_file(worktree, &modified.path).unwrap();
-    for taken in [path, &modified.path, Path::new("created/by")] {
+    let inside_a_file = modified.path.join("inside.txt");
+    for taken in [
+        path,
+        &modified.path,
+        Path::new("created/by"),
+        &inside_a_file,
+    ] {
         let display = taken.display();
         assert!(
             backend.create_file(worktree, taken).is_err(),
@@ -270,6 +277,64 @@ fn a_created_file_is_untracked_and_empty(backend: &dyn GitBackend, worktree: &Pa
         );
     }
     assert_eq!(backend.read_file(worktree, &modified.path).unwrap(), text);
+}
+
+/// A created file, once committed, is in the commit and no longer uncommitted, and another one
+/// created beside it is listed once, still untracked.
+fn a_committed_new_file_leaves_the_uncommitted_files(backend: &dyn GitBackend, worktree: &Path) {
+    let (path, left) = (
+        Path::new("created/committed.txt"),
+        Path::new("created/left.txt"),
+    );
+    for created in [path, left] {
+        backend.create_file(worktree, created).unwrap();
+    }
+    let before = backend.changes(worktree, Trusted, 0, None).unwrap();
+    let conflicted = before
+        .uncommitted
+        .iter()
+        .any(|file| file.status() == FileStatus::Conflicted);
+    let unstage = paths(&before.uncommitted, false);
+    backend
+        .set_staged(worktree, Trusted, &unstage, false)
+        .unwrap();
+    let staged = [path.to_path_buf()];
+    backend
+        .set_staged(worktree, Trusted, &staged, true)
+        .unwrap();
+    let committed = backend.commit(worktree, Trusted, "Commit a created file");
+    if conflicted {
+        assert!(committed.is_err(), "committed with a conflict left");
+        return;
+    }
+    committed.unwrap();
+
+    let after = backend.changes(worktree, Trusted, 0, None).unwrap();
+    let commit = &after.commits[0];
+    let files: Vec<_> = commit.files.iter().map(|file| &file.path).collect();
+    assert_eq!(files, [path]);
+    assert_eq!(commit.files[0].status(), FileStatus::Added);
+    checked_versions(
+        backend,
+        worktree,
+        Source::Commit(commit.sha.clone()),
+        &commit.files[0],
+    );
+    assert!(
+        after.file(path).is_none(),
+        "the committed file is still uncommitted"
+    );
+    let listed = after.uncommitted.iter().filter(|file| file.path == left);
+    assert_eq!(listed.count(), 1, "{} isn't listed once", left.display());
+    assert_eq!(
+        after.file(left).map(FileChange::status),
+        Some(FileStatus::Untracked)
+    );
+    let files = backend.files(worktree, Trusted).unwrap().files;
+    assert!(
+        files.contains(&path.to_path_buf()),
+        "the committed file isn't listed"
+    );
 }
 
 /// An uncommitted file's new version is the file as it is on disk.
