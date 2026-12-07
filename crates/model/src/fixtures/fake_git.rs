@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::SystemTime,
 };
 
 use anyhow::{Result, bail};
@@ -200,8 +201,15 @@ impl FakeGit {
         Ok(repository)
     }
 
-    /// Adds an empty repository at `path` on `branch`, unless a sample is there already.
-    fn make(&self, path: &Path, branch: SharedString) -> Result<()> {
+    /// Adds a repository at `path` with nothing changed, its worktree on `branch` as of `when`,
+    /// and `branches`, unless a sample is there already.
+    fn make(
+        &self,
+        path: &Path,
+        branch: SharedString,
+        when: SystemTime,
+        branches: Vec<Branch>,
+    ) -> Result<()> {
         let mut repositories = self.repositories.lock().expect("not poisoned");
         let taken = repositories.iter().any(|repository| {
             repository.root.starts_with(path)
@@ -213,18 +221,14 @@ impl FakeGit {
         if taken {
             bail!("{} already has files in it", path.display());
         }
-        let now = clock::now();
         repositories.push(Repository {
             root: path.to_path_buf(),
             worktrees: vec![Worktree {
                 path: path.to_path_buf(),
-                branch: Some(branch.clone()),
-                last_change: now,
+                branch: Some(branch),
+                last_change: when,
             }],
-            branches: vec![Branch {
-                name: branch,
-                last_commit: now,
-            }],
+            branches,
             identity: Default::default(),
         });
         Ok(())
@@ -629,18 +633,26 @@ impl GitBackend for FakeGit {
         Ok(())
     }
 
-    /// A clone of a sample, named by its main worktree's path, is on the sample's branch. Any
-    /// other clone is on main. Neither has commits or files.
+    /// A clone of a sample, named by one of its worktrees' paths, is on that worktree's branch.
+    /// Any other clone is on main, as of now. Neither has files or changes.
     fn clone_repository(&self, url: &str, path: &Path) -> Result<()> {
-        let branch = self
-            .sample(Path::new(url))
-            .ok()
-            .and_then(|sample| sample.worktrees.into_iter().next()?.branch);
-        self.make(path, branch.unwrap_or_else(|| "main".into()))
+        let worktree = self.sample(Path::new(url)).ok().and_then(|sample| {
+            let mut worktrees = sample.worktrees.into_iter();
+            worktrees.find(|worktree| worktree.path == Path::new(url))
+        });
+        let (branch, when) = worktree
+            .and_then(|worktree| Some((worktree.branch?, worktree.last_change)))
+            .unwrap_or_else(|| ("main".into(), clock::now()));
+        let branches = vec![Branch {
+            name: branch.clone(),
+            last_commit: when,
+        }];
+        self.make(path, branch, when, branches)
     }
 
+    /// As Git makes one: on main, with no commits, so no branches yet.
     fn init(&self, path: &Path) -> Result<()> {
-        self.make(path, "main".into())
+        self.make(path, "main".into(), SystemTime::UNIX_EPOCH, Vec::new())
     }
 }
 

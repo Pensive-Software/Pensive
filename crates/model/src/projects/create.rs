@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use futures::channel::oneshot;
 use gpui::{Context, Task};
 
 use super::{ProjectId, Projects};
@@ -18,6 +19,9 @@ impl Projects {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<Result<ProjectId>> {
+        if self.trusted_repositories().is_none() {
+            return Task::ready(Err(trust_unknown()));
+        }
         let failure = Failure::shown(format!("Couldn't clone {url}"));
         let target = path.clone();
         let made = self
@@ -29,13 +33,18 @@ impl Projects {
     /// Makes an empty repository at `path` and opens it, trusted, since the user just made it. A
     /// failure is returned and held as [`Self::clone_repository`]'s is.
     pub fn create(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<Result<ProjectId>> {
-        let failure = Failure::shown(format!("Couldn't make {}", path.display()));
+        if self.trusted_repositories().is_none() {
+            return Task::ready(Err(trust_unknown()));
+        }
+        let failure = Failure::shown(format!("Couldn't create {}", path.display()));
         let target = path.clone();
         let made = self.git.call(failure, move |git| git.init(&target), cx);
         self.open_made(made, path, true, cx)
     }
 
-    /// Opens the repository at `path` once `made` has made it, trusting it if `trusted`.
+    /// Opens the repository at `path` once `made` has made it, and trusts it if `trusted`, or
+    /// else stops trusting a repository that was once at the same path. It runs to the end even if
+    /// the window that asked closes, so what Git made is always opened and remembered.
     fn open_made(
         &mut self,
         made: Task<Result<()>>,
@@ -43,15 +52,25 @@ impl Projects {
         trusted: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<ProjectId>> {
+        let (done, opened) = oneshot::channel();
         cx.spawn(async move |this, cx| {
-            made.await?;
-            let project = this.update(cx, |this, cx| this.open(path, cx))?.await?;
-            if trusted {
-                this.update(cx, |this, cx| this.set_trust(project, true, cx))?;
-            }
-            Ok(project)
+            let result = async {
+                made.await?;
+                let project = this.update(cx, |this, cx| this.open(path, cx))?.await?;
+                this.update(cx, |this, cx| this.set_trust(project, trusted, cx))?;
+                Ok(project)
+            };
+            done.send(result.await).ok();
         })
+        .detach();
+        cx.background_executor().spawn(async move { opened.await? })
     }
+}
+
+/// Why nothing is made before the trusted list is read: trusting what's made, or not, would
+/// replace the list.
+fn trust_unknown() -> anyhow::Error {
+    anyhow!("Pensive hasn't read which repositories are trusted yet")
 }
 
 #[cfg(test)]
@@ -95,6 +114,30 @@ mod tests {
         let create = projects.update(cx, |projects, cx| projects.create(path.clone(), cx));
         let project = create.await.unwrap();
         projects.read_with(cx, |projects, _| assert!(!projects.untrusted(project)));
+    }
+
+    #[gpui::test]
+    async fn a_clone_where_a_trusted_repository_was_opens_untrusted(cx: &mut TestAppContext) {
+        let path = PathBuf::from("~/Projects/pensive-copy");
+        let projects = cx.new(|_| {
+            let mut projects = Projects::new(Arc::new(FakeGit::default()));
+            projects.insert_trusted(TrustedRepositories::new([path.clone()]));
+            projects
+        });
+        let clone = projects.update(cx, |projects, cx| {
+            projects.clone_repository(PENSIVE_ROOT.into(), path, cx)
+        });
+        let project = clone.await.unwrap();
+        projects.read_with(cx, |projects, _| assert!(projects.untrusted(project)));
+    }
+
+    #[gpui::test]
+    async fn nothing_is_made_before_the_trusted_list_is_read(cx: &mut TestAppContext) {
+        let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
+        let path = PathBuf::from("~/Projects/lantern-docs");
+        let create = projects.update(cx, |projects, cx| projects.create(path, cx));
+        assert!(create.await.is_err());
+        projects.read_with(cx, |projects, _| assert!(projects.projects.is_empty()));
     }
 
     #[gpui::test]

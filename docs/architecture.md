@@ -69,11 +69,12 @@ is open there, or else the file on disk, and one outside the worktree isn't repo
 
 Every `GitBackend` call that runs Git takes the repository's `Trust`, which `Projects` decides
 from the same list. Cloning and making a new repository are the exceptions: they run before there
-is a repository, and a clone runs nothing from the one it copies. A clone opens untrusted, and a
-repository the user just made opens trusted. In a restricted repository the `git` crate switches off the commands Git
-would run from the repository's config, such as its fsmonitor and filters, and refuses the
-calls that would change it, which are the only ones that run hooks. Pensive only reads a
-repository the user hasn't trusted.
+is a repository, and a clone runs nothing from the one it copies. A clone opens untrusted, even at
+a path that was trusted before, and a repository the user just made opens trusted. In a
+restricted repository the `git` crate switches off the commands Git would run from the
+repository's config, such as its fsmonitor and filters, and refuses the calls that would change
+it, which are the only ones that run hooks. Pensive only reads a repository the user hasn't
+trusted.
 
 ## Rules
 

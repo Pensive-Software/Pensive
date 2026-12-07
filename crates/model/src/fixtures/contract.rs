@@ -35,7 +35,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
-    a_clone_and_a_new_repository_open_empty(backend, worktree);
+    a_clone_and_a_new_repository_open_where_they_were_made(backend, worktree);
     // Last, as the files it writes stay.
     a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
@@ -495,10 +495,13 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
     assert_eq!(upstream.behind, 0, "the pull left commits behind");
 }
 
-/// A clone of the repository is on its branch, and a new repository opens with nothing in it.
-/// Each is made in a folder that doesn't exist yet, beside the repository, and neither takes a
-/// folder that has files in it.
-fn a_clone_and_a_new_repository_open_empty(backend: &dyn GitBackend, worktree: &Path) {
+/// A clone of the repository is on its branch, and a new repository opens with no branches and
+/// nothing in it. Each is made in a folder that doesn't exist yet, beside the repository, and
+/// neither takes a folder that has files in it.
+fn a_clone_and_a_new_repository_open_where_they_were_made(
+    backend: &dyn GitBackend,
+    worktree: &Path,
+) {
     let beside = worktree.parent().expect("the worktree is in a folder");
     let branch = |path: &Path| {
         let repository = backend.repository(path, Trusted).unwrap();
@@ -518,6 +521,8 @@ fn a_clone_and_a_new_repository_open_empty(backend: &dyn GitBackend, worktree: &
     let new = beside.join("contract-new").join("repository");
     backend.init(&new).unwrap();
     assert!(branch(&new).is_some(), "the new repository is on no branch");
+    let repository = backend.repository(&new, Trusted).unwrap();
+    assert!(repository.branches.is_empty(), "a branch with no commits");
     let changes = backend.changes(&new, Trusted, 0, None).unwrap();
     assert!(changes.commits.is_empty() && changes.uncommitted.is_empty());
     assert!(

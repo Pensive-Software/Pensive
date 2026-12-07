@@ -967,6 +967,16 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_clone_leaves_no_folders_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nowhere.git");
+        let target = dir.path().join("made").join("for").join("clone");
+        let cloned = GitCli::from_env().clone_repository(missing.to_str().unwrap(), &target);
+        assert!(cloned.is_err());
+        assert!(!dir.path().join("made").exists());
+    }
+
+    #[test]
     fn pushing_without_a_remote_says_so() {
         let repo = Repo::new();
         repo.write("file", "one\n");
