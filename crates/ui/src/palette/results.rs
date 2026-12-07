@@ -20,10 +20,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Everything the results depend on.
 pub(crate) struct Query<'a> {
     pub projects: &'a Projects,
-    /// The project open in this window, if any.
-    pub current: Option<ProjectId>,
-    /// The worktree of it this window shows.
-    pub worktree: Option<&'a Path>,
+    /// The project open in this window, and the worktree of it shown.
+    pub shown: Option<(ProjectId, &'a Path)>,
     pub tab: Tab,
     pub keyword: Option<&'a Keyword>,
     pub text: &'a str,
@@ -35,6 +33,11 @@ pub(crate) struct Query<'a> {
 }
 
 impl Query<'_> {
+    /// The project open in this window, if any.
+    pub fn current(&self) -> Option<ProjectId> {
+        self.shown.map(|(project, _)| project)
+    }
+
     /// The keys bound to `action`, or none when nothing binds it.
     pub fn keys(&self, action: &dyn gpui::Action) -> Option<SharedString> {
         crate::shortcut::shortcut_in(self.keymap, action)
@@ -118,7 +121,7 @@ pub(crate) fn results(query: &Query) -> Results {
                 section(
                     "Commands",
                     query
-                        .current
+                        .current()
                         .and_then(|id| create_branch_row(query, id))
                         .into_iter()
                         .collect(),
@@ -161,7 +164,7 @@ fn all_empty(query: &Query) -> Results {
             .filter(move |(listed, _)| *listed == wanted)
             .map(|(_, command)| Candidate::Command(command))
     };
-    let sections = match query.current {
+    let sections = match query.current() {
         None => vec![
             section(
                 "Recent",
@@ -335,11 +338,12 @@ fn setting_results(query: &Query) -> Results {
 
 /// The stashes made on the branch this window shows, then the other branches', each newest first.
 fn stash_results(query: &Query) -> Results {
-    let worktree = query.worktree;
-    let stashes = worktree.and_then(|worktree| query.projects.changes(worktree));
+    let projects = query.projects;
+    let stashes = query
+        .shown
+        .and_then(|(_, worktree)| projects.changes(worktree));
     let stashes = stashes.map_or(&[][..], |changes| &changes.stashes);
-    let branch = query.current.zip(worktree);
-    let branch = branch.and_then(|(project, worktree)| query.projects.branch(project, worktree));
+    let branch = (query.shown).and_then(|(project, worktree)| projects.branch(project, worktree));
     let (here, elsewhere): (Vec<_>, Vec<_>) = stashes
         .iter()
         .partition(|stash| branch.is_some() && stash.branch.as_ref() == branch);
@@ -500,7 +504,7 @@ fn clone(query: &Query, repo: Repo) -> Results {
 fn available_commands(query: &Query) -> Vec<(Listed, Command)> {
     commands(
         query
-            .current
+            .current()
             .and_then(|current| query.projects.current_branch(current)),
         query.keymap,
     )
@@ -564,8 +568,7 @@ mod tests {
     ) -> Query<'a> {
         Query {
             projects,
-            current: Some(PENSIVE),
-            worktree: Some(Path::new(fixtures::PENSIVE_ROOT)),
+            shown: Some((PENSIVE, Path::new(fixtures::PENSIVE_ROOT))),
             tab,
             keyword,
             text,

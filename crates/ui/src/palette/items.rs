@@ -10,7 +10,7 @@ use settings::ControlState;
 use crate::{age::age, fuzzy::Fuzzy, project::StashVerb, setting_control::setting_control};
 
 use super::{
-    Action, Confirm, ConfirmSecondary, DropStash, Keyword,
+    Action, Confirm, ConfirmSecondary, Keyword,
     commands::Command,
     results::{Item, Query, SettingRow, kbd},
 };
@@ -117,7 +117,7 @@ fn open_hints(query: &Query, verb: &str) -> Vec<KeyHint> {
 }
 
 pub(super) fn project_item(query: &Query, project: &Project, matches: Vec<Range<usize>>) -> Item {
-    let when = if query.current == Some(project.id) {
+    let when = if query.current() == Some(project.id) {
         "This window".into()
     } else {
         age(query.projects.now(), project.last_opened)
@@ -161,7 +161,6 @@ fn stash_item(
     let hints = [
         query.hint(&Confirm, "Pop"),
         query.hint(&ConfirmSecondary, "Apply"),
-        query.hint(&DropStash, "Drop"),
     ];
     let mut entry = PaletteEntry::new(stash.message.clone())
         .icon(IconName::Archive)

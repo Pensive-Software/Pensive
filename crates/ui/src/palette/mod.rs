@@ -7,7 +7,7 @@ mod results;
 
 use std::path::PathBuf;
 
-use components::{CommandPalette, PaletteChip, PaletteSection};
+use components::{CommandPalette, IconButton, IconName, PaletteChip, PaletteSection};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription,
     Window, actions, div, prelude::*,
@@ -26,7 +26,7 @@ use crate::{
     view_callback, view_callback_with,
 };
 pub(crate) use options::{CATEGORY, OPEN_ON, declare as declare_settings, scrim};
-use results::{Query, Results, SettingRow, results};
+use results::{Item, Query, Results, SettingRow, results};
 
 actions!(
     command_palette,
@@ -38,7 +38,6 @@ actions!(
         Confirm,
         ConfirmSecondary,
         CreateBranch,
-        DropStash,
         Dismiss,
     ]
 );
@@ -54,7 +53,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("enter", Confirm, Some(CONTEXT), cx),
         key_binding("secondary-enter", ConfirmSecondary, Some(CONTEXT), cx),
         key_binding("secondary-n", CreateBranch, Some(CONTEXT), cx),
-        key_binding("secondary-backspace", DropStash, Some(CONTEXT), cx),
         key_binding("escape", Dismiss, Some(CONTEXT), cx),
     ]);
 }
@@ -188,9 +186,8 @@ pub enum PaletteEvent {
 
 pub struct PaletteView {
     projects: Entity<Projects>,
-    current: Option<ProjectId>,
-    /// The worktree of `current` this window shows.
-    worktree: Option<PathBuf>,
+    /// The project open in this window, and the worktree of it shown.
+    shown: Option<(ProjectId, PathBuf)>,
     input: Entity<TextInput>,
     tab: Tab,
     keyword: Option<Keyword>,
@@ -210,8 +207,7 @@ impl PaletteView {
         });
         let mut palette = Self {
             projects,
-            current: None,
-            worktree: None,
+            shown: None,
             input,
             tab: Tab::All,
             keyword: None,
@@ -228,12 +224,12 @@ impl PaletteView {
     /// shadow the palette casts over a window.
     pub fn reset(
         &mut self,
-        current: Option<(ProjectId, PathBuf)>,
+        shown: Option<(ProjectId, PathBuf)>,
         tab: Tab,
         overlay: bool,
         cx: &mut Context<Self>,
     ) {
-        (self.current, self.worktree) = current.unzip();
+        self.shown = shown;
         self.tab = tab;
         self.keyword = None;
         self.selected = 0;
@@ -297,8 +293,9 @@ impl PaletteView {
 
     /// The scope of this window's project.
     fn scope(&self) -> Scope {
-        self.current
-            .map_or(Scope::Everywhere, |project| Scope::Project(project.0))
+        self.shown
+            .as_ref()
+            .map_or(Scope::Everywhere, |(project, _)| Scope::Project(project.0))
     }
 
     fn results(&self, cx: &App) -> Results {
@@ -325,14 +322,18 @@ impl PaletteView {
         results(&Query {
             keymap: &keymap,
             projects: self.projects.read(cx),
-            current: self.current,
-            worktree: self.worktree.as_deref(),
+            shown: (self.shown.as_ref()).map(|(project, worktree)| (*project, worktree.as_path())),
             tab: self.tab,
             keyword: self.keyword.as_ref(),
             text,
             settings: &setting_rows,
             active_days: options::ACTIVE_DAYS.get(cx).max(1),
         })
+    }
+
+    /// The result at `index`, counting down through every section.
+    fn item(&self, index: usize, cx: &App) -> Option<Item> {
+        self.results(cx).into_items().nth(index)
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
@@ -409,33 +410,12 @@ impl PaletteView {
         }
     }
 
-    fn drop_stash(&mut self, _: &DropStash, _: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.results(cx).into_items().nth(self.selected);
-        if let Some(Action::Stashed(_, sha)) = selected.map(|item| item.action) {
-            cx.emit(PaletteEvent::Stashed(StashVerb::Drop, sha));
-        }
-    }
-
-    /// Ctrl Backspace deletes a word in the query on Linux and Windows, where the query's own
-    /// binding wins over [`DropStash`]. In `stash:` it drops the selected stash instead.
-    fn drop_stash_for_word(
-        &mut self,
-        _: &text_editing::DeleteWordLeft,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if cfg!(target_os = "macos") || self.keyword != Some(Keyword::Stash) {
-            return cx.propagate();
-        }
-        self.drop_stash(&DropStash, window, cx);
-    }
-
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(PaletteEvent::Dismiss);
     }
 
     fn activate(&mut self, index: usize, secondary: bool, cx: &mut Context<Self>) {
-        let Some(item) = self.results(cx).into_items().nth(index) else {
+        let Some(item) = self.item(index, cx) else {
             return;
         };
         let action = if secondary {
@@ -510,7 +490,7 @@ impl PaletteView {
         if !self.input.read(cx).text().is_empty() {
             return false;
         }
-        let selected = self.results(cx).into_items().nth(self.selected);
+        let selected = self.item(self.selected, cx);
         let Some(Action::Step(key)) = selected.map(|item| item.action) else {
             return false;
         };
@@ -535,7 +515,7 @@ impl PaletteView {
         }
         let at_end = self.input.read(cx).cursor_at_end();
         let narrow = at_end
-            .then(|| self.results(cx).into_items().nth(self.selected))
+            .then(|| self.item(self.selected, cx))
             .flatten()
             .and_then(|item| item.narrow);
         match narrow {
@@ -570,6 +550,15 @@ impl PaletteView {
 
 fn find_setting(key: &str, cx: &App) -> Option<&'static dyn AnySetting> {
     cx.try_global::<Settings>()?.find(key)
+}
+
+/// Drops the stash with `sha`, from its row.
+fn drop_button(sha: SharedString, cx: &mut Context<PaletteView>) -> IconButton {
+    IconButton::new("drop", IconName::Trash2)
+        .tooltip("Drop stash")
+        .on_click(view_callback(cx, move |_: &mut PaletteView, _, cx| {
+            cx.emit(PaletteEvent::Stashed(StashVerb::Drop, sha.clone()))
+        }))
 }
 
 impl Focusable for PaletteView {
@@ -637,7 +626,10 @@ impl Render for PaletteView {
         for section in results.sections {
             let mut palette_section = PaletteSection::new(
                 section.label,
-                section.items.into_iter().map(|item| item.entry),
+                section.items.into_iter().map(|item| match item.action {
+                    Action::Stashed(_, sha) => item.entry.hover_control(drop_button(sha, cx)),
+                    _ => item.entry,
+                }),
             );
             if let Some(aside) = section.aside {
                 palette_section = palette_section.aside(aside);
@@ -666,8 +658,6 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::confirm_secondary))
             .on_action(cx.listener(Self::confirm_create))
-            .on_action(cx.listener(Self::drop_stash))
-            .capture_action(cx.listener(Self::drop_stash_for_word))
             .on_action(cx.listener(Self::dismiss))
             .capture_action(cx.listener(Self::narrow))
             .capture_action(cx.listener(Self::previous_choice))
@@ -679,8 +669,6 @@ impl Render for PaletteView {
 #[cfg(test)]
 #[expect(clippy::disallowed_methods, reason = "tests size the window in pixels")]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
-
     use gpui::{TestAppContext, VisualTestContext, px, size};
     use model::fixtures;
 
@@ -707,7 +695,7 @@ mod tests {
             Settings::load_project(project.0, "density = \"dense\"\n", cx);
         });
         view.update(cx, |view, cx| {
-            view.current = Some(project);
+            view.shown = Some((project, PathBuf::from(fixtures::PENSIVE_ROOT)));
             view.step_setting("density", 1, cx);
             view.step_setting("palette.show_tabs", 1, cx);
         });
@@ -845,33 +833,5 @@ mod tests {
             Some((Typed::Keyword(Keyword::Stash), "row"))
         );
         assert_eq!(Typed::parse("projects"), None);
-    }
-
-    #[gpui::test]
-    fn ctrl_backspace_drops_the_selected_stash(cx: &mut TestAppContext) {
-        crate::test_support::init(cx);
-        let projects = cx.new(|_| fixtures::stashed_projects(|_| {}));
-        let (view, cx) = cx.add_window_view(|_, cx| PaletteView::new(projects, cx));
-        let used = Rc::new(RefCell::new(None));
-        cx.update(|_, cx| {
-            let used = used.clone();
-            cx.subscribe(&view, move |_, event: &PaletteEvent, _| {
-                if let PaletteEvent::Stashed(verb, sha) = event {
-                    *used.borrow_mut() = Some((*verb, sha.clone()));
-                }
-            })
-            .detach();
-        });
-        view.update_in(cx, |view, window, cx| {
-            let shown = (fixtures::PENSIVE, PathBuf::from(fixtures::PENSIVE_ROOT));
-            view.reset(Some(shown), Tab::All, false, cx);
-            view.set_keyword(Some(Keyword::Stash), cx);
-            window.focus(&view.focus_handle(cx), cx);
-        });
-
-        cx.simulate_keystrokes("down");
-        cx.simulate_keystrokes(&crate::test_support::secondary("backspace"));
-        let second = fixtures::stashes()[1].sha.clone();
-        assert_eq!(*used.borrow(), Some((StashVerb::Drop, second)));
     }
 }
