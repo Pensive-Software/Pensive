@@ -786,7 +786,6 @@ impl ProjectView {
         let colors = &cx.theme().colors;
         let density = cx.density();
         let staged = changes.staged_count();
-        let conflicted = changes.conflicted_count() > 0;
         let committing = self.is_running(Control::Commit);
         let label = match staged {
             _ if committing => "Committing…".to_string(),
@@ -823,7 +822,7 @@ impl ProjectView {
                         Button::new("commit", label)
                             .style(ButtonStyle::Outline)
                             .when_some(shortcut(&super::CommitStaged, cx), Button::shortcut)
-                            .disabled((staged == 0 || conflicted) && !committing)
+                            .disabled(!changes.can_commit() && !committing)
                             .busy(committing)
                             .on_click(|window: &mut Window, cx| {
                                 window.dispatch_action(Box::new(super::CommitStaged), cx)

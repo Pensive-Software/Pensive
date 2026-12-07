@@ -2,19 +2,28 @@
 
 use std::fs;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use model::{Merged, Merging, short_sha};
 
 use crate::command::Runner;
 
 /// Merges `branch` into the worktree's branch with Git's message. Stopping on conflicts leaves
-/// the merge to finish, and any other failure is Git refusing to start it.
+/// the merge to finish. Any other failure, such as a hook refusing the commit, is Git's error, even
+/// when it leaves the merge to finish too.
 pub(crate) fn merge(cli: &Runner<'_>, branch: &str) -> Result<Merged> {
+    if merging(cli).is_some() {
+        bail!("a merge is left to finish: commit it or abort it first");
+    }
     match cli.git(&["merge", "--no-edit", "--quiet", branch]) {
         Ok(_) => Ok(Merged::Done),
-        Err(_) if merging(cli).is_some() => Ok(Merged::Conflicted),
+        Err(_) if merging(cli).is_some() && conflicted(cli)? => Ok(Merged::Conflicted),
         Err(error) => Err(error),
     }
+}
+
+/// Whether the index has a conflict left to resolve.
+fn conflicted(cli: &Runner<'_>) -> Result<bool> {
+    Ok(!cli.git(&["ls-files", "--unmerged"])?.is_empty())
 }
 
 pub(crate) fn abort(cli: &Runner<'_>) -> Result<()> {
@@ -34,18 +43,43 @@ pub(crate) fn merging(cli: &Runner<'_>) -> Option<Merging> {
         .filter(|line| !line.starts_with('#'))
         .collect();
     let message = message.join("\n").trim().to_owned();
-    // Such as "Merge remote-tracking branch 'origin/main'".
-    let quoted = message
-        .lines()
-        .next()
-        .and_then(|title| title.split('\'').nth(1));
-    let from = quoted.map_or_else(|| short_sha(&head).to_owned(), str::to_owned);
+    let from = message.lines().next().and_then(merged_from);
+    let from = from.map_or_else(|| short_sha(&head).to_owned(), str::to_owned);
     Some(Merging {
         from: from.into(),
         message: message.into(),
     })
 }
 
+/// What Git's own title for a merge names, such as `origin/main` in "Merge remote-tracking branch
+/// 'origin/main'". A title someone wrote names nothing.
+fn merged_from(title: &str) -> Option<&str> {
+    let kinds = ["branch", "remote-tracking branch", "tag", "commit"];
+    let named = kinds.iter().find_map(|kind| {
+        let rest = title.strip_prefix("Merge ")?.strip_prefix(kind)?;
+        rest.strip_prefix(" '")
+    })?;
+    named.split_once('\'').map(|(name, _)| name)
+}
+
 fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_gits_own_titles_name_what_was_merged() {
+        let from = |title| merged_from(title);
+        assert_eq!(from("Merge branch 'side' into main"), Some("side"));
+        assert_eq!(
+            from("Merge remote-tracking branch 'origin/main'"),
+            Some("origin/main")
+        );
+        assert_eq!(from("Merge tag 'v1.2'"), Some("v1.2"));
+        assert_eq!(from("Fix the user's bug"), None);
+        assert_eq!(from("Merge the user's fix"), None);
+    }
 }

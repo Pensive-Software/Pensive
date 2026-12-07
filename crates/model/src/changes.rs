@@ -88,6 +88,11 @@ impl FileChange {
         self.index.or(self.worktree).unwrap_or(FileStatus::Modified)
     }
 
+    /// Whether it has a conflict left to resolve.
+    pub fn is_conflicted(&self) -> bool {
+        self.status() == FileStatus::Conflicted
+    }
+
     pub fn staging(&self) -> Staging {
         match (self.index, self.worktree) {
             (Some(_), None) => Staging::Staged,
@@ -204,8 +209,14 @@ impl Changes {
 
     /// Files with a conflict left to resolve.
     pub fn conflicted_count(&self) -> usize {
-        let conflicted = |file: &&FileChange| file.status() == FileStatus::Conflicted;
-        self.uncommitted.iter().filter(conflicted).count()
+        let uncommitted = self.uncommitted.iter();
+        uncommitted.filter(|file| file.is_conflicted()).count()
+    }
+
+    /// Whether a commit can be made: nothing is conflicted, and something is staged or a merge is
+    /// left to finish, which Git commits even when its files all match the branch's.
+    pub fn can_commit(&self) -> bool {
+        self.conflicted_count() == 0 && (self.staged_count() > 0 || self.merging.is_some())
     }
 
     /// Files with at least part of their change staged.
@@ -298,6 +309,25 @@ impl Changes {
 mod tests {
     use super::*;
     use crate::fixtures;
+
+    #[test]
+    fn a_merge_left_to_finish_commits_with_nothing_staged_once_nothing_is_conflicted() {
+        let merging = Merging {
+            from: "main".into(),
+            message: "Merge branch 'main'".into(),
+        };
+        let mut changes = Changes::default();
+        assert!(!changes.can_commit(), "committed with nothing staged");
+        changes.merging = Some(merging);
+        assert!(changes.can_commit());
+        // Harbor's sample is partway through a merge with a conflict.
+        let git = fixtures::FakeGit::default();
+        let harbor = std::path::Path::new("~/code/harbor");
+        let harbor = crate::GitBackend::changes(&git, harbor, crate::Trust::Trusted, 0, None);
+        let harbor = harbor.unwrap();
+        assert!(harbor.merging.is_some());
+        assert!(!harbor.can_commit(), "committed with a conflict left");
+    }
 
     #[test]
     fn staging_everything_then_one_file_less() {

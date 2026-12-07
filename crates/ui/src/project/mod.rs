@@ -594,15 +594,24 @@ impl ProjectView {
         if self.is_running(Control::Commit) {
             return;
         }
-        if self.changes(cx).staged_count() == 0 {
-            return self.show_notice(Control::Commit, Notice::hint("Stage a file to commit"), cx);
+        let changes = self.changes(cx);
+        if !changes.can_commit() {
+            let hint = match changes.conflicted_count() {
+                0 => "Stage a file to commit",
+                _ => "Resolve the conflicts first",
+            };
+            return self.show_notice(Control::Commit, Notice::hint(hint), cx);
         }
-        let message = self.message.read(cx).text().to_string();
-        if message.trim().is_empty() {
-            window.focus(&self.message.focus_handle(cx), cx);
-            let notice = Notice::hint("Write a commit message first");
-            return self.show_notice(Control::Commit, notice, cx);
-        }
+        let typed = self.message.read(cx).text().to_string();
+        let message = match &changes.merging {
+            _ if !typed.trim().is_empty() => typed,
+            Some(merging) => merging.message.to_string(),
+            None => {
+                window.focus(&self.message.focus_handle(cx), cx);
+                let notice = Notice::hint("Write a commit message first");
+                return self.show_notice(Control::Commit, notice, cx);
+            }
+        };
         self.run_git(
             Control::Commit,
             |projects, worktree, cx| projects.commit(worktree, message, cx),
@@ -761,9 +770,24 @@ impl ProjectView {
             return;
         }
         let worktree = self.worktree.clone();
-        self.projects
-            .update(cx, |projects, cx| projects.abort_merge(&worktree, cx))
-            .detach();
+        let merge_message = self.changes(cx).merging.clone().map(|it| it.message);
+        let abort = self
+            .projects
+            .update(cx, |projects, cx| projects.abort_merge(&worktree, cx));
+        cx.spawn(async move |this, cx| {
+            if abort.await.is_err() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.message.update(cx, |message, cx| {
+                    if Some(message.text()) == merge_message.as_ref() {
+                        message.set_text("", cx);
+                    }
+                })
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Shows the Changes panel with the commit message focused, as the palette's Commit does.

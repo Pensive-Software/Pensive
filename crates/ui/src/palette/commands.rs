@@ -61,22 +61,13 @@ pub(crate) fn commands(
             ),
             (
                 Listed::Project,
-                match merging {
-                    false => command(
-                        IconName::GitMerge,
-                        &format!("Merge into {branch}…"),
-                        None,
-                        "Git",
-                        Action::Narrow(Keyword::Merge),
-                    ),
-                    true => command(
-                        IconName::RotateCcw,
-                        "Abort merge",
-                        None,
-                        "Git",
-                        Action::AbortMerge,
-                    ),
-                },
+                command(
+                    IconName::GitMerge,
+                    &format!("Merge into {branch}…"),
+                    None,
+                    "Git",
+                    Action::Narrow(Keyword::Merge),
+                ),
             ),
             (
                 Listed::Tab,
@@ -139,6 +130,21 @@ pub(crate) fn commands(
                 ),
             ),
         ]);
+    }
+    // Abort takes Merge's place, and a merge can be left to finish on a detached head too.
+    if merging {
+        let abort = command(
+            IconName::RotateCcw,
+            "Abort merge",
+            None,
+            "Git",
+            Action::AbortMerge,
+        );
+        let merge = Action::Narrow(Keyword::Merge);
+        match commands.iter().position(|(_, it)| it.action == merge) {
+            Some(index) => commands[index] = (Listed::Project, abort),
+            None => commands.insert(0, (Listed::Project, abort)),
+        }
     }
     let start = if current_branch.is_some() {
         Listed::Tab
@@ -218,5 +224,15 @@ mod tests {
         assert_eq!(kbd("Switch branch…"), Some(format!("{main} B").into()));
         assert_eq!(kbd("Settings"), Some(format!("{main} ,").into()));
         assert_eq!(kbd("Clone repository…"), None, "nothing binds Clone");
+    }
+
+    #[gpui::test]
+    fn abort_merge_shows_on_a_detached_head(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let keymap = cx.update(|cx| cx.key_bindings());
+        let keymap = keymap.borrow();
+        let commands = commands(None, true, &keymap);
+        let actions: Vec<_> = commands.iter().map(|(_, it)| &it.action).collect();
+        assert!(actions.contains(&&Action::AbortMerge));
     }
 }

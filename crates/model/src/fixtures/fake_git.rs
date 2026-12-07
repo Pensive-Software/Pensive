@@ -463,8 +463,7 @@ impl GitBackend for FakeGit {
     fn commit(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
         trust.allow_write()?;
         let changes = self.changes(worktree, trust, 0, None)?;
-        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
-        if changes.uncommitted.iter().any(conflicted) {
+        if changes.uncommitted.iter().any(FileChange::is_conflicted) {
             bail!("a conflict is left to resolve");
         }
         let message = message.trim();
@@ -481,7 +480,8 @@ impl GitBackend for FakeGit {
                 ..file.clone()
             })
             .collect();
-        if staged.is_empty() {
+        // Git commits a merge whose files all match the branch's.
+        if staged.is_empty() && changes.merging.is_none() {
             bail!("nothing is staged");
         }
         let made = self.commits.lock().expect("not poisoned");

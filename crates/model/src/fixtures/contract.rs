@@ -433,12 +433,10 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
         .changes(worktree, Trusted, 0, None)
         .unwrap()
         .uncommitted;
-    let conflicted = uncommitted
-        .iter()
-        .any(|file| file.status() == FileStatus::Conflicted);
+    let conflicted = uncommitted.iter().any(FileChange::is_conflicted);
     let first = uncommitted
         .iter()
-        .find(|file| file.status() != FileStatus::Conflicted)
+        .find(|file| !file.is_conflicted())
         .expect("a file is uncommitted")
         .clone();
     backend
@@ -493,10 +491,7 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
     let changes = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert!(changes.upstream.is_some(), "the push set up no upstream");
     assert_eq!(changes.ahead_of_upstream(), 0, "commits left unpushed");
-    let conflicted = changes
-        .uncommitted
-        .iter()
-        .any(|file| file.status() == FileStatus::Conflicted);
+    let conflicted = changes.uncommitted.iter().any(FileChange::is_conflicted);
     let pulled = backend.pull(worktree, Trusted);
     if conflicted {
         assert!(pulled.is_err(), "pulled with a merge left to finish");
@@ -525,7 +520,7 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
         .unwrap()
         .uncommitted
         .iter()
-        .any(|file| file.status() == FileStatus::Conflicted);
+        .any(FileChange::is_conflicted);
     let new = Checkout::New("contract/new".into());
     let created = backend.check_out(worktree, Trusted, &new);
     if conflicted {

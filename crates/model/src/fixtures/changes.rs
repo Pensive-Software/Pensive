@@ -133,9 +133,7 @@ impl WorktreeSamples {
         };
         let uncommitted = changes(self.uncommitted);
         // A sample with a conflict is partway through merging its base.
-        let conflicted = uncommitted
-            .iter()
-            .any(|file| file.status() == FileStatus::Conflicted);
+        let conflicted = uncommitted.iter().any(FileChange::is_conflicted);
         let merging = self
             .base
             .as_ref()
