@@ -413,10 +413,10 @@ fn staging_shows_in_the_changes(backend: &dyn GitBackend, worktree: &Path) {
     assert_staged(&uncommitted, |file| file.path == first.path);
 }
 
-/// A stash leaves nothing uncommitted and is listed first, on the worktree's branch. Applying it
-/// brings every file back as it was, staged or not, and keeps it, and applying it again over those
-/// files is refused. Popping drops it. Stashing nothing is refused, and so is stashing while a
-/// conflict is left to resolve.
+/// A stash leaves nothing uncommitted, every file as committed, and is listed first, on the
+/// worktree's branch. Applying it brings every file back as it was, staged or not, and keeps it,
+/// and applying it again over those files is refused, as is applying it once dropped. Popping
+/// drops it. Stashing nothing is refused, and so is stashing while a conflict is left to resolve.
 fn stashed_work_comes_back_as_it_was(backend: &dyn GitBackend, worktree: &Path) {
     let read = || backend.changes(worktree, Trusted, 0, None).unwrap();
     let files = |changes: &Changes| -> Vec<_> {
@@ -428,6 +428,18 @@ fn stashed_work_comes_back_as_it_was(backend: &dyn GitBackend, worktree: &Path) 
         files.map(file).collect()
     };
     let before = read();
+    let committed: Vec<_> = before
+        .uncommitted
+        .iter()
+        .map(|file| {
+            let key = FileKey {
+                source: Source::Uncommitted,
+                path: file.path.clone(),
+            };
+            let versions = backend.versions(worktree, Trusted, &key, None).unwrap();
+            (file.path.clone(), versions.old)
+        })
+        .collect();
     let conflicted = before
         .uncommitted
         .iter()
@@ -441,6 +453,15 @@ fn stashed_work_comes_back_as_it_was(backend: &dyn GitBackend, worktree: &Path) 
     stashed.unwrap();
     let after = read();
     assert_eq!(files(&after), [], "files left uncommitted");
+    let read_now = committed.iter().map(|(path, _)| {
+        let version = backend.read_file(worktree, path).unwrap();
+        (path.clone(), version)
+    });
+    assert_eq!(
+        read_now.collect::<Vec<_>>(),
+        committed,
+        "files left changed"
+    );
     assert_eq!(after.stashes.len(), before.stashes.len() + 1);
     let stash = after.stashes[0].clone();
     assert_eq!(stash.message, "Stashed by the contract");
@@ -458,6 +479,7 @@ fn stashed_work_comes_back_as_it_was(backend: &dyn GitBackend, worktree: &Path) 
     assert!(apply(Restore::Pop).is_err(), "overwrote uncommitted files");
     assert_eq!(files(&read()), files(&before));
     backend.drop_stash(worktree, Trusted, &stash.sha).unwrap();
+    assert!(apply(Restore::Apply).is_err(), "applied a dropped stash");
 
     backend.stash(worktree, Trusted, "Popped").unwrap();
     let popped = read().stashes[0].sha.clone();

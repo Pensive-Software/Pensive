@@ -960,6 +960,32 @@ mod tests {
     }
 
     #[test]
+    fn a_pop_leaves_what_is_staged_staged() {
+        let repo = Repo::new();
+        repo.write("stashed", "base\n");
+        repo.write("staged", "base\n");
+        repo.commit_all("base");
+        repo.write("stashed", "stashed\n");
+        repo.run(&["add", "stashed"]);
+        let git = GitCli::from_env();
+        git.stash(&repo.path(), Trust::Trusted, "stashed").unwrap();
+        repo.write("staged", "staged\n");
+        repo.run(&["add", "staged"]);
+        let sha = repo.changes().stashes[0].sha.clone();
+
+        let popped = git.restore_stash(&repo.path(), Trust::Trusted, &sha, Restore::Pop);
+        assert_eq!(popped.unwrap(), Restored::Clean);
+        let changes = repo.changes();
+        let staging = |path: &str| {
+            let mut files = changes.uncommitted.iter();
+            let file = files.find(|file| file.path == Path::new(path)).unwrap();
+            file.staging()
+        };
+        assert_eq!(staging("staged"), Staging::Staged);
+        assert_eq!(staging("stashed"), Staging::Unstaged);
+    }
+
+    #[test]
     fn a_pull_refuses_a_branch_that_has_diverged_from_its_upstream() {
         let repo = Repo::new();
         repo.write("file", "one\n");

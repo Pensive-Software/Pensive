@@ -154,9 +154,11 @@ pub fn short_sha(sha: &str) -> &str {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stash {
     pub sha: SharedString,
-    /// The branch it was made on, or none when no branch was checked out.
+    /// The branch it was made on, or none when no branch was checked out or Git didn't say, as
+    /// for an autostash.
     pub branch: Option<SharedString>,
-    /// The message it was made with, or else the commit it was made on.
+    /// The message it was made with, or else the commit it was made on, or for a stash Git made
+    /// itself, such as an autostash, what Git called it.
     pub message: SharedString,
     pub made: SystemTime,
 }

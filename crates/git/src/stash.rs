@@ -17,18 +17,22 @@ pub(crate) fn list(cli: &Runner<'_>) -> Result<Vec<Stash>> {
 }
 
 /// A line of [`list`]: the stash's commit, when it was made, and the subject Git gave it, which
-/// is `On <branch>: <message>`, or `WIP on <branch>: <sha> <title>` without a message.
+/// is `On <branch>: <message>`, or `WIP on <branch>: <sha> <title>` without a message. Any other
+/// subject, such as an autostash's, is the whole message.
 fn parse(line: &str) -> Option<Stash> {
     let mut fields = line.splitn(3, '\t');
     let (sha, made, subject) = (fields.next()?, fields.next()?, fields.next()?);
-    let subject = subject
+    let (branch, message) = subject
         .strip_prefix("WIP on ")
-        .or_else(|| subject.strip_prefix("On "))?;
-    // Git allows no `:` in a branch name.
-    let (branch, message) = subject.split_once(": ")?;
+        .or_else(|| subject.strip_prefix("On "))
+        // Git allows no `:` in a branch name.
+        .and_then(|on| on.split_once(": "))
+        .map_or((None, subject), |(branch, message)| {
+            ((branch != "(no branch)").then_some(branch), message)
+        });
     Some(Stash {
         sha: sha.to_string().into(),
-        branch: (branch != "(no branch)").then(|| branch.to_string().into()),
+        branch: branch.map(|branch| branch.to_string().into()),
         message: message.to_string().into(),
         made: SystemTime::UNIX_EPOCH + Duration::from_secs(made.parse().ok()?),
     })
@@ -53,18 +57,30 @@ pub(crate) fn stash(cli: &Runner<'_>, message: &str) -> Result<()> {
     Ok(())
 }
 
-/// Applies the stash at `sha`, with what was staged staged again when Git can do that. Popping
-/// drops it after, unless it conflicts, when Git leaves the conflicted files to resolve and the
-/// stash is kept.
+/// Applies the stash at `sha`, with what was staged staged again when nothing is staged now
+/// and Git can do that. Popping drops it after, unless it conflicts, when Git leaves the
+/// conflicted files to resolve and the stash is kept.
 pub(crate) fn restore(cli: &Runner<'_>, sha: &str, restore: Restore) -> Result<Restored> {
+    // Git applies a stash that was dropped, as long as its commit is still around.
+    position(cli, sha)?;
     let unmerged = || {
         cli.git(&["ls-files", "--unmerged"])
             .map(|out| !out.is_empty())
     };
     let already_unmerged = unmerged()?;
-    let mut applied = cli.git(&["stash", "apply", "--quiet", "--index", sha]);
-    // Git refuses `--index` when the staged changes don't apply, without touching anything.
-    if applied.is_err() && !unmerged()? {
+    let status = || cli.git(&["status", "--porcelain=v2", "-z"]);
+    let before = status()?;
+    // `--index` unstages what's staged on its way to refusing.
+    let staged = !cli
+        .git(&["diff", "--cached", "--name-only", "-z"])?
+        .is_empty();
+    let mut applied = if staged {
+        cli.git(&["stash", "apply", "--quiet", sha])
+    } else {
+        cli.git(&["stash", "apply", "--quiet", "--index", sha])
+    };
+    // `--index` fails when the staged changes don't apply, and then Git may have changed nothing.
+    if applied.is_err() && !staged && status()? == before {
         applied = cli.git(&["stash", "apply", "--quiet", sha]);
     }
     match applied {
@@ -79,18 +95,24 @@ pub(crate) fn restore(cli: &Runner<'_>, sha: &str, restore: Restore) -> Result<R
     }
 }
 
-/// Drops the stash at `sha`. Git drops by position, which another stash made since moves, so the
-/// position is found first.
+/// Drops the stash at `sha`.
 pub(crate) fn drop_stash(cli: &Runner<'_>, sha: &str) -> Result<()> {
+    let position = position(cli, sha)?;
+    cli.git(&["stash", "drop", "--quiet", &position]).map(drop)
+}
+
+/// Where the stash at `sha` is in the list, as `stash@{n}`, which Git drops by. Another stash
+/// made since moves it.
+fn position(cli: &Runner<'_>, sha: &str) -> Result<String> {
     let listed = cli.git(&["stash", "list", "--format=%H %gd"])?;
     let listed = String::from_utf8_lossy(&listed);
-    let Some(position) = listed
+    let position = listed
         .lines()
-        .find_map(|line| line.strip_prefix(sha)?.strip_prefix(' '))
-    else {
-        bail!("there's no stash {}", model::short_sha(sha));
-    };
-    cli.git(&["stash", "drop", "--quiet", position]).map(drop)
+        .find_map(|line| line.strip_prefix(sha)?.strip_prefix(' '));
+    match position {
+        Some(position) => Ok(position.to_owned()),
+        None => bail!("there's no stash {}", model::short_sha(sha)),
+    }
 }
 
 #[cfg(test)]
@@ -107,5 +129,8 @@ mod tests {
         assert_eq!(wip.branch.as_deref(), Some("main"));
         assert_eq!(wip.message, "7d57b11 init");
         assert_eq!(stash("On (no branch): detached").branch, None);
+        let autostash = stash("autostash");
+        assert_eq!(autostash.branch, None);
+        assert_eq!(autostash.message, "autostash");
     }
 }

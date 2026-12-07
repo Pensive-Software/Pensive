@@ -96,9 +96,10 @@ pub trait GitBackend: Send + Sync + Debug {
     /// to stash, and while a conflict is left to resolve.
     fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()>;
 
-    /// Brings back the stash at `sha`, with its staged files staged again when Git can do that.
-    /// A conflict leaves its files to resolve and keeps the stash, even when popping. Git refuses
-    /// without changing anything when the stash would overwrite uncommitted changes.
+    /// Brings back the stash at `sha`, with its staged files staged again when nothing is staged
+    /// and Git can do that. A conflict leaves its files to resolve and keeps the stash, even when
+    /// popping. Fails when there's no such stash, and when the stash would overwrite uncommitted
+    /// changes, which Git may refuse partway through.
     fn restore_stash(
         &self,
         worktree: &Path,
