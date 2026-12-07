@@ -46,17 +46,28 @@ impl ProjectView {
     /// Shows the Files panel with a row to name a new file in, in the open file's folder, or at
     /// the root when no file is open or its folder isn't in the tree.
     pub(crate) fn new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self
+            .selected_uncommitted()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        self.new_file_in(folder, window, cx);
+    }
+
+    /// Shows the Files panel with a row to name a new file in `folder`, relative to the root, or
+    /// at the root when the tree doesn't show `folder`.
+    pub(super) fn new_file_in(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A row already open would otherwise cancel the new one as its field loses focus.
         self.files_panel.new_file = None;
         self.show_panel(Panel::Files, cx);
         let Some(files) = self.files(cx) else {
             return;
         };
-        let folder = self
-            .selected_uncommitted()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
         let folder = self.files_panel.reveal_folder(folder, &files, cx);
         let input = cx.new(TextInput::new);
         let focus = input.focus_handle(cx);

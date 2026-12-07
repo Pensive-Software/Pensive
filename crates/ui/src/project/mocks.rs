@@ -248,6 +248,36 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 cx,
             )
         }),
+        mock_window::mock("files_panel", "menu_on_folder", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    view.show_panel(Panel::Files, cx);
+                    let at = at(window, 190., 182.);
+                    view.show_tree_menu("crates", true, at, Some(0), cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "menu_on_file", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    view.show_panel(Panel::Files, cx);
+                    let at = at(window, 240., 362.);
+                    let path = "crates/components/src/palette.rs";
+                    view.show_tree_menu(path, false, at, None, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "new_file_from_menu", |window, cx| {
+            framed(
+                |view, window, cx| view.new_file_in("crates/theme/src".into(), window, cx),
+                window,
+                cx,
+            )
+        }),
         mock_window::fixed("files_panel", "new_file_dense", |window, cx| {
             cx.set_global(DensityPreset::Dense.density());
             framed(
@@ -267,6 +297,12 @@ fn reading(projects: fn() -> Projects, window: &mut Window, cx: &mut App) -> Any
     let projects = cx.new(|_| projects());
     cx.new(|cx| Pensive::new(projects, Some(PENSIVE), window, cx))
         .into()
+}
+
+/// The point `x`, `y` in the window, in dp.
+fn at(window: &Window, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+    let rem = window.rem_size();
+    gpui::point(theme::dp(x).to_pixels(rem), theme::dp(y).to_pixels(rem))
 }
 
 fn untouched(_: &mut ProjectView, _: &mut Window, _: &mut Context<ProjectView>) {}

@@ -13,6 +13,7 @@ mod mocks;
 mod new_file;
 mod side_panel;
 mod tree;
+mod tree_menu;
 
 use std::{
     collections::HashMap,
@@ -63,6 +64,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-p", FilterFiles, Some(CONTEXT), cx),
     ]);
     new_file::bind_keys(cx);
+    tree_menu::bind_keys(cx);
 }
 
 /// How the Changes panel lays out files, for the uncommitted work and any commit that's open.
@@ -781,12 +783,20 @@ impl Render for ProjectView {
         let changes = self.changes(cx);
         div()
             .id("project")
-            .key_context(CONTEXT)
+            .key_context({
+                let mut context = gpui::KeyContext::default();
+                context.add(CONTEXT);
+                if self.files_panel.menu.is_some() {
+                    context.add(tree_menu::CONTEXT);
+                }
+                context
+            })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::copy_path))
             .on_action(cx.listener(Self::commit_staged))
             .on_action(cx.listener(Self::filter_files))
             .on_action(cx.listener(Self::on_new_file))
+            .on_action(cx.listener(Self::on_close_tree_menu))
             .flex()
             .flex_1()
             .min_h_0()
@@ -807,7 +817,7 @@ impl Render for ProjectView {
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext,
+        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext,
         VisualTestContext, point,
     };
     use model::{
@@ -1137,6 +1147,53 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(new_file_folder(&view, cx), None);
         view.read_with(cx, |view, _| assert!(view.notice.is_none()));
+    }
+
+    #[gpui::test]
+    async fn the_tree_menu_names_a_new_file_in_the_folder_clicked_or_beside_the_file(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, _, _, cx) = project_window(cx).await;
+        for (path, folder, expected) in [
+            ("crates/theme/src", true, "crates/theme/src"),
+            ("crates/theme/src/colors.rs", false, "crates/theme/src"),
+        ] {
+            view.update_in(cx, |view, window, cx| {
+                view.open_tree_menu(path.into(), folder, Point::default(), cx);
+                view.pick(0, window, cx);
+            });
+            assert_eq!(
+                new_file_folder(&view, cx),
+                Some(expected.into()),
+                "from {path}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn the_tree_menu_copies_the_path_clicked_and_escape_closes_it(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = project_window(cx).await;
+        let path = "crates/theme/src/colors.rs";
+        let open = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                window.focus(&view.focus_handle, cx);
+                view.open_tree_menu(path.into(), false, Point::default(), cx);
+            });
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.files_panel.menu.is_some())
+        };
+
+        open(cx);
+        view.update_in(cx, |view, window, cx| view.pick(1, window, cx));
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(path));
+        assert!(!is_open(cx), "picking left the menu open");
+
+        open(cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx), "Escape left the menu open");
     }
 
     #[gpui::test]
