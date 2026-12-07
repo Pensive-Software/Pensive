@@ -157,7 +157,9 @@ fn run_asks_for_trust_after_not_now(cx: &mut TestAppContext) {
     let run = cx.debug_bounds("run").unwrap();
     click(cx, run.center());
     assert!(asking_trust(&view, cx));
-    view.read_with(cx, |pensive, _| assert!(pensive.run_notice.is_none()));
+    view.read_with(cx, |pensive, _| {
+        assert!(pensive.run_notice.on(RunControl).is_none())
+    });
 }
 
 #[gpui::test]

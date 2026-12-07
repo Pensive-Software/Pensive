@@ -10,7 +10,7 @@ use futures::channel::oneshot;
 use gpui::{Context, Task};
 
 use super::{ProjectId, Projects, Trust, WorktreeState};
-use crate::{Checkout, GitBackend, Load};
+use crate::{Checkout, Failure, GitBackend, Load};
 
 impl WorktreeState {
     /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
@@ -158,8 +158,8 @@ impl Projects {
     }
 
     /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
-    /// made, then reads the changes again whether or not Git accepted it. A failure is reported
-    /// under `title` and returned.
+    /// made, then reads the changes again whether or not Git accepted it. A failure is held under
+    /// `title` and returned for the control that started it to show, so it doesn't also toast.
     fn write(
         &mut self,
         worktree: &Path,
@@ -171,9 +171,9 @@ impl Projects {
         let worktree = worktree.to_path_buf();
         self.writes.push(
             async move |this, cx| {
-                let Ok(write) =
-                    this.update(cx, |this, cx| this.call_git(&worktree, title, work, cx))
-                else {
+                let Ok(write) = this.update(cx, |this, cx| {
+                    this.call_git(&worktree, Failure::shown(title), work, cx)
+                }) else {
                     return;
                 };
                 let result = write.await;

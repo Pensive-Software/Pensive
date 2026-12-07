@@ -78,6 +78,9 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 cx,
             )
         }),
+        mock_window::mock("project", "pushed", |window, cx| {
+            framed(|view, _, cx| view.show_done(Control::Push, cx), window, cx)
+        }),
         mock_window::mock("project", "pull_requests_not_wired", |window, cx| {
             framed(
                 |view, _, cx| view.show_not_wired(Control::Panel(Panel::PullRequests), cx),
@@ -88,6 +91,13 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("project", "committing", |window, cx| {
             framed(
                 |view, _, cx| view.show_running(Control::Commit, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "committed", |window, cx| {
+            framed(
+                |view, _, cx| view.show_done(Control::Commit, cx),
                 window,
                 cx,
             )

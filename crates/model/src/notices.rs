@@ -64,6 +64,16 @@ impl Notices {
     /// Successes toast and fade. Warnings only go to the held list, so a noisy source can't take
     /// over the screen. Errors do both.
     pub fn report(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        let toast = notice.severity != Severity::Warning;
+        self.add(notice, toast, cx);
+    }
+
+    /// Holds `notice` without a toast, for one already showing on the control it's about.
+    pub fn report_shown(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        self.add(notice, false, cx);
+    }
+
+    fn add(&mut self, notice: Notice, toast: bool, cx: &mut Context<Self>) {
         let id = self.next_id;
         self.next_id += 1;
         let at = self.now();
@@ -81,7 +91,7 @@ impl Notices {
                 }),
             }
         }
-        if notice.severity != Severity::Warning {
+        if toast {
             self.toasts.push((id, notice));
         }
         cx.notify();
@@ -202,6 +212,16 @@ mod tests {
                 .collect();
             assert_eq!(held, ["Couldn't read", "Unknown setting"]);
             assert_eq!(notices.counts(), (1, 1));
+        });
+    }
+
+    #[gpui::test]
+    fn a_notice_shown_on_its_control_is_held_without_a_toast(cx: &mut TestAppContext) {
+        let notices = cx.new(|_| Notices::default());
+        notices.update(cx, |notices, cx| {
+            notices.report_shown(notice(Severity::Error, "Couldn't push"), cx);
+            assert!(notices.toasts().is_empty());
+            assert_eq!(notices.counts(), (1, 0));
         });
     }
 

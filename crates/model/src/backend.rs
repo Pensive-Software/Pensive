@@ -30,12 +30,12 @@ impl<B: ?Sized + Send + Sync + 'static> Backend<B> {
         Self { backend, origin }
     }
 
-    /// Runs `work` on the background executor. A failure is reported under `title`, such as
-    /// "Couldn't open ~/code/harbor", and still returned, for a view that also shows it on the
-    /// control that started the call.
+    /// Runs `work` on the background executor. A failure is reported as `failure` says, such as
+    /// under "Couldn't open ~/code/harbor", and still returned, for a view that also shows it on
+    /// the control that started the call.
     pub fn call<T: Send + 'static>(
         &self,
-        title: impl Into<SharedString>,
+        failure: impl Into<Failure>,
         work: impl FnOnce(&B) -> Result<T> + Send + 'static,
         cx: &mut App,
     ) -> Task<Result<T>> {
@@ -43,24 +43,24 @@ impl<B: ?Sized + Send + Sync + 'static> Backend<B> {
         let running = cx
             .background_executor()
             .spawn(async move { work(&backend) });
-        self.report(title.into(), running, cx)
+        self.report(failure.into(), running, cx)
     }
 
     /// Calls `work`, which returns at once with what to wait for, such as an answer from a
     /// thread of the backend's own, and reports a failure as [`Self::call`] does.
     pub fn wait<T: 'static, F: Future<Output = Result<T>> + 'static>(
         &self,
-        title: impl Into<SharedString>,
+        failure: impl Into<Failure>,
         work: impl FnOnce(&B) -> F,
         cx: &mut App,
     ) -> Task<Result<T>> {
         let running = work(&self.backend);
-        self.report(title.into(), running, cx)
+        self.report(failure.into(), running, cx)
     }
 
     fn report<T: 'static>(
         &self,
-        title: SharedString,
+        failure: Failure,
         running: impl Future<Output = Result<T>> + 'static,
         cx: &mut App,
     ) -> Task<Result<T>> {
@@ -68,10 +68,53 @@ impl<B: ?Sized + Send + Sync + 'static> Backend<B> {
         cx.spawn(async move |cx| {
             let result = running.await;
             if let Err(error) = &result {
-                let notice = Notice::failed(title, origin, error);
-                cx.update(|cx| Notices::post(notice, cx));
+                let notice = Notice::failed(failure.title, origin, error);
+                cx.update(|cx| {
+                    Notices::global(cx).update(cx, |notices, cx| match failure.shown {
+                        true => notices.report_shown(notice, cx),
+                        false => notices.report(notice, cx),
+                    })
+                });
             }
             result
         })
+    }
+}
+
+/// How a failed call is reported: under its title, and as a toast unless a control shows it.
+pub struct Failure {
+    title: SharedString,
+    shown: bool,
+}
+
+impl Failure {
+    /// A failure the control that started the call shows, so it's held for the badge without a
+    /// toast.
+    pub fn shown(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            shown: true,
+        }
+    }
+}
+
+impl From<&'static str> for Failure {
+    fn from(title: &'static str) -> Self {
+        SharedString::from(title).into()
+    }
+}
+
+impl From<String> for Failure {
+    fn from(title: String) -> Self {
+        SharedString::from(title).into()
+    }
+}
+
+impl From<SharedString> for Failure {
+    fn from(title: SharedString) -> Self {
+        Self {
+            title,
+            shown: false,
+        }
     }
 }

@@ -2,13 +2,23 @@
 //! badge, the Run button and the window
 //! controls, with the empty space dragging the window.
 
-use gpui::{
-    AnyElement, App, Div, ElementId, Entity, MouseButton, Pixels, Point, SharedString, Stateful,
-    Window, WindowControlArea, div, point, prelude::*, px,
-};
-use theme::{ActiveTheme, Dp, HAIRLINE, IconSize, Typeset, dp};
+use std::time::Duration;
 
-use crate::{Breadcrumb, Callback, Icon, IconButton, IconName, Tone, callback};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, Div, ElementId, Entity, MouseButton, Pixels, Point,
+    SharedString, Stateful, Window, WindowControlArea, div, ease_out_quint, point, prelude::*, px,
+};
+use theme::{ActiveTheme, Dp, HAIRLINE, IconSize, Typeset, dp, faded};
+
+use crate::{
+    Breadcrumb, Callback, Icon, IconButton, IconName, Tone, callback,
+    transition::{mix, transition},
+};
+
+/// How long the badge's pulse at a new error takes to fade.
+const PULSE: Duration = Duration::from_millis(400);
+/// How strong the pulse starts, as the error hue's opacity.
+const PULSE_STRENGTH: f32 = 0.35;
 
 /// Room left of the crumbs for the macOS window buttons.
 const TRAFFIC_LIGHTS_WIDTH: Dp = dp(76.);
@@ -138,6 +148,8 @@ impl TitleBar {
 
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = ElementId::Name("notices".into());
+        let error_count = transition(&id, self.notices.0, window, cx);
         let theme = cx.theme();
         let colors = &theme.colors;
         let density = cx.density();
@@ -271,8 +283,8 @@ impl RenderOnce for TitleBar {
                         .child(count.to_string())
                 })
             };
-            div()
-                .id("notices")
+            let badge = div()
+                .id(id.clone())
                 .occlude()
                 .flex()
                 .items_center()
@@ -290,7 +302,23 @@ impl RenderOnce for TitleBar {
                 .children(part(Tone::Warning, warnings))
                 .when_some(self.on_notices, |badge, handler| {
                     badge.on_click(move |_, window, cx| handler((), window, cx))
-                })
+                });
+            // A new error pulses the badge, so a failure that folds into it is seen arriving.
+            let flash = faded(Tone::Error.outline(colors), PULSE_STRENGTH);
+            let rest = match self.notices_open {
+                true => colors.surface_raised,
+                false => faded(flash, 0.),
+            };
+            match error_count.moved() && error_count.to > error_count.from {
+                true => badge
+                    .with_animation(
+                        error_count.animation_id(&id, "pulse"),
+                        Animation::new(PULSE).with_easing(ease_out_quint()),
+                        move |badge, delta| badge.bg(mix(flash, rest, delta)),
+                    )
+                    .into_any_element(),
+                false => badge.into_any_element(),
+            }
         });
 
         let controls = self.controls.then(|| {

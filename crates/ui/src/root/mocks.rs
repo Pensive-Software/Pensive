@@ -110,7 +110,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
             let view = mock_window::pensive(Some(PENSIVE), w, cx);
             view.update(cx, |pensive, _| {
                 let notice = model::Notice::not_wired("Run");
-                pensive.run_notice = Some(ControlNotice::lasting(RunControl, notice));
+                pensive.run_notice = ControlNotice::lasting(RunControl, notice);
             });
             view.into()
         }),

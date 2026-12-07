@@ -190,7 +190,7 @@ pub(crate) struct SettingsView {
     hovered: Option<usize>,
     hovered_tool: Option<Tool>,
     gear_hovered: bool,
-    notice: Option<ControlNotice<Tool>>,
+    notice: ControlNotice<Tool>,
     /// Whether the rail names its buttons, which fills the room beside a short list of pages.
     names: bool,
     /// Counts the names' toggles, so each one's slide starts over.
@@ -253,7 +253,7 @@ impl SettingsView {
             hovered: None,
             hovered_tool: None,
             gear_hovered: false,
-            notice: None,
+            notice: ControlNotice::default(),
             names: true,
             names_toggles: 0,
             names_sliding: None,
@@ -607,8 +607,8 @@ impl SettingsView {
                 Err(error) => Notice::failed("Couldn't open settings.toml", Origin::Config, &error),
             };
             view.update(cx, |view, cx| {
-                let clear = |view: &mut Self| view.notice = None;
-                view.notice = Some(ControlNotice::new(Tool::OpenFile, notice, clear, cx));
+                let clear = |view: &mut Self| view.notice.clear();
+                view.notice.show(Tool::OpenFile, notice, clear, cx);
                 cx.notify();
             })
             .ok();
@@ -1102,12 +1102,10 @@ mod tests {
         });
         view.update(cx, |view, cx| view.use_tool(Tool::OpenFile, cx));
         cx.run_until_parked();
-        let notice = view.read_with(cx, |view, _| {
-            view.notice
-                .as_ref()
-                .map(|shown| (shown.control, shown.notice.severity))
+        let severity = view.read_with(cx, |view, _| {
+            view.notice.on(Tool::OpenFile).map(|notice| notice.severity)
         });
-        assert_eq!(notice, Some((Tool::OpenFile, model::Severity::Warning)));
+        assert_eq!(severity, Some(model::Severity::Warning));
     }
 
     #[gpui::test]

@@ -49,6 +49,7 @@ pub struct RunButton {
     open: Option<bool>,
     hovered: Option<usize>,
     notice: Option<AnyElement>,
+    outcome: Tone,
     on_action: Option<Callback<RunAction>>,
 }
 
@@ -62,6 +63,7 @@ impl RunButton {
             open: None,
             hovered: None,
             notice: None,
+            outcome: Tone::Neutral,
             on_action: None,
         }
     }
@@ -82,6 +84,12 @@ impl RunButton {
     /// Shown under the button, such as a notice about clicking it.
     pub fn notice(mut self, notice: Option<AnyElement>) -> Self {
         self.notice = notice;
+        self
+    }
+
+    /// How its last use went, shown on it for a moment as an outline in the tone's hue.
+    pub fn outcome(mut self, outcome: Tone) -> Self {
+        self.outcome = outcome;
         self
     }
 
@@ -270,7 +278,7 @@ impl RenderOnce for RunButton {
                     });
                 })
         };
-        div()
+        let button = div()
             .id("run")
             .relative()
             .flex()
@@ -278,7 +286,6 @@ impl RenderOnce for RunButton {
             .h(dp(28.))
             .rounded(density.radius_md)
             .border_1()
-            .border_color(edge)
             .bg(colors.surface_raised)
             .typeset(density.small)
             .text_color(colors.text)
@@ -294,7 +301,9 @@ impl RenderOnce for RunButton {
                     .right_0()
                     .mt_1p5()
                     .child(deferred(notice).priority(1))
-            }))
+            }));
+        let id = ElementId::Name("run".into());
+        crate::outcome::outline(button, &id, Some(edge), self.outcome, window, cx)
     }
 }
 
@@ -344,12 +353,19 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     }),
                 )
                 .section(
+                    "Outcome",
+                    [(
+                        "A hint",
+                        bar(RunButton::new(choices(), Some(0)).outcome(Tone::Warning)),
+                    )],
+                )
+                .section(
                     "Nothing saved",
                     [("", bar(RunButton::new(Vec::new(), None)))],
                 )
                 .into_any_element()
         })
-        .size(800., 560.),
+        .size(800., 680.),
         mock::Mock::component("run_button", "picker", || {
             crate::Gallery::new("RunButton")
                 .section(

@@ -12,7 +12,7 @@ use settings::Scope;
 use theme::{ActiveTheme, IconSize, Typeset};
 
 use super::{CATEGORY_IN, CATEGORY_OUT, SettingsView, Spot, Tool, outline::Category, search::Hits};
-use crate::{notices, rail_gear::rail_gear, shortcut::shortcut, view_callback, view_callback_with};
+use crate::{rail_gear::rail_gear, shortcut::shortcut, view_callback, view_callback_with};
 
 /// A row of a category's list.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,16 +71,13 @@ impl SettingsView {
             false => "Show names",
         };
         let tool = |tool: Tool, icon: IconName, name: &'static str| {
-            let notice = self
-                .notice
-                .as_ref()
-                .and_then(|shown| shown.on(tool))
-                .map(notices::tooltip);
+            let notice = self.notice.tooltip(tool);
             div()
                 .relative()
                 .child(
                     RailButton::new(("tool", tool as usize), icon, name)
                         .named(named)
+                        .outcome(self.notice.tone(tool))
                         .hovered(self.hovered_tool == Some(tool) && notice.is_none())
                         .on_hover(view_callback_with(
                             cx,

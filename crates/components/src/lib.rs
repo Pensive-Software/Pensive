@@ -22,6 +22,7 @@ mod menu;
 mod nav_list;
 mod next_card;
 mod notice_list;
+mod outcome;
 mod panel_message;
 mod rail;
 mod resize_handle;

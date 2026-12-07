@@ -22,12 +22,12 @@ use std::{
 
 use components::{IconName, Rail, RailItem};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
-    Window, actions, deferred, div, prelude::*,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
+    Subscription, Task, Window, actions, deferred, div, prelude::*,
 };
 use model::{
-    Changes, Checkout, FileChange, FileKey, Load, Notice, Origin, ProjectId, Projects, Source,
-    Staging, WorktreeFiles,
+    Changes, Checkout, FileChange, FileKey, Load, Notice, Origin, ProjectId, Projects, Severity,
+    Source, Staging, WorktreeFiles,
 };
 use strum::VariantArray;
 use theme::Dp;
@@ -37,7 +37,7 @@ use crate::{
     PANEL, clear_after,
     control_notice::ControlNotice,
     editor::{Editor, OpenDefinition},
-    key_binding, notices,
+    key_binding,
     rail_gear::{GearClicked, rail_gear},
     text_input::TextInput,
     view_callback, view_callback_with,
@@ -152,6 +152,18 @@ impl Control {
     fn failed(self) -> String {
         format!("Couldn't {}", self.name().to_lowercase())
     }
+
+    /// What it says once Git did what it asked, such as "Pushed".
+    fn done(self) -> &'static str {
+        match self {
+            Control::Fetch => "Fetched",
+            Control::Pull => "Pulled",
+            Control::Push => "Pushed",
+            Control::Commit => "Committed",
+            Control::NewFile => "Created",
+            Control::Panel(_) => "Done",
+        }
+    }
 }
 
 pub struct ProjectView {
@@ -169,7 +181,7 @@ pub struct ProjectView {
     tooltip_delay: Option<Task<()>>,
     /// Set after Ctrl Shift C, until the tooltip goes back to the path.
     copied: Option<Task<()>>,
-    notice: Option<ControlNotice<Control>>,
+    notice: ControlNotice<Control>,
     /// The Git commands running, by the control that started each.
     running: HashMap<Control, Task<()>>,
     /// What the panel beside the rail shows.
@@ -255,7 +267,7 @@ impl ProjectView {
             tooltip: None,
             tooltip_delay: None,
             copied: None,
-            notice: None,
+            notice: ControlNotice::default(),
             running: HashMap::new(),
             panel: Panel::Changes,
             panel_width: PANEL,
@@ -344,7 +356,7 @@ impl ProjectView {
     #[cfg(feature = "mocks")]
     pub fn show_not_wired(&mut self, control: Control, cx: &mut Context<Self>) {
         let notice = Notice::not_wired(control.name());
-        self.notice = Some(ControlNotice::lasting(control, notice));
+        self.notice = ControlNotice::lasting(control, notice);
         cx.notify();
     }
 
@@ -353,7 +365,15 @@ impl ProjectView {
     pub fn show_failure(&mut self, control: Control, error: &str, cx: &mut Context<Self>) {
         let error = anyhow::anyhow!(error.to_owned());
         let notice = Notice::failed(control.failed(), Origin::Git, &error);
-        self.notice = Some(ControlNotice::lasting(control, notice));
+        self.notice = ControlNotice::lasting(control, notice);
+        cx.notify();
+    }
+
+    /// Shows that Git did what `control` asked, as if it had just answered.
+    #[cfg(feature = "mocks")]
+    pub fn show_done(&mut self, control: Control, cx: &mut Context<Self>) {
+        let notice = Notice::done(control.done(), Origin::Git);
+        self.notice = ControlNotice::lasting(control, notice);
         cx.notify();
     }
 
@@ -537,8 +557,8 @@ impl ProjectView {
 
     /// Shows `notice` beside `control` for a while.
     fn show_notice(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
-        let clear = |this: &mut Self| this.notice = None;
-        self.notice = Some(ControlNotice::new(control, notice, clear, cx));
+        let clear = |this: &mut Self| this.notice.clear();
+        self.notice.show(control, notice, clear, cx);
         cx.notify();
     }
 
@@ -557,6 +577,15 @@ impl ProjectView {
         })
     }
 
+    /// What `control` says: how its last use went while that shows on it, or else `rest`.
+    pub(super) fn label(&self, control: Control, rest: impl Into<SharedString>) -> SharedString {
+        match self.notice.on(control).map(|notice| notice.severity) {
+            Some(Severity::Success) => control.done().into(),
+            Some(Severity::Error) => control.failed().into(),
+            _ => rest.into(),
+        }
+    }
+
     /// `control` with its notice in a tooltip, right-aligned to it: below in the header, above at
     /// the bottom of the panel.
     pub(super) fn with_notice(
@@ -564,11 +593,7 @@ impl ProjectView {
         control: Control,
         element: impl IntoElement,
     ) -> impl IntoElement {
-        let notice = self
-            .notice
-            .as_ref()
-            .and_then(|shown| shown.on(control))
-            .map(notices::tooltip);
+        let notice = self.notice.tooltip(control);
         div()
             .relative()
             .child(element)
@@ -642,19 +667,18 @@ impl ProjectView {
         let run = self
             .projects
             .update(cx, |projects, cx| start(projects, &worktree, cx));
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|shown| shown.control == control)
-        {
-            self.notice = None;
+        if self.notice.on(control).is_some() {
+            self.notice.clear();
         }
         let task = cx.spawn(async move |this, cx| {
             let result = run.await;
             this.update(cx, |this, cx| {
                 this.running.remove(&control);
                 match result {
-                    Ok(()) => done(this, cx),
+                    Ok(()) => {
+                        done(this, cx);
+                        this.show_notice(control, Notice::done(control.done(), Origin::Git), cx);
+                    }
                     Err(error) => {
                         let notice = Notice::failed(control.failed(), Origin::Git, &error);
                         this.show_notice(control, notice, cx);
@@ -742,12 +766,14 @@ impl ProjectView {
                 dimmed: false,
             })
             .collect();
-        let notice = self.notice.as_ref().and_then(|shown| match shown.control {
-            Control::Panel(panel) => Some((
+        let notice = Panel::VARIANTS.iter().find_map(|&panel| {
+            let control = Control::Panel(panel);
+            let tooltip = self.notice.tooltip(control)?;
+            Some((
                 panel.index(),
-                notices::tooltip(&shown.notice).into_any_element(),
-            )),
-            _ => None,
+                self.notice.tone(control),
+                tooltip.into_any_element(),
+            ))
         });
         Rail::new(items, self.panel.index())
             .hovered(self.rail_hovered)
@@ -946,7 +972,7 @@ mod tests {
         view.read_with(cx, |view, cx| {
             assert!(view.message.read(cx).text().is_empty());
             assert!(!view.is_running(Control::Commit));
-            assert!(view.notice.is_none());
+            assert_eq!(view.notice.on(Control::Commit).unwrap().title, "Committed");
         });
     }
 
@@ -959,9 +985,8 @@ mod tests {
         press_commit(&view, cx);
         assert_eq!(changes(&projects, cx).commits.len(), before);
         view.read_with(cx, |view, _| {
-            let shown = view.notice.as_ref().unwrap();
-            assert_eq!(shown.control, Control::Commit);
-            assert_eq!(shown.notice.title, "Write a commit message first");
+            let notice = view.notice.on(Control::Commit).unwrap();
+            assert_eq!(notice.title, "Write a commit message first");
         });
     }
 
@@ -976,7 +1001,10 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(changes(&projects, cx).ahead_of_upstream(), 0);
-        view.read_with(cx, |view, _| assert!(!view.is_running(Control::Push)));
+        view.read_with(cx, |view, _| {
+            assert!(!view.is_running(Control::Push));
+            assert_eq!(view.notice.on(Control::Push).unwrap().title, "Pushed");
+        });
     }
 
     #[gpui::test]
@@ -1087,10 +1115,15 @@ mod tests {
         view.update(cx, |view, cx| view.sync(Control::Pull, cx));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
-            let shown = view.notice.as_ref().unwrap();
-            assert_eq!(shown.control, Control::Pull);
-            assert_eq!(shown.notice.title, "Couldn't pull");
+            let notice = view.notice.on(Control::Pull).unwrap();
+            assert_eq!(notice.title, "Couldn't pull");
             assert!(!view.is_running(Control::Pull));
+        });
+        // The button already says why, so the failure goes to the badge without a toast.
+        let notices = cx.update(|_, cx| model::Notices::global(cx));
+        notices.read_with(cx, |notices, _| {
+            assert!(notices.toasts().is_empty());
+            assert_eq!(notices.counts(), (1, 0));
         });
     }
 }
