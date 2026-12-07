@@ -1,10 +1,13 @@
 //! A `GitBackend` that answers from the sample repositories instead of running Git, and keeps
-//! saved files, staging, commits, branches and what's been pushed and pulled in memory.
+//! saved files, staging, commits, branches, stashes and what's been pushed and pulled in memory.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use anyhow::{Result, bail};
@@ -13,8 +16,8 @@ use gpui::SharedString;
 use super::changes;
 use crate::{
     Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileStatus,
-    FileVersions, FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Source,
-    TomlFile, Trust, Upstream, Version, WorktreeFiles,
+    FileVersions, FixtureGap, GitBackend, PROJECT_FILE, PROJECT_THEMES, Repository, Restore,
+    Restored, Source, Stash, TomlFile, Trust, Upstream, Version, WorktreeFiles,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -62,6 +65,10 @@ pub struct FakeGit {
     commits: Mutex<HashMap<PathBuf, Vec<MadeCommit>>>,
     /// Each main worktree's uncommitted files since its last commit, in place of the samples'.
     uncommitted: Mutex<HashMap<PathBuf, Vec<FileChange>>>,
+    /// Each repository's stashes by its root, newest first, with the files each set aside.
+    stashes: Mutex<HashMap<PathBuf, Vec<MadeStash>>>,
+    /// How many stashes have been made, to give each its own sha.
+    stashes_made: AtomicUsize,
     /// The commits each main worktree has pushed, which its upstream then has.
     pushed: Mutex<HashMap<PathBuf, HashSet<SharedString>>>,
     /// Main worktrees pulled since their samples, which leaves them behind by nothing.
@@ -73,6 +80,13 @@ pub struct FakeGit {
     /// The trust each worktree's changes, and each file's versions by its path, were last read
     /// with.
     read_with: Mutex<HashMap<(PathBuf, Option<PathBuf>), Trust>>,
+}
+
+/// A stash made in a main worktree, with the files it set aside.
+#[derive(Debug)]
+struct MadeStash {
+    stash: Stash,
+    files: Vec<FileChange>,
 }
 
 /// A read that [`FakeGit`] can fail.
@@ -105,6 +119,8 @@ impl Default for FakeGit {
             staged: Mutex::default(),
             commits: Mutex::default(),
             uncommitted: Mutex::default(),
+            stashes: Mutex::default(),
+            stashes_made: AtomicUsize::default(),
             pushed: Mutex::default(),
             pulled: Mutex::default(),
             project_ids: Mutex::default(),
@@ -203,11 +219,23 @@ impl FakeGit {
     /// Refuses, as Git does, to change branch while a merge is left to finish.
     fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
         let changes = self.changes(worktree, Trust::Trusted, 0, None)?;
-        let conflicted = |file: &FileChange| file.worktree == Some(FileStatus::Conflicted);
+        let conflicted = |file: &FileChange| file.status() == FileStatus::Conflicted;
         if changes.uncommitted.iter().any(conflicted) {
             bail!("a merge is left to finish");
         }
         Ok(())
+    }
+
+    /// Leaves `files` uncommitted in `worktree` in place of what was, staged as they say.
+    fn leave_uncommitted(&self, worktree: &Path, files: Vec<FileChange>) {
+        self.staged
+            .lock()
+            .expect("not poisoned")
+            .retain(|(root, _), _| root != worktree);
+        self.uncommitted
+            .lock()
+            .expect("not poisoned")
+            .insert(worktree.to_path_buf(), files);
     }
 
     /// The versions of the file at `path` in the commit with `sha`, if it was made here, with
@@ -268,14 +296,19 @@ impl GitBackend for FakeGit {
                 .any(|branch| branch == name)
         });
         let unknown_base = base.filter(|_| known.is_none()).map(Into::into);
+        let stashes = self.stashes.lock().expect("not poisoned");
+        let stashes = stashes.get(&repository.root).into_iter().flatten();
+        let stashes = stashes.map(|made| made.stash.clone()).collect();
         let samples = changes::changes_in(worktree).filter(|_| self.sample_changes);
         let Some(mut changes) = samples else {
             return Ok(Changes {
                 unknown_base,
+                stashes,
                 ..Changes::default()
             });
         };
         changes.unknown_base = unknown_base;
+        changes.stashes = stashes;
         if let Some(name) = known {
             let checked_out = repository
                 .worktrees
@@ -509,14 +542,7 @@ impl GitBackend for FakeGit {
             .entry(worktree.clone())
             .or_default()
             .insert(0, MadeCommit { commit, versions });
-        self.staged
-            .lock()
-            .expect("not poisoned")
-            .retain(|(root, _), _| *root != worktree);
-        self.uncommitted
-            .lock()
-            .expect("not poisoned")
-            .insert(worktree, left);
+        self.leave_uncommitted(&worktree, left);
         Ok(())
     }
 
@@ -596,6 +622,75 @@ impl GitBackend for FakeGit {
             }
         };
         here.branch = Some(branch.clone());
+        Ok(())
+    }
+
+    fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
+        trust.allow_write()?;
+        self.refuse_mid_merge(worktree)?;
+        let repository = self.sample(worktree)?;
+        let files = self.changes(worktree, trust, 0, None)?.uncommitted;
+        if files.is_empty() {
+            bail!("there are no changes to stash");
+        }
+        let made = self.stashes_made.fetch_add(1, Ordering::Relaxed);
+        let branch = repository.worktrees.iter().find(|it| it.path == worktree);
+        let stash = Stash {
+            sha: format!("57a5{made:036x}").into(),
+            branch: branch.and_then(|it| it.branch.clone()),
+            message: message.to_owned().into(),
+            made: crate::clock::now(),
+        };
+        self.stashes
+            .lock()
+            .expect("not poisoned")
+            .entry(repository.root)
+            .or_default()
+            .insert(0, MadeStash { stash, files });
+        self.leave_uncommitted(worktree, Vec::new());
+        Ok(())
+    }
+
+    /// Never conflicts, and refuses when a file it brings back is uncommitted.
+    fn restore_stash(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        sha: &str,
+        restore: Restore,
+    ) -> Result<Restored> {
+        trust.allow_write()?;
+        let root = self.sample(worktree)?.root;
+        let mut uncommitted = self.changes(worktree, trust, 0, None)?.uncommitted;
+        let mut stashes = self.stashes.lock().expect("not poisoned");
+        let stashes = stashes.entry(root).or_default();
+        let Some(index) = stashes.iter().position(|made| made.stash.sha == sha) else {
+            bail!("there's no stash {sha}");
+        };
+        let files = &stashes[index].files;
+        let uncommitted_too =
+            |file: &&FileChange| uncommitted.iter().any(|it| it.path == file.path);
+        if let Some(file) = files.iter().find(uncommitted_too) {
+            bail!("{} would be overwritten", file.path.display());
+        }
+        uncommitted.extend(files.iter().cloned());
+        if restore == Restore::Pop {
+            stashes.remove(index);
+        }
+        self.leave_uncommitted(worktree, uncommitted);
+        Ok(Restored::Clean)
+    }
+
+    fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()> {
+        trust.allow_write()?;
+        let root = self.sample(worktree)?.root;
+        let mut stashes = self.stashes.lock().expect("not poisoned");
+        let stashes = stashes.entry(root).or_default();
+        let before = stashes.len();
+        stashes.retain(|made| made.stash.sha != sha);
+        if stashes.len() == before {
+            bail!("there's no stash {sha}");
+        }
         Ok(())
     }
 }
