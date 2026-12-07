@@ -318,10 +318,13 @@ impl GitBackend for FakeGit {
             .map(|made| made.stash.clone())
             .collect();
         let samples = changes::changes_in(worktree).filter(|_| self.sample_changes);
+        let uncommitted = self.uncommitted.lock().expect("not poisoned");
+        let uncommitted = uncommitted.get(worktree).cloned();
         let Some(mut changes) = samples else {
             return Ok(Changes {
                 unknown_base,
                 stashes,
+                uncommitted: uncommitted.unwrap_or_default(),
                 ..Changes::default()
             });
         };
@@ -343,8 +346,8 @@ impl GitBackend for FakeGit {
             let made = made.iter().map(|made| made.commit.clone());
             changes.commits.splice(0..0, made);
         }
-        if let Some(left) = self.uncommitted.lock().expect("not poisoned").get(worktree) {
-            changes.uncommitted = left.clone();
+        if let Some(left) = uncommitted {
+            changes.uncommitted = left;
         }
         if let Some(pushed) = self.pushed.lock().expect("not poisoned").get(worktree) {
             for commit in &mut changes.commits {
@@ -684,6 +687,7 @@ impl GitBackend for FakeGit {
         restore: Restore,
     ) -> Result<Restored> {
         trust.allow_write()?;
+        self.refuse_mid_merge(worktree)?;
         let root = self.sample(worktree)?.root;
         let mut uncommitted = self.changes(worktree, trust, 0, None)?.uncommitted;
         let mut stashes = self.stashes.lock().expect("not poisoned");
@@ -731,6 +735,7 @@ mod tests {
     };
 
     const HARBOR_ROOT: &str = "~/code/harbor";
+    const PENSIVE_LINKED: &str = "~/Projects/pensive-wt/gutter-icons";
 
     fn roots() -> Vec<PathBuf> {
         repositories()
@@ -774,6 +779,32 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_stash_pops_into_a_linked_worktree() {
+        let git = FakeGit::default();
+        let (main, linked) = (Path::new(PENSIVE_ROOT), Path::new(PENSIVE_LINKED));
+        let paths = |worktree| -> Vec<PathBuf> {
+            let changes = git.changes(worktree, Trust::Trusted, 0, None).unwrap();
+            changes
+                .uncommitted
+                .into_iter()
+                .map(|file| file.path)
+                .collect()
+        };
+        let stashed = paths(main);
+        git.stash(main, Trust::Trusted, "moved").unwrap();
+        let sha = git
+            .changes(linked, Trust::Trusted, 0, None)
+            .unwrap()
+            .stashes[0]
+            .sha
+            .clone();
+
+        git.restore_stash(linked, Trust::Trusted, &sha, Restore::Pop)
+            .unwrap();
+        assert_eq!(paths(linked), stashed);
     }
 
     #[test]

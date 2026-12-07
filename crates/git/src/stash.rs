@@ -102,7 +102,8 @@ pub(crate) fn drop_stash(cli: &Runner<'_>, sha: &str) -> Result<()> {
 }
 
 /// Where the stash at `sha` is in the list, as `stash@{n}`, which Git drops by. Another stash
-/// made since moves it.
+/// made since moves it. One made between this and the drop would move it too, but Git can't drop
+/// by sha.
 fn position(cli: &Runner<'_>, sha: &str) -> Result<String> {
     let listed = cli.git(&["stash", "list", "--format=%H %gd"])?;
     let listed = String::from_utf8_lossy(&listed);

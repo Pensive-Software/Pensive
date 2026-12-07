@@ -277,12 +277,6 @@ impl Changes {
         }
     }
 
-    /// The stashes made on `branch`, newest first.
-    pub fn stashes_on<'a>(&'a self, branch: &'a str) -> impl Iterator<Item = &'a Stash> {
-        let on = move |stash: &&Stash| stash.branch.as_deref() == Some(branch);
-        self.stashes.iter().filter(on)
-    }
-
     pub fn commit(&self, sha: &str) -> Option<&Commit> {
         self.commits
             .iter()
