@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 
-use components::{IconName, Rail, RailItem};
+use components::{Button, IconName, Rail, RailItem};
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window, actions, deferred, div, prelude::*,
@@ -153,15 +153,14 @@ impl Control {
         format!("Couldn't {}", self.name().to_lowercase())
     }
 
-    /// What it says once Git did what it asked, such as "Pushed".
-    fn done(self) -> &'static str {
+    /// What it says once Git did what it asked, such as "Pushed", for a control that runs Git.
+    fn done(self) -> Option<&'static str> {
         match self {
-            Control::Fetch => "Fetched",
-            Control::Pull => "Pulled",
-            Control::Push => "Pushed",
-            Control::Commit => "Committed",
-            Control::NewFile => "Created",
-            Control::Panel(_) => "Done",
+            Control::Fetch => Some("Fetched"),
+            Control::Pull => Some("Pulled"),
+            Control::Push => Some("Pushed"),
+            Control::Commit => Some("Committed"),
+            Control::NewFile | Control::Panel(_) => None,
         }
     }
 }
@@ -372,8 +371,8 @@ impl ProjectView {
     /// Shows that Git did what `control` asked, as if it had just answered.
     #[cfg(feature = "mocks")]
     pub fn show_done(&mut self, control: Control, cx: &mut Context<Self>) {
-        let notice = Notice::done(control.done(), Origin::Git);
-        self.notice = ControlNotice::lasting(control, notice);
+        let done = control.done().expect("the control runs Git");
+        self.notice = ControlNotice::lasting(control, Notice::done(done, Origin::Git));
         cx.notify();
     }
 
@@ -577,13 +576,19 @@ impl ProjectView {
         })
     }
 
-    /// What `control` says: how its last use went while that shows on it, or else `rest`.
-    pub(super) fn label(&self, control: Control, rest: impl Into<SharedString>) -> SharedString {
-        match self.notice.on(control).map(|notice| notice.severity) {
-            Some(Severity::Success) => control.done().into(),
+    /// The button for `control`, saying `rest` unless how its last use went shows on it.
+    pub(super) fn result_button(
+        &self,
+        id: &'static str,
+        control: Control,
+        rest: impl Into<SharedString>,
+    ) -> Button {
+        let label: SharedString = match self.notice.on(control).map(|notice| notice.severity) {
+            Some(Severity::Success) => control.done().unwrap_or_default().into(),
             Some(Severity::Error) => control.failed().into(),
             _ => rest.into(),
-        }
+        };
+        Button::new(id, label).outcome(self.notice.tone(control))
     }
 
     /// `control` with its notice in a tooltip, right-aligned to it: below in the header, above at
@@ -677,7 +682,9 @@ impl ProjectView {
                 match result {
                     Ok(()) => {
                         done(this, cx);
-                        this.show_notice(control, Notice::done(control.done(), Origin::Git), cx);
+                        if let Some(done) = control.done() {
+                            this.show_notice(control, Notice::done(done, Origin::Git), cx);
+                        }
                     }
                     Err(error) => {
                         let notice = Notice::failed(control.failed(), Origin::Git, &error);
@@ -708,8 +715,8 @@ impl ProjectView {
         }
     }
 
-    /// Checks out a branch, then shows its changes from the top. Git's refusal shows in the
-    /// notices.
+    /// Checks out a branch, then shows its changes from the top. Git's refusal toasts, since no
+    /// control here started it.
     pub(crate) fn check_out(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
         if !self.trusted_or_ask(cx) {
             return;

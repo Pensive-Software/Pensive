@@ -41,6 +41,7 @@ pub struct TitleBar {
     location: Option<AnyElement>,
     notices: (usize, usize),
     notices_open: bool,
+    errors_reported: usize,
     on_notices: Option<Callback<()>>,
     controls: bool,
     on_project: Option<Callback<()>>,
@@ -68,6 +69,7 @@ impl TitleBar {
             location: None,
             notices: (0, 0),
             notices_open: false,
+            errors_reported: 0,
             on_notices: None,
             controls: false,
             on_project: None,
@@ -91,6 +93,13 @@ impl TitleBar {
     pub fn notices(mut self, errors: usize, warnings: usize, open: bool) -> Self {
         self.notices = (errors, warnings);
         self.notices_open = open;
+        self
+    }
+
+    /// How many errors have arrived, repeats included. Each new one pulses the badge, so a failure
+    /// that lands there is seen arriving.
+    pub fn errors_reported(mut self, reported: usize) -> Self {
+        self.errors_reported = reported;
         self
     }
 
@@ -149,7 +158,7 @@ impl TitleBar {
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = ElementId::Name("notices".into());
-        let error_count = transition(&id, self.notices.0, window, cx);
+        let reported = transition(&id, self.errors_reported, window, cx);
         let theme = cx.theme();
         let colors = &theme.colors;
         let density = cx.density();
@@ -303,16 +312,15 @@ impl RenderOnce for TitleBar {
                 .when_some(self.on_notices, |badge, handler| {
                     badge.on_click(move |_, window, cx| handler((), window, cx))
                 });
-            // A new error pulses the badge, so a failure that folds into it is seen arriving.
             let flash = faded(Tone::Error.outline(colors), PULSE_STRENGTH);
             let rest = match self.notices_open {
                 true => colors.surface_raised,
                 false => faded(flash, 0.),
             };
-            match error_count.moved() && error_count.to > error_count.from {
+            match reported.moved() && reported.to > reported.from {
                 true => badge
                     .with_animation(
-                        error_count.animation_id(&id, "pulse"),
+                        reported.animation_id(&id, "pulse"),
                         Animation::new(PULSE).with_easing(ease_out_quint()),
                         move |badge, delta| badge.bg(mix(flash, rest, delta)),
                     )

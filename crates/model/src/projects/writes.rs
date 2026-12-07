@@ -102,7 +102,7 @@ impl Projects {
     ) -> Task<Result<()>> {
         self.write(
             worktree,
-            "Couldn't commit",
+            Failure::shown("Couldn't commit"),
             cx,
             move |git, worktree, trust| git.commit(worktree, trust, &message),
         )
@@ -110,23 +110,32 @@ impl Projects {
 
     /// Downloads what `worktree`'s remotes have, so its changes say how far behind it is.
     pub fn fetch(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't fetch", cx, |git, worktree, trust| {
-            git.fetch(worktree, trust)
-        })
+        self.write(
+            worktree,
+            Failure::shown("Couldn't fetch"),
+            cx,
+            |git, worktree, trust| git.fetch(worktree, trust),
+        )
     }
 
     /// Moves `worktree`'s branch up to its upstream, refusing to merge or rebase.
     pub fn pull(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't pull", cx, |git, worktree, trust| {
-            git.pull(worktree, trust)
-        })
+        self.write(
+            worktree,
+            Failure::shown("Couldn't pull"),
+            cx,
+            |git, worktree, trust| git.pull(worktree, trust),
+        )
     }
 
     /// Sends `worktree`'s commits to its upstream, setting one up when there's none.
     pub fn push(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't push", cx, |git, worktree, trust| {
-            git.push(worktree, trust)
-        })
+        self.write(
+            worktree,
+            Failure::shown("Couldn't push"),
+            cx,
+            |git, worktree, trust| git.push(worktree, trust),
+        )
     }
 
     /// Checks out a branch in `worktree`, then reads the project's branches and themes and the
@@ -142,7 +151,8 @@ impl Projects {
             Checkout::Existing(_) => "Couldn't switch branch",
             Checkout::New(_) => "Couldn't create branch",
         };
-        let write = self.write(worktree, title, cx, move |git, worktree, trust| {
+        // No control shows a refused checkout, so it toasts.
+        let write = self.write(worktree, title.into(), cx, move |git, worktree, trust| {
             git.check_out(worktree, trust, &checkout)
         });
         let worktree = worktree.to_path_buf();
@@ -158,12 +168,12 @@ impl Projects {
     }
 
     /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
-    /// made, then reads the changes again whether or not Git accepted it. A failure is held under
-    /// `title` and returned for the control that started it to show, so it doesn't also toast.
+    /// made, then reads the changes again whether or not Git accepted it. A failure is reported as
+    /// `failure` says and returned.
     fn write(
         &mut self,
         worktree: &Path,
-        title: &'static str,
+        failure: Failure,
         cx: &mut Context<Self>,
         work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<()> + Send + 'static,
     ) -> Task<Result<()>> {
@@ -171,9 +181,9 @@ impl Projects {
         let worktree = worktree.to_path_buf();
         self.writes.push(
             async move |this, cx| {
-                let Ok(write) = this.update(cx, |this, cx| {
-                    this.call_git(&worktree, Failure::shown(title), work, cx)
-                }) else {
+                let Ok(write) =
+                    this.update(cx, |this, cx| this.call_git(&worktree, failure, work, cx))
+                else {
                     return;
                 };
                 let result = write.await;

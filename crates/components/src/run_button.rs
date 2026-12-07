@@ -311,8 +311,10 @@ impl RenderOnce for RunButton {
 pub(crate) fn mocks() -> Vec<mock::Mock> {
     use crate::TitleBar;
 
-    fn bar(run: RunButton) -> AnyElement {
+    /// `run` in a title bar under its own `id`, so no two share the button's state.
+    fn bar(id: &'static str, run: RunButton) -> AnyElement {
         div()
+            .id(id)
             .w(dp(640.))
             .child(TitleBar::new(None).controls(true).run(run))
             .into_any_element()
@@ -349,19 +351,25 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         ("Failed", RunState::Failed),
                     ]
                     .map(|(label, state)| {
-                        (label, bar(RunButton::new(choices(), Some(0)).state(state)))
+                        (
+                            label,
+                            bar(label, RunButton::new(choices(), Some(0)).state(state)),
+                        )
                     }),
                 )
                 .section(
                     "Outcome",
                     [(
                         "A hint",
-                        bar(RunButton::new(choices(), Some(0)).outcome(Tone::Warning)),
+                        bar(
+                            "hint",
+                            RunButton::new(choices(), Some(0)).outcome(Tone::Warning),
+                        ),
                     )],
                 )
                 .section(
                     "Nothing saved",
-                    [("", bar(RunButton::new(Vec::new(), None)))],
+                    [("", bar("nothing-saved", RunButton::new(Vec::new(), None)))],
                 )
                 .into_any_element()
         })
@@ -370,7 +378,10 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
             crate::Gallery::new("RunButton")
                 .section(
                     "Picker open, with demo hovered",
-                    [("", bar(RunButton::new(choices(), Some(0)).open(Some(1))))],
+                    [(
+                        "",
+                        bar("picker", RunButton::new(choices(), Some(0)).open(Some(1))),
+                    )],
                 )
                 .into_any_element()
         })

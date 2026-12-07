@@ -538,11 +538,10 @@ impl ProjectView {
                     header.child(
                         self.with_notice(
                             Control::Pull,
-                            Button::new("pull", self.label(Control::Pull, behind.to_string()))
+                            self.result_button("pull", Control::Pull, behind.to_string())
                                 .icon(IconName::ArrowDownToLine)
                                 .small()
                                 .busy(self.is_running(Control::Pull))
-                                .outcome(self.notice.tone(Control::Pull))
                                 .on_click(self.on_sync(Control::Pull, cx)),
                         ),
                     )
@@ -554,11 +553,10 @@ impl ProjectView {
                     header.child(
                         self.with_notice(
                             Control::Push,
-                            Button::new("push", self.label(Control::Push, ahead.to_string()))
+                            self.result_button("push", Control::Push, ahead.to_string())
                                 .icon(IconName::ArrowUpFromLine)
                                 .small()
                                 .busy(self.is_running(Control::Push))
-                                .outcome(self.notice.tone(Control::Push))
                                 .on_click(self.on_sync(Control::Push, cx)),
                         ),
                     )
@@ -799,7 +797,6 @@ impl ProjectView {
             1 => "Commit 1 file".to_string(),
             staged => format!("Commit {staged} files"),
         };
-        let label = self.label(Control::Commit, label);
         let shown = self.notice.on(Control::Commit).is_some();
         div()
             .flex()
@@ -826,12 +823,11 @@ impl ProjectView {
                 div().flex().justify_end().child(
                     self.with_notice(
                         Control::Commit,
-                        Button::new("commit", label)
+                        self.result_button("commit", Control::Commit, label)
                             .style(ButtonStyle::Outline)
                             .when_some(shortcut(&super::CommitStaged, cx), Button::shortcut)
                             .disabled(staged == 0 && !committing && !shown)
                             .busy(committing)
-                            .outcome(self.notice.tone(Control::Commit))
                             .on_click(|window: &mut Window, cx| {
                                 window.dispatch_action(Box::new(super::CommitStaged), cx)
                             }),

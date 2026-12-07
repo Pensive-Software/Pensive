@@ -178,7 +178,15 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = cx.density().small;
-        let label = outcome::label(&self.id, self.label, size, FontWeight::MEDIUM, window, cx);
+        let label = outcome::label(
+            &self.id,
+            self.label,
+            self.outcome,
+            size,
+            FontWeight::MEDIUM,
+            window,
+            cx,
+        );
         let mark = outcome::mark(self.outcome, IconSize::Small, cx);
         let colors = &cx.theme().colors;
         let density = cx.density();
@@ -282,32 +290,29 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     ButtonStyle::VARIANTS,
                     Shape::VARIANTS,
                     |style, shape| {
-                        let button = Button::new("button", "Commit 3 files").style(style);
+                        // Each its own, so no two share an animation's state.
+                        let id = format!("{}-{}", <&str>::from(style), <&str>::from(shape));
+                        let new = |label: &'static str| Button::new(id.clone(), label);
+                        let button = new("Commit 3 files").style(style);
                         match shape {
                             Shape::Plain => button,
                             Shape::Shortcut => button.shortcut("Ctrl Enter"),
-                            Shape::Icon => Button::new("button", "2")
-                                .style(style)
-                                .icon(IconName::ArrowUpFromLine),
-                            Shape::Small => Button::new("button", "2")
+                            Shape::Icon => new("2").style(style).icon(IconName::ArrowUpFromLine),
+                            Shape::Small => new("2")
                                 .style(style)
                                 .icon(IconName::ArrowUpFromLine)
                                 .small(),
-                            Shape::Disabled => Button::new("button", "Nothing staged")
-                                .style(style)
-                                .disabled(true),
-                            Shape::Busy => {
-                                Button::new("button", "Committing…").style(style).busy(true)
-                            }
-                            Shape::Succeeded => Button::new("button", "Pushed")
+                            Shape::Disabled => new("Nothing staged").style(style).disabled(true),
+                            Shape::Busy => new("Committing…").style(style).busy(true),
+                            Shape::Succeeded => new("Pushed")
                                 .style(style)
                                 .icon(IconName::ArrowUpFromLine)
                                 .outcome(crate::Tone::Success),
-                            Shape::Failed => Button::new("button", "Couldn't push")
+                            Shape::Failed => new("Couldn't push")
                                 .style(style)
                                 .icon(IconName::ArrowUpFromLine)
                                 .outcome(crate::Tone::Error),
-                            Shape::Hinted => Button::new("button", "Nothing staged")
+                            Shape::Hinted => new("Nothing staged")
                                 .style(style)
                                 .outcome(crate::Tone::Warning),
                         }

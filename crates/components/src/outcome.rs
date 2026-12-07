@@ -75,19 +75,23 @@ pub(crate) fn mark(tone: Tone, size: IconSize, cx: &App) -> Option<Icon> {
     }
 }
 
-/// The last label a control showed and how wide it was, so a new one can ease from that width.
+/// The last label a control showed, how wide it was and the tone it was in, so a new one can ease
+/// from that width.
 struct Label {
     text: SharedString,
+    tone: Tone,
     width: Pixels,
     from: Pixels,
     generation: usize,
 }
 
-/// `text` set in `size` and `weight`, easing from the width of the label the control with `id`
-/// showed before it and fading in as it goes.
+/// `text` set in `size` and `weight`. When the control with `id` changes tone, such as from
+/// "Committing…" to "Committed", it eases from the old label's width and fades in. A label that
+/// changes in the same tone, such as a count, changes at once.
 pub(crate) fn label(
     id: &ElementId,
     text: SharedString,
+    tone: Tone,
     size: TextSize,
     weight: FontWeight,
     window: &mut Window,
@@ -106,16 +110,18 @@ pub(crate) fn label(
         .width;
     let state = window.use_keyed_state(child_id(id, "label"), cx, |_, _| Label {
         text: text.clone(),
+        tone,
         width,
         from: width,
         generation: 0,
     });
     let (from, generation) = state.update(cx, |label, _| {
-        if label.text != text {
+        if label.text != text && label.tone != tone {
             label.from = label.width;
-            label.text = text.clone();
             label.generation += 1;
         }
+        label.text = text.clone();
+        label.tone = tone;
         label.width = width;
         (label.from, label.generation)
     });

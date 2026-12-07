@@ -658,6 +658,7 @@ impl Pensive {
         let title_bar = TitleBar::new(project)
             .controls(draws_window_controls(window))
             .notices(errors, warnings, list_open)
+            .errors_reported(self.notices.read(cx).errors_reported(cx))
             .on_notices(view_callback(cx, |this: &mut Self, _, cx| {
                 this.notices.update(cx, NoticeOverlay::toggle_list)
             }))
