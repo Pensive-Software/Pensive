@@ -511,12 +511,14 @@ impl ProjectView {
                     .flex_1()
                     .min_w_0()
                     .ml_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
                     .typeset(density.small)
                     .text_color(colors.text_faint)
                     .children(changes.base.as_ref().map(|base| {
-                        format!("{} ahead of {}", changes.ahead_of_base(), base.branch)
+                        FadeText::new(format!(
+                            "{} ahead of {}",
+                            changes.ahead_of_base(),
+                            base.branch
+                        ))
                     })),
             )
             .child(
