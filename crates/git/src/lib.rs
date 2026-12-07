@@ -85,10 +85,13 @@ impl GitBackend for GitCli {
             .filter(|worktree| worktree.checked_out && worktree.path.is_dir())
             .collect();
         let git = self.at(&root, trust)?;
+        let remotes = git.git(&["remote"])?;
+        let remotes = String::from_utf8_lossy(&remotes);
         Ok(Repository {
             worktrees: worktrees(&git, listed)?,
             branches: branches(&git, parse::BRANCHES)?,
             remote_branches: branches(&git, parse::REMOTE_BRANCHES)?,
+            remotes: remotes.lines().map(|name| name.to_owned().into()).collect(),
             identity: identity(&git),
             root,
         })
@@ -172,7 +175,7 @@ impl GitBackend for GitCli {
         trust: Trust,
         folder: &Path,
         checkout: &Checkout,
-    ) -> Result<()> {
+    ) -> Result<PathBuf> {
         checkout::add_worktree(&self.writing(worktree, trust)?, folder, checkout)
     }
 
@@ -458,6 +461,45 @@ mod tests {
         assert!(
             !upstream.unwrap().status.success(),
             "feat tracks origin/feat"
+        );
+    }
+
+    /// Windows needs a privilege to make a symlink.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_added_through_a_symlink_is_where_git_lists_it() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        let real = repo.dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, repo.dir.path().join("link")).unwrap();
+        let folder = repo.dir.path().join("link/feat");
+        let added = GitCli::from_env()
+            .add_worktree(
+                &repo.path(),
+                Trust::Trusted,
+                &folder,
+                &Checkout::New("feat".into()),
+            )
+            .unwrap();
+        assert_eq!(repo.read().checked_out("feat"), Some(added.as_path()));
+    }
+
+    #[test]
+    fn a_full_folder_is_refused_before_git_makes_the_branch() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        let folder = repo.dir.path().join("full");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("left-behind"), "").unwrap();
+        let new = Checkout::New("feat".into());
+        let added = GitCli::from_env().add_worktree(&repo.path(), Trust::Trusted, &folder, &new);
+        assert!(added.is_err());
+        assert!(
+            repo.read()
+                .branches
+                .iter()
+                .all(|branch| branch.name != "feat")
         );
     }
 

@@ -304,12 +304,8 @@ impl Pensive {
         let shown = self
             .shown_worktree(cx)
             .map(|(project, worktree)| (project, worktree.to_path_buf()));
-        self.palette.update(cx, |palette, cx| {
-            let shown = shown
-                .as_ref()
-                .map(|(project, worktree)| (*project, worktree.as_path()));
-            palette.reset(shown, tab, overlay, cx)
-        });
+        self.palette
+            .update(cx, |palette, cx| palette.reset(shown, tab, overlay, cx));
         window.focus(&self.palette.focus_handle(cx), cx);
         cx.notify();
     }
@@ -684,22 +680,22 @@ impl Pensive {
             },
         };
         let added = self.projects.update(cx, |projects, cx| {
-            projects.add_worktree(project, &from, folder.clone(), checkout, cx)
+            projects.add_worktree(project, &from, folder, checkout, cx)
         });
         cx.spawn_in(window, async move |this, cx| {
-            if added.await.is_err() {
+            let Ok(added) = added.await else {
                 return;
-            }
+            };
             this.update_in(cx, |this, window, cx| match new_window {
                 true => open_beside(
                     window,
                     this.projects.clone(),
                     Some(project),
-                    Some(folder),
+                    Some(added),
                     false,
                     cx,
                 ),
-                false => this.show_worktree(project, folder, window, cx),
+                false => this.show_worktree(project, added, window, cx),
             })
             .ok();
         })

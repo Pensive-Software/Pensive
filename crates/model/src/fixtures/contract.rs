@@ -373,7 +373,9 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
         ),
         (
             "adding a worktree",
-            backend.add_worktree(worktree, Restricted, &before.2.join("restricted"), &branch),
+            backend
+                .add_worktree(worktree, Restricted, &before.2.join("restricted"), &branch)
+                .map(drop),
         ),
     ];
     for (call, result) in refused {
@@ -557,27 +559,29 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
 }
 
 /// A worktree is added for a new branch, for one from a remote branch, and for one that isn't
-/// checked out, and is listed with its branch. A branch checked out in another worktree, and a
-/// folder that's already a worktree, are refused.
+/// checked out, and is listed with its branch at the path the call returns. A branch checked out
+/// in another worktree is refused, and so is a folder that's already a worktree, without leaving
+/// the new branch behind.
 fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path) {
-    let repository = backend.repository(worktree, Trusted).unwrap();
-    let folder = |branch: &str| repository.worktree_folder(branch, None);
-    let listed = |folder: &Path| {
-        let repository = backend.repository(worktree, Trusted).unwrap();
-        let mut worktrees = repository.worktrees.into_iter();
-        let added = worktrees.find(|it| resolved(&it.path) == resolved(folder));
-        added.and_then(|added| added.branch)
-    };
+    let repository = || backend.repository(worktree, Trusted).unwrap();
+    let folder = |branch: &str| repository().worktree_folder(branch, None);
     let add = |checkout: &Checkout| {
-        backend.add_worktree(worktree, Trusted, &folder(checkout.branch()), checkout)
+        let folder = folder(checkout.branch());
+        let added = backend.add_worktree(worktree, Trusted, &folder, checkout)?;
+        assert_eq!(resolved(&added), resolved(&folder));
+        let listed = repository()
+            .checked_out(checkout.branch())
+            .map(Path::to_path_buf);
+        assert_eq!(
+            listed,
+            Some(added),
+            "{} isn't listed where it was added",
+            checkout.branch()
+        );
+        anyhow::Ok(())
     };
 
-    let new = Checkout::New("contract/worktree".into());
-    add(&new).unwrap();
-    assert_eq!(
-        listed(&folder("contract/worktree")).as_deref(),
-        Some("contract/worktree")
-    );
+    add(&Checkout::New("contract/worktree".into())).unwrap();
     assert!(
         add(&Checkout::Existing("contract/worktree".into())).is_err(),
         "checked out contract/worktree in a second worktree"
@@ -585,35 +589,27 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
     let taken = Checkout::New("contract/taken".into());
     let into_taken = backend.add_worktree(worktree, Trusted, &folder("contract/worktree"), &taken);
     assert!(into_taken.is_err(), "added a worktree where there's one");
-
-    let remote = repository
-        .remote_branches
-        .first()
-        .expect("the push made a remote branch");
-    let from_remote = Checkout::NewFrom {
-        branch: "contract/from-remote".into(),
-        start: remote.name.clone(),
-    };
-    add(&from_remote).unwrap();
-    assert_eq!(
-        listed(&folder("contract/from-remote")).as_deref(),
-        Some("contract/from-remote")
+    let branches = repository().branches;
+    assert!(
+        branches
+            .iter()
+            .all(|branch| branch.name != "contract/taken"),
+        "a refused worktree left its new branch behind"
     );
 
-    let free = backend.repository(worktree, Trusted).unwrap().branches;
-    let checked_out = |name: &str| {
-        let repository = backend.repository(worktree, Trusted).unwrap();
-        repository
-            .worktrees
-            .iter()
-            .any(|it| it.branch.as_deref() == Some(name))
+    let remote = repository().remote_branches.first().cloned();
+    let remote = remote.expect("the push made a remote branch");
+    let from_remote = Checkout::NewFrom {
+        branch: "contract/from-remote".into(),
+        start: remote.name,
     };
-    let free = free
-        .iter()
-        .find(|branch| !checked_out(&branch.name))
-        .expect("a branch is free");
+    add(&from_remote).unwrap();
+
+    let repository = repository();
+    let mut free = repository.branches.iter();
+    let free = free.find(|branch| repository.checked_out(&branch.name).is_none());
+    let free = free.expect("a branch is free");
     add(&Checkout::Existing(free.name.clone())).unwrap();
-    assert_eq!(listed(&folder(&free.name)), Some(free.name.clone()));
 }
 
 /// While a merge is left to finish, another is refused, and aborting it leaves no conflict.
