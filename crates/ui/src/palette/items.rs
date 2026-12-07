@@ -41,6 +41,15 @@ impl Candidate<'_> {
         }
     }
 
+    /// What the row shows beside its label that a search finds too, though only the label's
+    /// matches are highlighted.
+    fn detail(&self) -> Option<&str> {
+        match self {
+            Self::StashElsewhere(stash) => stash.branch.as_deref(),
+            _ => None,
+        }
+    }
+
     fn item(self, query: &Query, matches: Vec<Range<usize>>) -> Item {
         match self {
             Self::Project(project) => project_item(query, project, matches),
@@ -95,7 +104,10 @@ pub(super) fn rank<'a>(
     let mut matched: Vec<_> = candidates
         .into_iter()
         .filter_map(|candidate| {
-            let (score, ranges) = fuzzy.score(candidate.label())?;
+            let (score, ranges) = fuzzy.score(candidate.label()).or_else(|| {
+                let (score, _) = fuzzy.score(candidate.detail()?)?;
+                Some((score, Vec::new()))
+            })?;
             Some((score, candidate, ranges))
         })
         .collect();

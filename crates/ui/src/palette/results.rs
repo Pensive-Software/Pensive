@@ -223,11 +223,15 @@ fn all_search(query: &Query) -> Results {
         secondary: Action::None,
         narrow: None,
     };
-    let narrow_to = vec![
+    let mut narrow_to = vec![
         narrow(Keyword::Branch, "branch:", "Branches and worktrees"),
         narrow(Keyword::Project(None), "project:", "Projects"),
         narrow(Keyword::Setting, "setting:", "Settings"),
     ];
+    // Stashes are the shown project's.
+    if query.shown.is_some() {
+        narrow_to.push(narrow(Keyword::Stash, "stash:", "Stashes"));
+    }
     Results {
         empty: best.is_empty().then(|| {
             (
@@ -550,7 +554,10 @@ mod tests {
     use model::fixtures::{self, HARBOR, PENSIVE};
 
     use super::*;
-    use crate::palette::options::{ACTIVE_DAYS, SCRIM, SHOW_TABS};
+    use crate::{
+        palette::options::{ACTIVE_DAYS, SCRIM, SHOW_TABS},
+        project::StashVerb,
+    };
 
     fn labels(results: Results) -> Vec<String> {
         results
@@ -615,6 +622,19 @@ mod tests {
         assert_eq!(labels(results(&search("scrim"))), ["Command palette (1)"]);
         let first = results(&search("scrim")).into_items().next().unwrap();
         assert_eq!(first.action, Action::Step("palette.scrim"));
+    }
+
+    #[test]
+    fn a_stash_is_found_by_the_branch_it_shows() {
+        let projects = fixtures::stashed_projects(|_| {});
+        let keyword = Keyword::Stash;
+        let found = results(&query(&projects, Tab::All, Some(&keyword), "gutter-icons"));
+        let actions: Vec<_> = found.into_items().map(|item| item.action).collect();
+        let stash = &fixtures::stashes()[2];
+        assert_eq!(
+            actions,
+            [Action::Stashed(StashVerb::Pop, stash.sha.clone())]
+        );
     }
 
     #[test]
