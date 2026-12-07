@@ -1,6 +1,6 @@
 //! What the palette lists for a query: the sections, their rows, and what each row does.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
@@ -20,8 +20,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Everything the results depend on.
 pub(crate) struct Query<'a> {
     pub projects: &'a Projects,
-    /// The project open in this window, if any.
-    pub current: Option<ProjectId>,
+    /// The project open in this window, and the worktree of it shown.
+    pub shown: Option<(ProjectId, &'a Path)>,
     pub tab: Tab,
     pub keyword: Option<&'a Keyword>,
     pub text: &'a str,
@@ -33,6 +33,11 @@ pub(crate) struct Query<'a> {
 }
 
 impl Query<'_> {
+    /// The project open in this window, if any.
+    pub fn current(&self) -> Option<ProjectId> {
+        self.shown.map(|(project, _)| project)
+    }
+
     /// The keys bound to `action`, or none when nothing binds it.
     pub fn keys(&self, action: &dyn gpui::Action) -> Option<SharedString> {
         crate::shortcut::shortcut_in(self.keymap, action)
@@ -98,6 +103,7 @@ pub(crate) fn results(query: &Query) -> Results {
             ),
         ),
         (Some(Keyword::Setting), _) => setting_results(query),
+        (Some(Keyword::Stash), _) => stash_results(query),
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -115,7 +121,7 @@ pub(crate) fn results(query: &Query) -> Results {
                 section(
                     "Commands",
                     query
-                        .current
+                        .current()
                         .and_then(|id| create_branch_row(query, id))
                         .into_iter()
                         .collect(),
@@ -158,7 +164,7 @@ fn all_empty(query: &Query) -> Results {
             .filter(move |(listed, _)| *listed == wanted)
             .map(|(_, command)| Candidate::Command(command))
     };
-    let sections = match query.current {
+    let sections = match query.current() {
         None => vec![
             section(
                 "Recent",
@@ -217,11 +223,15 @@ fn all_search(query: &Query) -> Results {
         secondary: Action::None,
         narrow: None,
     };
-    let narrow_to = vec![
+    let mut narrow_to = vec![
         narrow(Keyword::Branch, "branch:", "Branches and worktrees"),
         narrow(Keyword::Project(None), "project:", "Projects"),
         narrow(Keyword::Setting, "setting:", "Settings"),
     ];
+    // Stashes are the shown project's.
+    if query.shown.is_some() {
+        narrow_to.push(narrow(Keyword::Stash, "stash:", "Stashes"));
+    }
     Results {
         empty: best.is_empty().then(|| {
             (
@@ -325,6 +335,48 @@ fn setting_results(query: &Query) -> Results {
                 format!("No setting matches \"{}\"", query.text).into(),
                 "Searched every setting".into(),
             )
+        }),
+        sections,
+    }
+}
+
+/// The stashes made on the branch this window shows, then the other branches', each newest first.
+fn stash_results(query: &Query) -> Results {
+    let projects = query.projects;
+    let stashes = query
+        .shown
+        .and_then(|(_, worktree)| projects.changes(worktree));
+    let stashes = stashes.map_or(&[][..], |changes| &changes.stashes);
+    let branch = (query.shown).and_then(|(project, worktree)| projects.branch(project, worktree));
+    let (here, elsewhere): (Vec<_>, Vec<_>) = stashes
+        .iter()
+        .partition(|stash| branch.is_some() && stash.branch.as_ref() == branch);
+    let here_count = here.len();
+    let here = rank(query, here.into_iter().map(Candidate::StashHere));
+    let elsewhere = rank(query, elsewhere.into_iter().map(Candidate::StashElsewhere));
+    let mut sections: Vec<Section> = [
+        section(&format!("On {}", branch.cloned().unwrap_or_default()), here),
+        section("Other branches", elsewhere),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(first) = sections.first_mut().filter(|_| query.text.is_empty()) {
+        first.aside = (here_count > 0).then(|| here_count.to_string().into());
+    }
+    Results {
+        empty: sections.is_empty().then(|| {
+            if query.text.is_empty() {
+                (
+                    "No stashes".into(),
+                    "Stash changes saves your uncommitted work here".into(),
+                )
+            } else {
+                (
+                    format!("No stash matches \"{}\"", query.text).into(),
+                    "Searched every stash".into(),
+                )
+            }
         }),
         sections,
     }
@@ -456,7 +508,7 @@ fn clone(query: &Query, repo: Repo) -> Results {
 fn available_commands(query: &Query) -> Vec<(Listed, Command)> {
     commands(
         query
-            .current
+            .current()
             .and_then(|current| query.projects.current_branch(current)),
         query.keymap,
     )
@@ -502,7 +554,10 @@ mod tests {
     use model::fixtures::{self, HARBOR, PENSIVE};
 
     use super::*;
-    use crate::palette::options::{ACTIVE_DAYS, SCRIM, SHOW_TABS};
+    use crate::{
+        palette::options::{ACTIVE_DAYS, SCRIM, SHOW_TABS},
+        project::StashVerb,
+    };
 
     fn labels(results: Results) -> Vec<String> {
         results
@@ -520,7 +575,7 @@ mod tests {
     ) -> Query<'a> {
         Query {
             projects,
-            current: Some(PENSIVE),
+            shown: Some((PENSIVE, Path::new(fixtures::PENSIVE_ROOT))),
             tab,
             keyword,
             text,
@@ -567,6 +622,19 @@ mod tests {
         assert_eq!(labels(results(&search("scrim"))), ["Command palette (1)"]);
         let first = results(&search("scrim")).into_items().next().unwrap();
         assert_eq!(first.action, Action::Step("palette.scrim"));
+    }
+
+    #[test]
+    fn a_stash_is_found_by_the_branch_it_shows() {
+        let projects = fixtures::stashed_projects(|_| {});
+        let keyword = Keyword::Stash;
+        let found = results(&query(&projects, Tab::All, Some(&keyword), "gutter-icons"));
+        let actions: Vec<_> = found.into_items().map(|item| item.action).collect();
+        let stash = &fixtures::stashes()[2];
+        assert_eq!(
+            actions,
+            [Action::Stashed(StashVerb::Pop, stash.sha.clone())]
+        );
     }
 
     #[test]

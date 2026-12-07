@@ -4,10 +4,10 @@ use std::{ops::Range, path::PathBuf};
 
 use components::{IconName, KeyHint, Leading, PaletteEntry, TrailingText};
 use gpui::SharedString;
-use model::{Checkout, Project, Work, WorkKind};
+use model::{Checkout, Project, Stash, Work, WorkKind};
 use settings::ControlState;
 
-use crate::{age::age, fuzzy::Fuzzy, setting_control::setting_control};
+use crate::{age::age, fuzzy::Fuzzy, project::StashVerb, setting_control::setting_control};
 
 use super::{
     Action, Confirm, ConfirmSecondary, Keyword,
@@ -24,6 +24,10 @@ pub(super) enum Candidate<'a> {
     WorkAtPath(Work),
     Command(Command),
     Setting(&'a SettingRow),
+    /// A stash made on the branch the window shows.
+    StashHere(&'a Stash),
+    /// A stash made on another branch, which shows as its detail.
+    StashElsewhere(&'a Stash),
 }
 
 impl Candidate<'_> {
@@ -33,6 +37,16 @@ impl Candidate<'_> {
             Self::WorkInProject(work) | Self::WorkAtPath(work) => &work.name,
             Self::Command(command) => &command.name,
             Self::Setting(row) => row.setting.name(),
+            Self::StashHere(stash) | Self::StashElsewhere(stash) => &stash.message,
+        }
+    }
+
+    /// What the row shows beside its label that a search finds too, though only the label's
+    /// matches are highlighted.
+    fn detail(&self) -> Option<&str> {
+        match self {
+            Self::StashElsewhere(stash) => stash.branch.as_deref(),
+            _ => None,
         }
     }
 
@@ -66,6 +80,11 @@ impl Candidate<'_> {
                 }
             }
             Self::Setting(row) => setting_item(query, row, matches),
+            Self::StashHere(stash) => stash_item(query, stash, None, matches),
+            Self::StashElsewhere(stash) => {
+                let branch = stash.branch.clone().unwrap_or("no branch".into());
+                stash_item(query, stash, Some(branch), matches)
+            }
         }
     }
 }
@@ -85,7 +104,10 @@ pub(super) fn rank<'a>(
     let mut matched: Vec<_> = candidates
         .into_iter()
         .filter_map(|candidate| {
-            let (score, ranges) = fuzzy.score(candidate.label())?;
+            let (score, ranges) = fuzzy.score(candidate.label()).or_else(|| {
+                let (score, _) = fuzzy.score(candidate.detail()?)?;
+                Some((score, Vec::new()))
+            })?;
             Some((score, candidate, ranges))
         })
         .collect();
@@ -107,7 +129,7 @@ fn open_hints(query: &Query, verb: &str) -> Vec<KeyHint> {
 }
 
 pub(super) fn project_item(query: &Query, project: &Project, matches: Vec<Range<usize>>) -> Item {
-    let when = if query.current == Some(project.id) {
+    let when = if query.current() == Some(project.id) {
         "This window".into()
     } else {
         age(query.projects.now(), project.last_opened)
@@ -138,6 +160,33 @@ pub(super) fn project_item(query: &Query, project: &Project, matches: Vec<Range<
             new_window: true,
         },
         narrow: Some(Keyword::Project(Some(project.id))),
+    }
+}
+
+/// Enter pops the stash, Ctrl Enter applies it, and Ctrl Backspace drops it.
+fn stash_item(
+    query: &Query,
+    stash: &Stash,
+    branch: Option<SharedString>,
+    matches: Vec<Range<usize>>,
+) -> Item {
+    let hints = [
+        query.hint(&Confirm, "Pop"),
+        query.hint(&ConfirmSecondary, "Apply"),
+    ];
+    let mut entry = PaletteEntry::new(stash.message.clone())
+        .icon(IconName::Archive)
+        .matches(matches)
+        .when(age(query.projects.now(), stash.made))
+        .hints(hints.into_iter().flatten());
+    if let Some(branch) = branch {
+        entry = entry.detail(branch);
+    }
+    Item {
+        entry,
+        action: Action::Stashed(StashVerb::Pop, stash.sha.clone()),
+        secondary: Action::Stashed(StashVerb::Apply, stash.sha.clone()),
+        narrow: None,
     }
 }
 

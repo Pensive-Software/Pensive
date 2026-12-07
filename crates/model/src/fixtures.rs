@@ -21,8 +21,8 @@ use std::{
 };
 
 use crate::{
-    Branch, GitBackend, Identity, Load, ProjectId, Projects, Repository, Trust,
-    TrustedRepositories, Worktree, WorktreeFiles,
+    Branch, Changes, FileChange, GitBackend, Identity, Load, ProjectId, Projects, Repository,
+    Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -99,6 +99,50 @@ pub fn worktree_files() -> WorktreeFiles {
         ignored_files: Vec::new(),
         ignored_folders: paths(&["target"]),
     }
+}
+
+/// The same projects, with pensive's [`stashes`] and its uncommitted files as `uncommitted`
+/// leaves them, such as none right after a stash.
+pub fn stashed_projects(uncommitted: fn(&mut Vec<FileChange>)) -> Projects {
+    let mut projects = projects();
+    let root = PathBuf::from(PENSIVE_ROOT);
+    let mut changes = Changes::clone(projects.changes(&root).expect("the samples are read"));
+    changes.stashes = stashes();
+    uncommitted(&mut changes.uncommitted);
+    projects.insert_changes(root, Load::Ready(changes));
+    projects
+}
+
+/// Pensive's stashes, newest first: two on its branch, then one on a linked worktree's branch
+/// and one made outside Pensive, which Git named after its commit.
+pub fn stashes() -> Vec<Stash> {
+    let stash = |sha: &str, branch: &str, message: &str, seconds| Stash {
+        sha: sha.to_string().into(),
+        branch: Some(branch.to_string().into()),
+        message: message.to_string().into(),
+        made: as_of() - Duration::from_secs(seconds),
+    };
+    vec![
+        stash(
+            "57a5c0de1",
+            "feat/command-palette",
+            "palette.rs, row.rs and 3 more",
+            12 * MINUTE,
+        ),
+        stash("57a5c0de2", "feat/command-palette", "design.md", DAY),
+        stash(
+            "57a5c0de3",
+            "fix/gutter-icons",
+            "gutter.rs, icon.rs",
+            3 * DAY,
+        ),
+        stash(
+            "57a5c0de4",
+            "master",
+            "6284693 feat: add projects, worktrees",
+            2 * WEEK,
+        ),
+    ]
 }
 
 /// The same projects with nothing changed in any worktree.

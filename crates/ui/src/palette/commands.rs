@@ -121,6 +121,16 @@ pub(crate) fn commands(
             (
                 Listed::Tab,
                 command(
+                    IconName::ArchiveRestore,
+                    "Restore stash…",
+                    None,
+                    "Git",
+                    Action::Narrow(Keyword::Stash),
+                ),
+            ),
+            (
+                Listed::Tab,
+                command(
                     IconName::FolderGit2,
                     "New worktree…",
                     None,

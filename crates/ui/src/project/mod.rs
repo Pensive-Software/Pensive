@@ -23,8 +23,8 @@ use std::{
 
 use components::{IconName, Rail, RailItem};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
-    Window, actions, deferred, div, prelude::*,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
+    Subscription, Task, Window, actions, deferred, div, prelude::*,
 };
 use model::{
     Changes, Checkout, FileChange, FileKey, Load, Notice, Origin, ProjectId, Projects, Source,
@@ -48,6 +48,8 @@ use crate::{
 pub(crate) use mocks::mocks;
 
 actions!(project, [CopyPath, CommitStaged, FilterFiles]);
+
+pub(crate) use stash::StashVerb;
 
 const CONTEXT: &str = "ProjectView";
 /// How long the pointer rests on a file before its path shows.
@@ -133,6 +135,8 @@ pub enum Control {
     Push,
     Commit,
     Stash,
+    /// The Stashed row's Pop, where what's done to any stash reports.
+    Stashed(StashVerb),
     NewFile,
     /// A panel on the rail with nothing in it yet.
     Panel(Panel),
@@ -146,6 +150,7 @@ impl Control {
             Control::Push => "Push",
             Control::Commit => "Commit",
             Control::Stash => "Stash",
+            Control::Stashed(verb) => verb.name(),
             Control::NewFile => "New file",
             Control::Panel(_) => "This panel",
         }
@@ -293,6 +298,12 @@ impl ProjectView {
         self.projects
             .update(cx, |projects, cx| projects.read_changes(worktree, cx))
             .detach();
+    }
+
+    /// The branch checked out in the worktree, or none when its head is detached.
+    fn branch(&self, cx: &App) -> Option<SharedString> {
+        let projects = self.projects.read(cx);
+        projects.branch(self.project, &self.worktree).cloned()
     }
 
     /// The worktree's changes as cached, or none until they've been read. Shared with the cache,
@@ -612,7 +623,7 @@ impl ProjectView {
         self.run_git(
             Control::Commit,
             |projects, worktree, cx| projects.commit(worktree, message, cx),
-            Self::committed,
+            |this, (), cx| this.committed(cx),
             cx,
         );
     }
@@ -625,7 +636,7 @@ impl ProjectView {
             Control::Push => Projects::push,
             _ => return,
         };
-        self.run_git(control, sync, |_, _| {}, cx);
+        self.run_git(control, sync, |_, (), _| {}, cx);
     }
 
     fn is_running(&self, control: Control) -> bool {
@@ -635,11 +646,11 @@ impl ProjectView {
     /// Runs the Git command `start` begins for `control`, unless it's already running. The
     /// control shows busy until it's done, then `done` runs, or the control shows why Git
     /// refused.
-    fn run_git(
+    fn run_git<T: 'static>(
         &mut self,
         control: Control,
-        start: impl FnOnce(&mut Projects, &Path, &mut Context<Projects>) -> Task<anyhow::Result<()>>,
-        done: fn(&mut Self, &mut Context<Self>),
+        start: impl FnOnce(&mut Projects, &Path, &mut Context<Projects>) -> Task<anyhow::Result<T>>,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         if self.is_running(control) || !self.trusted_or_ask(cx) {
@@ -661,7 +672,7 @@ impl ProjectView {
             this.update(cx, |this, cx| {
                 this.running.remove(&control);
                 match result {
-                    Ok(()) => done(this, cx),
+                    Ok(value) => done(this, value, cx),
                     Err(error) => {
                         let notice = Notice::failed(control.failed(), Origin::Git, &error);
                         this.show_notice(control, notice, cx);
@@ -963,21 +974,32 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_stash_sets_every_file_aside(cx: &mut TestAppContext) {
+    async fn a_stash_sets_every_file_aside_and_pop_brings_them_back(cx: &mut TestAppContext) {
         let (view, projects, _, cx) = project_window(cx).await;
         view.update(cx, |view, _| assert!(view.selected.is_some()));
+        let paths = |changes: &Changes| -> Vec<_> {
+            let files = changes.uncommitted.iter();
+            files.map(|file| file.path.clone()).collect()
+        };
+        let before = paths(&changes(&projects, cx));
 
         view.update(cx, |view, cx| view.stash(cx));
         cx.run_until_parked();
         let stashed = changes(&projects, cx);
-        assert!(stashed.uncommitted.is_empty());
-        assert_eq!(stashed.stashes.len(), 1);
+        assert_eq!(paths(&stashed), Vec::<PathBuf>::new());
         view.update(cx, |view, _| assert_eq!(view.selected, None));
+        let sha = stashed.stashes_on("feat/command-palette").next().unwrap();
+        let sha = sha.sha.clone();
         view.update(cx, |view, cx| {
             view.stash(cx);
             let shown = view.notice.as_ref().unwrap();
             assert_eq!(shown.notice.title, "Nothing to stash");
+            view.use_stash(StashVerb::Pop, sha, cx);
         });
+        cx.run_until_parked();
+        let popped = changes(&projects, cx);
+        assert_eq!(paths(&popped), before);
+        assert_eq!(popped.stashes, []);
     }
 
     #[gpui::test]
