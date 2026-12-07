@@ -1,6 +1,6 @@
 //! What the palette lists for a query: the sections, their rows, and what each row does.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
@@ -8,11 +8,12 @@ use model::{Checkout, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState, Scope};
 
 use super::{
-    Action, Confirm, ConfirmSecondary, CreateBranch, Keyword, Tab,
+    Action, CloneRequest, Confirm, ConfirmSecondary, CreateBranch, Keyword, Tab,
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
     options::days_label,
 };
+use crate::projects_folder::ProjectsFolder;
 
 const BEST_MATCHES: usize = 6;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -30,6 +31,8 @@ pub(crate) struct Query<'a> {
     pub active_days: u32,
     /// The bindings, for the keys a row names.
     pub keymap: &'a Keymap,
+    /// Where a clone goes unless another folder is picked.
+    pub projects_folder: Option<&'a ProjectsFolder>,
 }
 
 impl Query<'_> {
@@ -98,6 +101,16 @@ pub(crate) fn results(query: &Query) -> Results {
             ),
         ),
         (Some(Keyword::Setting), _) => setting_results(query),
+        (Some(Keyword::Clone), _) => match clone_url(query.text) {
+            Some(repo) => clone(query, repo),
+            None => Results {
+                empty: Some((
+                    "Paste a repository's URL".into(),
+                    "HTTPS or SSH, such as git@github.com:owner/name.git".into(),
+                )),
+                sections: Vec::new(),
+            },
+        },
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -418,10 +431,21 @@ fn commands_tab(query: &Query) -> Results {
 }
 
 fn clone(query: &Query, repo: Repo) -> Results {
+    let detail = match query.projects_folder {
+        Some(folder) => format!("into {}/{}", folder.shown, repo.name),
+        None => "into a folder you pick".into(),
+    };
+    let request = |into: Option<PathBuf>| {
+        Action::Clone(CloneRequest {
+            url: query.text.trim().to_string(),
+            name: repo.name.clone(),
+            into,
+        })
+    };
     let clone = Item {
         entry: PaletteEntry::new(format!("Clone {}", repo.path))
             .icon(IconName::Download)
-            .detail(format!("into ~/Projects/{}", repo.name))
+            .detail(detail)
             .hints(
                 [
                     query.hint(&Confirm, "Clone"),
@@ -430,8 +454,8 @@ fn clone(query: &Query, repo: Repo) -> Results {
                 .into_iter()
                 .flatten(),
             ),
-        action: Action::NotWired("Clone"),
-        secondary: Action::NotWired("Clone into a folder"),
+        action: request(query.projects_folder.map(|folder| folder.path.clone())),
+        secondary: request(None),
         narrow: None,
     };
     let on_disk = query
@@ -528,7 +552,44 @@ mod tests {
             active_days: 7,
             // Nothing bound, so rows name no keys.
             keymap: Box::leak(Box::default()),
+            projects_folder: None,
         }
+    }
+
+    #[test]
+    fn a_clone_goes_in_the_projects_folder_or_one_picked() {
+        let projects = fixtures::projects();
+        let folder = ProjectsFolder {
+            path: "/home/you/Projects".into(),
+            shown: "~/Projects".into(),
+        };
+        let url = "git@github.com:zed-industries/zed.git";
+        let query = Query {
+            projects_folder: Some(&folder),
+            ..query(&projects, Tab::All, None, url)
+        };
+        let clone = results(&query).into_items().next().unwrap();
+        let request = |into: Option<&str>| {
+            Action::Clone(CloneRequest {
+                url: url.into(),
+                name: "zed".into(),
+                into: into.map(PathBuf::from),
+            })
+        };
+        assert_eq!(clone.action, request(Some("/home/you/Projects")));
+        assert_eq!(clone.secondary, request(None));
+    }
+
+    #[test]
+    fn the_clone_keyword_asks_for_a_url_until_one_is_typed() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Clone;
+        let typing = results(&query(&projects, Tab::All, Some(&keyword), "zed"));
+        assert!(typing.sections.is_empty());
+        assert!(typing.empty.is_some());
+        let url = "https://github.com/zed-industries/zed";
+        let pasted = results(&query(&projects, Tab::All, Some(&keyword), url));
+        assert_eq!(labels(pasted)[0], "Clone (1)");
     }
 
     #[test]

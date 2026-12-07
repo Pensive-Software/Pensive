@@ -598,3 +598,32 @@ fn the_mock_browser_opens_a_mock_and_puts_the_app_back(cx: &mut TestAppContext) 
     });
     assert!(project_focused);
 }
+
+#[gpui::test]
+fn a_clone_opens_in_the_window_that_started_it_and_says_so(cx: &mut TestAppContext) {
+    let (view, cx) = pensive_window(cx);
+    let request = crate::palette::CloneRequest {
+        url: model::fixtures::PENSIVE_ROOT.into(),
+        name: "pensive-copy".into(),
+        into: Some("~/Projects".into()),
+    };
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.clone_repository(request, window, cx);
+        assert!(pensive.cloning.is_some());
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |pensive, cx| {
+        assert!(pensive.cloning.is_none());
+        let shown = pensive.project_id().unwrap();
+        let root = &pensive
+            .projects
+            .read(cx)
+            .project(shown)
+            .unwrap()
+            .repository
+            .root;
+        assert_eq!(root, Path::new("~/Projects/pensive-copy"));
+        let notice = pensive.clone_notice.on(CloneActivity).unwrap();
+        assert_eq!(notice.title, "Cloned pensive-copy");
+    });
+}

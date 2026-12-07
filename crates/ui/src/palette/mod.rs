@@ -19,6 +19,7 @@ use settings::{AnySetting, ControlState, Scope, Settings};
 use crate::{
     key_binding,
     project::Control,
+    projects_folder::ProjectsFolder,
     settings::Place,
     smooth_scroll::SmoothScroll,
     text_editing,
@@ -92,6 +93,8 @@ pub enum Keyword {
     Branch,
     /// Every setting, each with its control.
     Setting,
+    /// A repository to clone, from the URL typed after it.
+    Clone,
 }
 
 /// A keyword typed at the start of the query, which becomes a chip or switches tab.
@@ -108,6 +111,7 @@ impl Typed {
             ("project:", Typed::Keyword(Keyword::Project(None))),
             ("branch:", Typed::Keyword(Keyword::Branch)),
             ("setting:", Typed::Keyword(Keyword::Setting)),
+            ("clone:", Typed::Keyword(Keyword::Clone)),
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
         ]
@@ -143,10 +147,21 @@ pub(crate) enum Action {
     Commit,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
     Sync(Control),
+    Clone(CloneRequest),
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
     NotWired(&'static str),
     /// Nothing, for a row with no second action.
     None,
+}
+
+/// A repository to clone, and where to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloneRequest {
+    pub url: String,
+    /// The folder the clone makes, named after the repository.
+    pub name: String,
+    /// The folder to make it in, or `None` to ask for one.
+    pub into: Option<PathBuf>,
 }
 
 pub enum PaletteEvent {
@@ -170,6 +185,8 @@ pub enum PaletteEvent {
     Commit,
     /// Closes the palette and fetches, pulls or pushes the project.
     Sync(Control),
+    /// Closes the palette and clones a repository.
+    Clone(CloneRequest),
     Dismiss,
 }
 
@@ -272,6 +289,7 @@ impl PaletteView {
             Some(Keyword::Project(None)) => "Search projects",
             Some(Keyword::Branch) => "Search branches and worktrees",
             Some(Keyword::Setting) => "Search settings",
+            Some(Keyword::Clone) => "Paste a clone URL",
             None => self.tab.placeholder(),
         };
         self.input
@@ -303,9 +321,11 @@ impl PaletteView {
                 })
             })
             .collect();
+        let projects_folder = ProjectsFolder::get(cx);
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
         results(&Query {
+            projects_folder: projects_folder.as_ref(),
             keymap: &keymap,
             projects: self.projects.read(cx),
             current: self.current,
@@ -437,6 +457,7 @@ impl PaletteView {
             }
             Action::Commit => cx.emit(PaletteEvent::Commit),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
+            Action::Clone(request) => cx.emit(PaletteEvent::Clone(request)),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {
                 Notices::post(Notice::not_wired(what), cx);
@@ -559,6 +580,7 @@ impl Render for PaletteView {
             Keyword::Project(None) => PaletteChip::new("project:").removable(),
             Keyword::Branch => PaletteChip::new("branch:").removable(),
             Keyword::Setting => PaletteChip::new("setting:").removable(),
+            Keyword::Clone => PaletteChip::new("clone:").removable(),
         });
         let tab = self.keyword.is_none().then(|| self.tab.index());
         let on_tab = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {

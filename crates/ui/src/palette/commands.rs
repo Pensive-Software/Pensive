@@ -157,7 +157,7 @@ pub(crate) fn commands(
                 "Clone repository…",
                 None,
                 "Projects",
-                Action::NotWired("Clone"),
+                Action::Narrow(Keyword::Clone),
             ),
         ),
         (
