@@ -158,7 +158,8 @@ impl Projects {
     }
 
     /// Adds a worktree at `folder` with a branch checked out, a new one starting where `worktree`
-    /// is, then reads the project's worktrees and branches again, so the new one can be shown.
+    /// is, then reads the project's worktrees and branches again, whether or not Git added it.
+    /// Returns its path as the repository lists it, for showing it.
     pub fn add_worktree(
         &mut self,
         project: ProjectId,
@@ -166,7 +167,7 @@ impl Projects {
         folder: PathBuf,
         checkout: Checkout,
         cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
+    ) -> Task<Result<PathBuf>> {
         let write = self.write(
             worktree,
             "Couldn't create worktree",
@@ -174,22 +175,23 @@ impl Projects {
             move |git, worktree, trust| git.add_worktree(worktree, trust, &folder, &checkout),
         );
         cx.spawn(async move |this, cx| {
-            write.await?;
-            this.update(cx, |this, cx| this.read_repository(project, cx))?
-                .await
+            let added = write.await;
+            let read = this.update(cx, |this, cx| this.read_repository(project, cx))?;
+            read.await.ok();
+            added
         })
     }
 
     /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
     /// made, then reads the changes again whether or not Git accepted it. A failure is reported
     /// under `title` and returned.
-    fn write(
+    fn write<T: Send + 'static>(
         &mut self,
         worktree: &Path,
         title: &'static str,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<()> + Send + 'static,
-    ) -> Task<Result<()>> {
+        work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
+    ) -> Task<Result<T>> {
         let (done, written) = oneshot::channel();
         let worktree = worktree.to_path_buf();
         self.writes.push(

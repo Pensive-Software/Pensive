@@ -4,6 +4,7 @@
 use std::{ops::Range, path::PathBuf};
 
 use components::{IconName, KeyHint, PaletteEntry};
+use gpui::SharedString;
 use model::{Branch, Checkout, Project, ProjectId};
 
 use super::{
@@ -80,27 +81,37 @@ pub(super) fn results(query: &Query) -> Results {
     .flatten()
     .collect();
     Results {
-        empty: sections.is_empty().then(|| {
-            (
-                "Every branch has a worktree".into(),
-                "Type a name to start a new branch in its own worktree".into(),
-            )
-        }),
+        empty: sections.is_empty().then(|| nothing_to_add(query, project)),
         sections,
     }
 }
 
+/// Why there's nothing to list: every branch has a worktree, or the one typed has one already.
+fn nothing_to_add(query: &Query, project: &Project) -> (SharedString, SharedString) {
+    let name = query.text.trim();
+    match project.repository.checked_out(name) {
+        _ if name.is_empty() => (
+            "Every branch has a worktree".into(),
+            "Type a name to start a new branch in its own worktree".into(),
+        ),
+        Some(worktree) => (
+            format!("{name} is checked out at {}", query.desktop.shown(worktree)).into(),
+            "A branch can only be checked out in one worktree".into(),
+        ),
+        None => (
+            format!("No branch matches \"{name}\"").into(),
+            "Searched local and remote branches".into(),
+        ),
+    }
+}
+
 /// The local branches no worktree has checked out, then the remote branches with no local branch
-/// of their name.
+/// of their name. Of several remotes' copies of one branch, the newest is listed.
 fn free_branches<'a>(
     query: &Query,
     project: &'a Project,
 ) -> (Vec<FreeBranch<'a>>, Vec<FreeBranch<'a>>) {
     let repository = &project.repository;
-    let checked_out = |name: &str| {
-        let mut worktrees = repository.worktrees.iter();
-        worktrees.any(|worktree| worktree.branch.as_deref() == Some(name))
-    };
     let local_exists = |name: &str| repository.branches.iter().any(|it| it.name == name);
     let free = |branch: &'a Branch, local: &'a str, remote| FreeBranch {
         project: project.id,
@@ -111,40 +122,57 @@ fn free_branches<'a>(
     };
     let local = repository.branches.iter();
     let local = local
-        .filter(|branch| !checked_out(&branch.name))
+        .filter(|branch| repository.checked_out(&branch.name).is_none())
         .map(|branch| free(branch, &branch.name, false));
-    let remote = repository.remote_branches.iter().filter_map(|branch| {
-        let (_, local) = branch.name.split_once('/')?;
-        (!local_exists(local)).then(|| free(branch, local, true))
-    });
-    (local.collect(), remote.collect())
+    let mut remote: Vec<FreeBranch> = Vec::new();
+    for branch in &repository.remote_branches {
+        let Some(local) = repository.local_name(&branch.name) else {
+            continue;
+        };
+        if local_exists(local) {
+            continue;
+        }
+        match remote.iter_mut().find(|listed| listed.local == local) {
+            Some(listed) if listed.branch.last_commit < branch.last_commit => {
+                *listed = free(branch, local, true);
+            }
+            Some(_) => {}
+            None => remote.push(free(branch, local, true)),
+        }
+    }
+    (local.collect(), remote)
 }
 
-/// Once the query names a branch the project doesn't have: one row starting it where this window
-/// is, and one starting it from the base branch.
+/// Once the query names a branch the project doesn't have: one row starting it on the branch this
+/// window shows, unless its head is detached, and one starting it from the base branch.
 fn create_rows(query: &Query, project: &Project) -> Vec<Item> {
     let name = query.text.trim();
-    let taken = project.repository.branches.iter().any(|it| it.name == name);
-    if name.is_empty() || taken {
+    let repository = &project.repository;
+    let taken = repository.branches.iter().any(|it| it.name == name);
+    if name.is_empty() || taken || repository.checked_out(name).is_some() {
         return Vec::new();
     }
-    let worktree = query.worktree.unwrap_or(&project.repository.root);
     let folder = project
         .repository
         .worktree_folder(name, query.worktree_parent);
-    let here = query.projects.branch(project.id, worktree);
-    let from_here = PaletteEntry::new("From this branch")
-        .icon(IconName::Plus)
-        .detail(here.cloned().unwrap_or_else(|| "Detached".into()))
-        .hints(create_hints(query));
-    let mut rows = vec![add(
-        kbd(from_here, query.keys(&CreateBranch)),
-        project.id,
-        folder.clone(),
-        Checkout::New(name.to_owned().into()),
-    )];
-    let base = query.projects.changes(worktree).and_then(|changes| {
-        let remote = changes.upstream.as_ref().map_or("origin", |it| &it.remote);
+    let mut rows = Vec::new();
+    if let Some(here) = query.branch() {
+        let from_here = PaletteEntry::new("From this branch")
+            .icon(IconName::Plus)
+            .detail(here.clone())
+            .hints(create_hints(query));
+        rows.push(add(
+            kbd(from_here, query.keys(&CreateBranch)),
+            project.id,
+            folder.clone(),
+            Checkout::New(name.to_owned().into()),
+        ));
+    }
+    let changes = query
+        .shown_worktree()
+        .and_then(|it| query.projects.changes(it));
+    let base = changes.and_then(|changes| {
+        let remote = changes.upstream.as_ref().map(|it| it.remote.as_ref());
         let base = changes.base.as_ref()?;
         project.repository.base_start(&base.branch, remote)
     });

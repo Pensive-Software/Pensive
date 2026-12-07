@@ -45,6 +45,25 @@ impl Query<'_> {
         crate::shortcut::shortcut_in(self.keymap, action)
     }
 
+    /// The worktree this window shows, or else the current project's root.
+    pub fn shown_worktree(&self) -> Option<&Path> {
+        let root = || {
+            Some(
+                self.projects
+                    .project(self.current?)?
+                    .repository
+                    .root
+                    .as_path(),
+            )
+        };
+        self.worktree.or_else(root)
+    }
+
+    /// The branch checked out in the worktree this window shows.
+    pub fn branch(&self) -> Option<&SharedString> {
+        self.projects.branch(self.current?, self.shown_worktree()?)
+    }
+
     /// A hint that the keys bound to `action` do `label`, unless nothing binds them.
     pub fn hint(
         &self,
@@ -689,6 +708,41 @@ mod tests {
                 }
             )),
             "offered to create a branch that exists"
+        );
+    }
+
+    #[test]
+    fn a_branch_two_remotes_have_is_offered_once_from_the_newest() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Worktree;
+        let harbor = Query {
+            current: Some(HARBOR),
+            ..query(&projects, Tab::All, Some(&keyword), "release")
+        };
+        let starts: Vec<_> = results(&harbor)
+            .into_items()
+            .filter_map(|item| match item.action {
+                Action::AddWorktree {
+                    checkout: Checkout::NewFrom { branch, start },
+                    ..
+                } if branch == "release/1.9" => Some(start),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, ["origin/release/1.9"]);
+    }
+
+    #[test]
+    fn a_branch_checked_out_elsewhere_says_where() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Worktree;
+        let typed = query(&projects, Tab::All, Some(&keyword), "feat/palette-scopes");
+        let results = results(&typed);
+        assert!(results.sections.is_empty());
+        let (title, _) = results.empty.unwrap();
+        assert_eq!(
+            title,
+            "feat/palette-scopes is checked out at ~/Projects/pensive-wt/palette-scopes"
         );
     }
 

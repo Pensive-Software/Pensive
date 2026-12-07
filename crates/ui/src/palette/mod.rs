@@ -6,7 +6,7 @@ mod options;
 mod results;
 mod worktrees;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use components::{CommandPalette, PaletteChip, PaletteSection};
 use gpui::{
@@ -234,13 +234,13 @@ impl PaletteView {
     /// the shadow the palette casts over a window.
     pub fn reset(
         &mut self,
-        shown: Option<(ProjectId, &Path)>,
+        shown: Option<(ProjectId, PathBuf)>,
         tab: Tab,
         overlay: bool,
         cx: &mut Context<Self>,
     ) {
-        self.current = shown.map(|(project, _)| project);
-        self.worktree = shown.map(|(_, worktree)| worktree.to_path_buf());
+        self.current = shown.as_ref().map(|(project, _)| *project);
+        self.worktree = shown.map(|(_, worktree)| worktree);
         self.tab = tab;
         self.keyword = None;
         self.selected = 0;

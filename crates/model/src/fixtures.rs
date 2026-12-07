@@ -20,6 +20,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use gpui::SharedString;
+
 use crate::{
     Branch, GitBackend, Identity, Load, ProjectId, Projects, Repository, Trust,
     TrustedRepositories, Worktree, WorktreeFiles,
@@ -163,12 +165,18 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
         name: name.to_string().into(),
         last_commit: ago(committed),
     };
-    let repository = |root: &str, worktrees, branches, remote_branches, opened| {
+    let repository = |root: &str, worktrees, branches, remote_branches: Vec<Branch>, opened| {
+        let mut remotes: Vec<SharedString> = remote_branches
+            .iter()
+            .filter_map(|branch| Some(branch.name.split_once('/')?.0.to_owned().into()))
+            .collect();
+        remotes.dedup();
         let repository = Repository {
             root: root.into(),
             worktrees,
             branches,
             remote_branches,
+            remotes,
             identity: Identity {
                 first_commits: vec![format!("first commit of {root}")],
                 ..Identity::default()
@@ -237,6 +245,7 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                 branch("origin/morgan/ui-scaling", 26 * MINUTE),
                 branch("origin/release/1.9", 2 * DAY),
                 branch("fork/master", 3 * WEEK),
+                branch("fork/release/1.9", 3 * WEEK),
             ],
             26 * MINUTE,
         ),

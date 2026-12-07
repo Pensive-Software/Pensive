@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::SystemTime,
 };
 
 use anyhow::{Result, bail};
@@ -578,12 +579,12 @@ impl GitBackend for FakeGit {
         trust: Trust,
         folder: &Path,
         checkout: &Checkout,
-    ) -> Result<()> {
+    ) -> Result<PathBuf> {
         trust.allow_write()?;
         let mut repositories = self.repositories.lock().expect("not poisoned");
         let repository = sample_mut(&mut repositories, worktree)?;
         if repository.worktrees.iter().any(|it| it.path == folder) {
-            bail!("{} already exists", folder.display());
+            bail!("{} already exists and has files in it", folder.display());
         }
         let branch = repository.branch_for(checkout, worktree, false)?;
         let last_change = repository.branch_commit(&branch);
@@ -592,7 +593,7 @@ impl GitBackend for FakeGit {
             branch: Some(branch),
             last_change,
         });
-        Ok(())
+        Ok(folder.to_path_buf())
     }
 }
 
@@ -622,12 +623,10 @@ impl Repository {
             if !known(&self.branches, name) {
                 bail!("there's no branch named {name}");
             }
-            let mut holding = self
-                .worktrees
-                .iter()
-                .filter(|it| it.branch.as_ref() == Some(name));
-            if let Some(other) = holding.find(|it| !replacing || it.path != here) {
-                bail!("{name} is checked out at {}", other.path.display());
+            if let Some(other) = self.checked_out(name)
+                && (!replacing || other != here)
+            {
+                bail!("{name} is checked out at {}", other.display());
             }
             return Ok(name.clone());
         }
@@ -646,7 +645,7 @@ impl Repository {
             }
             _ => {
                 let here = self.worktrees.iter().find(|it| it.path == here);
-                here.map_or(std::time::SystemTime::UNIX_EPOCH, |here| here.last_change)
+                here.map_or(SystemTime::UNIX_EPOCH, |here| here.last_change)
             }
         };
         self.branches.push(Branch {
@@ -657,13 +656,10 @@ impl Repository {
     }
 
     /// When the local or remote branch `name` was last committed to, or the epoch for none.
-    fn branch_commit(&self, name: &str) -> std::time::SystemTime {
+    fn branch_commit(&self, name: &str) -> SystemTime {
         let mut branches = self.branches.iter().chain(&self.remote_branches);
-        branches
-            .find(|branch| branch.name == name)
-            .map_or(std::time::SystemTime::UNIX_EPOCH, |branch| {
-                branch.last_commit
-            })
+        let branch = branches.find(|branch| branch.name == name);
+        branch.map_or(SystemTime::UNIX_EPOCH, |branch| branch.last_commit)
     }
 }
 
