@@ -90,7 +90,15 @@ impl RenderOnce for Activity {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let label = self.label.map(|label| {
             let size = cx.density().small;
-            outcome::label(&self.id, label, size, FontWeight::NORMAL, window, cx)
+            outcome::label(
+                &self.id,
+                label,
+                self.outcome,
+                size,
+                FontWeight::NORMAL,
+                window,
+                cx,
+            )
         });
         let radius = cx.density().radius_md;
         let ring = outcome::ring(&self.id, radius, self.outcome, window, cx);

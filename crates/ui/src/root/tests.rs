@@ -599,14 +599,33 @@ fn the_mock_browser_opens_a_mock_and_puts_the_app_back(cx: &mut TestAppContext) 
     assert!(project_focused);
 }
 
-#[gpui::test]
-fn a_clone_opens_in_the_window_that_started_it_and_says_so(cx: &mut TestAppContext) {
+/// A window whose projects know the trusted list, which cloning needs, and a request to clone
+/// the pensive sample as `name`.
+fn cloning_window<'a>(
+    name: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Pensive>,
+    crate::palette::CloneRequest,
+    &'a mut VisualTestContext,
+) {
     let (view, cx) = pensive_window(cx);
+    view.update(cx, |pensive, cx| {
+        pensive.projects.update(cx, |projects, cx| {
+            projects.set_trusted_repositories(model::TrustedRepositories::default(), cx)
+        })
+    });
     let request = crate::palette::CloneRequest {
         url: model::fixtures::PENSIVE_ROOT.into(),
-        name: "pensive-copy".into(),
+        name: name.into(),
         into: Some("~/Projects".into()),
     };
+    (view, request, cx)
+}
+
+#[gpui::test]
+fn a_clone_opens_in_the_window_that_started_it_and_says_so(cx: &mut TestAppContext) {
+    let (view, request, cx) = cloning_window("pensive-copy", cx);
     view.update_in(cx, |pensive, window, cx| {
         pensive.clone_repository(request, window, cx);
         assert!(pensive.cloning.is_some());
@@ -625,5 +644,37 @@ fn a_clone_opens_in_the_window_that_started_it_and_says_so(cx: &mut TestAppConte
         assert_eq!(root, Path::new("~/Projects/pensive-copy"));
         let notice = pensive.clone_notice.on(CloneActivity).unwrap();
         assert_eq!(notice.title, "Cloned pensive-copy");
+    });
+}
+
+#[gpui::test]
+fn a_clone_leaves_a_window_that_moved_on_where_it_is(cx: &mut TestAppContext) {
+    let (view, request, cx) = cloning_window("pensive-copy", cx);
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.clone_repository(request, window, cx);
+        pensive.show_project(HARBOR, window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |pensive, cx| {
+        assert_eq!(pensive.project_id(), Some(HARBOR));
+        let projects = pensive.projects.read(cx);
+        let cloned = projects.projects.iter().map(|it| &it.repository.root);
+        assert!(
+            cloned
+                .into_iter()
+                .any(|root| root == Path::new("~/Projects/pensive-copy"))
+        );
+        assert!(pensive.clone_notice.on(CloneActivity).is_some());
+    });
+}
+
+#[gpui::test]
+fn a_second_clone_while_one_runs_says_so(cx: &mut TestAppContext) {
+    let (view, request, cx) = cloning_window("pensive-copy", cx);
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.clone_repository(request.clone(), window, cx);
+        pensive.clone_repository(request, window, cx);
+        let notice = pensive.clone_notice.on(CloneActivity).unwrap();
+        assert_eq!(notice.title, "Already cloning pensive-copy");
     });
 }

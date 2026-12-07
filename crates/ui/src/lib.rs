@@ -29,6 +29,7 @@ mod window_frame;
 
 use std::{rc::Rc, time::Duration};
 
+use ::settings::Category;
 use gpui::{Action, App, Context, KeyBinding, KeyBindingContextPredicate, Task, Window};
 use theme::{Dp, dp};
 
@@ -43,6 +44,9 @@ pub use root::{Pensive, open_window};
 /// A view's panel beside the rail, such as the project's changes or Settings' pages. Every view
 /// uses one width, so switching between them reads as a change of view rather than a new place.
 const PANEL: Dp = dp(280.);
+
+/// Where Git's settings are listed: a project's base branch, and where new repositories go.
+pub(crate) static GIT: Category = Category::new("Git", "Branches and repositories");
 
 /// Binds every view's keys and declares the views' settings.
 pub fn init(cx: &mut App) {

@@ -49,7 +49,7 @@ impl Pensive {
     }
 
     /// Clones `url` into `path`, then shows the clone, unless the window moved on to another
-    /// project meanwhile. One clone runs at a time.
+    /// project meanwhile. One clone runs at a time, and the activity says so to a second.
     fn start_clone(
         &mut self,
         url: String,
@@ -58,8 +58,9 @@ impl Pensive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cloning.is_some() {
-            return;
+        if let Some(cloning) = &self.cloning {
+            let notice = Notice::hint(format!("Already cloning {}", cloning.name));
+            return self.show_clone_notice(notice, cx);
         }
         let started_on = self.project_id();
         let clone = self.projects.update(cx, |projects, cx| {
@@ -77,15 +78,11 @@ impl Pensive {
                             if this.project_id() == started_on {
                                 this.show_project(project, window, cx);
                             }
-                            Notice::done(format!("Cloned {name}"), Origin::Git)
+                            cloned_notice(&name)
                         }
-                        Err(error) => {
-                            Notice::failed(format!("Couldn't clone {url}"), Origin::Git, &error)
-                        }
+                        Err(error) => clone_failed_notice(&url, &error),
                     };
-                    let clear = |this: &mut Self| this.clone_notice.clear();
-                    this.clone_notice.show(CloneActivity, notice, clear, cx);
-                    cx.notify();
+                    this.show_clone_notice(notice, cx);
                 })
                 .ok();
             }
@@ -94,18 +91,30 @@ impl Pensive {
         cx.notify();
     }
 
-    /// The clone running, or how the last one went, for the title bar.
+    fn show_clone_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        let clear = |this: &mut Self| this.clone_notice.clear();
+        self.clone_notice.show(CloneActivity, notice, clear, cx);
+        cx.notify();
+    }
+
+    /// The clone running, with a hint when another was asked for, or how the last one went, for
+    /// the title bar.
     pub(super) fn clone_activity(&self) -> Option<Activity> {
         let activity = Activity::unknown("clone");
+        let tooltip = self.clone_notice.tooltip(CloneActivity);
         if let Some(cloning) = &self.cloning {
-            return Some(activity.label(format!("Cloning {}", cloning.name)));
+            return Some(
+                activity
+                    .label(format!("Cloning {}", cloning.name))
+                    .outcome(self.clone_notice.tone(CloneActivity))
+                    .notice(tooltip.map(IntoElement::into_any_element)),
+            );
         }
         let notice = self.clone_notice.on(CloneActivity)?;
         let label: SharedString = match notice.severity {
             Severity::Error => "Couldn't clone".into(),
             _ => notice.title.clone(),
         };
-        let tooltip = self.clone_notice.tooltip(CloneActivity);
         Some(
             activity
                 .label(label)
@@ -124,19 +133,34 @@ impl Pensive {
         });
     }
 
-    /// Shows how a clone of `name` went: cloned, or refused with Git's `error`.
+    /// Shows `name` cloning when another clone was just asked for.
     #[cfg(feature = "mocks")]
-    pub(super) fn show_cloned(&mut self, name: &str, error: Option<&str>) {
-        use crate::control_notice::ControlNotice;
-
-        let notice = match error {
-            Some(error) => Notice::failed(
-                format!("Couldn't clone {name}"),
-                Origin::Git,
-                &anyhow::anyhow!(error.to_owned()),
-            ),
-            None => Notice::done(format!("Cloned {name}"), Origin::Git),
-        };
-        self.clone_notice = ControlNotice::lasting(CloneActivity, notice);
+    pub(super) fn show_cloning_asked_again(&mut self, name: &str) {
+        self.show_cloning(name);
+        let notice = Notice::hint(format!("Already cloning {name}"));
+        self.clone_notice = crate::control_notice::ControlNotice::lasting(CloneActivity, notice);
     }
+
+    /// Shows `name` cloned, as if the clone had just finished.
+    #[cfg(feature = "mocks")]
+    pub(super) fn show_cloned(&mut self, name: &str) {
+        let notice = cloned_notice(name);
+        self.clone_notice = crate::control_notice::ControlNotice::lasting(CloneActivity, notice);
+    }
+
+    /// Shows Git refusing to clone `url` with `error`, as if it just had.
+    #[cfg(feature = "mocks")]
+    pub(super) fn show_clone_failed(&mut self, url: &str, error: &str) {
+        let notice = clone_failed_notice(url, &anyhow::anyhow!(error.to_owned()));
+        self.clone_notice = crate::control_notice::ControlNotice::lasting(CloneActivity, notice);
+    }
+}
+
+fn cloned_notice(name: &str) -> Notice {
+    Notice::done(format!("Cloned {name}"), Origin::Git)
+}
+
+/// Titled as `Projects` holds the failure, so the badge's row and the activity's tooltip match.
+fn clone_failed_notice(url: &str, error: &anyhow::Error) -> Notice {
+    Notice::failed(format!("Couldn't clone {url}"), Origin::Git, error)
 }

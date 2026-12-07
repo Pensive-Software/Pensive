@@ -183,9 +183,14 @@ pub(crate) fn mocks() -> Vec<Mock> {
             view.update(cx, |pensive, _| pensive.show_cloning("zed"));
             view.into()
         }),
+        mock_window::mock("root", "clone_asked_again", |w, cx| {
+            let view = mock_window::pensive(Some(PENSIVE), w, cx);
+            view.update(cx, |pensive, _| pensive.show_cloning_asked_again("zed"));
+            view.into()
+        }),
         mock_window::mock("root", "cloned", |w, cx| {
             let view = mock_window::pensive(Some(PENSIVE), w, cx);
-            view.update(cx, |pensive, _| pensive.show_cloned("zed", None));
+            view.update(cx, |pensive, _| pensive.show_cloned("zed"));
             view.into()
         }),
         mock_window::mock("root", "clone_failed", |w, cx| {
@@ -193,7 +198,8 @@ pub(crate) fn mocks() -> Vec<Mock> {
             let error = "`git clone --quiet -- https://github.com/zed-industries/zed.git \
                 ~/Projects/zed` failed in ~/Projects: fatal: could not read Username for \
                 'https://github.com': terminal prompts disabled";
-            view.update(cx, |pensive, _| pensive.show_cloned("zed", Some(error)));
+            let url = "https://github.com/zed-industries/zed.git";
+            view.update(cx, |pensive, _| pensive.show_clone_failed(url, error));
             view.into()
         }),
         mock_window::mock("root", "settings", |w, cx| {

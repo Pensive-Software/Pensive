@@ -437,7 +437,7 @@ fn clone(query: &Query, repo: Repo) -> Results {
     };
     let request = |into: Option<PathBuf>| {
         Action::Clone(CloneRequest {
-            url: query.text.trim().to_string(),
+            url: repo.url.clone(),
             name: repo.name.clone(),
             into,
         })
@@ -496,13 +496,18 @@ pub(super) fn kbd(entry: PaletteEntry, keys: Option<SharedString>) -> PaletteEnt
 
 /// A repository named by a pasted clone URL.
 struct Repo {
+    /// The URL to clone, without a query or fragment a browser added.
+    url: String,
     /// `owner/name`
     path: String,
     name: String,
 }
 
+/// The repository `text` clones, unless it's a page about one, such as a branch or a pull
+/// request, which would name the wrong folder.
 fn clone_url(text: &str) -> Option<Repo> {
     let text = text.trim();
+    let text = text.split(['?', '#']).next().unwrap_or_default();
     let rest = ["https://", "http://", "ssh://"]
         .iter()
         .find_map(|scheme| text.strip_prefix(scheme))
@@ -512,10 +517,15 @@ fn clone_url(text: &str) -> Option<Repo> {
                 .and_then(|rest| rest.split_once(':').map(|(_, path)| path))
         })?;
     let path = rest.trim_end_matches('/').trim_end_matches(".git");
+    let page = ["tree", "blob", "pull", "commit", "issues", "-"];
+    if path.split('/').any(|segment| page.contains(&segment)) {
+        return None;
+    }
     let mut segments = path.rsplit('/');
     let name = segments.next().filter(|name| !name.is_empty())?;
     let owner = segments.next().filter(|owner| !owner.is_empty())?;
     Some(Repo {
+        url: text.to_string(),
         path: format!("{owner}/{name}"),
         name: name.to_string(),
     })
@@ -716,11 +726,26 @@ mod tests {
             "https://github.com/zed-industries/zed.git",
             "https://github.com/zed-industries/zed",
             "git@github.com:zed-industries/zed.git",
+            "https://github.com/zed-industries/zed?tab=readme-ov-file#zed",
         ] {
             let repo = clone_url(url).unwrap();
             assert_eq!(repo.path, "zed-industries/zed");
             assert_eq!(repo.name, "zed");
         }
         assert!(clone_url("zed").is_none());
+        assert_eq!(
+            clone_url("https://github.com/zed-industries/zed?tab=readme")
+                .unwrap()
+                .url,
+            "https://github.com/zed-industries/zed"
+        );
+        for page in [
+            "https://github.com/zed-industries/zed/tree/main",
+            "https://github.com/zed-industries/zed/blob/main/README.md",
+            "https://github.com/zed-industries/zed/pull/42",
+            "https://gitlab.com/group/project/-/tree/main",
+        ] {
+            assert!(clone_url(page).is_none(), "{page}");
+        }
     }
 }

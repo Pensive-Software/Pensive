@@ -7,8 +7,6 @@ use gpui::{App, SharedString};
 use model::Desktop;
 use settings::{AnySetting, Control, Page, Scope, Setting, Settings};
 
-use crate::project::base_branch::CATEGORY;
-
 /// Unset, it's [`default`].
 static FOLDER: Setting<Option<PathBuf>> = Setting {
     key: "projects_folder",
@@ -26,7 +24,7 @@ static FOLDER: Setting<Option<PathBuf>> = Setting {
 };
 
 pub(crate) fn declare_settings(cx: &mut App) {
-    let page = Page::new(&CATEGORY, "Repositories");
+    let page = Page::new(&crate::GIT, "Repositories");
     Settings::declare(page, [&FOLDER as &dyn AnySetting], cx);
 }
 
@@ -35,8 +33,7 @@ fn default(cx: &App) -> Option<PathBuf> {
     Desktop::global(cx).home.map(|home| home.join("Projects"))
 }
 
-/// The folder a new repository goes in, and how to show it, or `None` when there's no home folder
-/// to default to.
+/// The folder a new repository goes in, and how to show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectsFolder {
     pub path: PathBuf,
@@ -44,6 +41,8 @@ pub(crate) struct ProjectsFolder {
 }
 
 impl ProjectsFolder {
+    /// The setting's folder, or Projects in the home folder. `None` when the setting is unset and
+    /// there's no home folder to default to.
     pub(crate) fn get(cx: &App) -> Option<Self> {
         let path = FOLDER
             .get_in(Scope::Everywhere, cx)
