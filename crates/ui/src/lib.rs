@@ -13,6 +13,7 @@ mod mock_browser;
 mod mock_window;
 mod notices;
 mod palette;
+mod popover;
 mod project;
 mod projects_folder;
 mod rail_gear;
@@ -60,6 +61,7 @@ fn bind_keys(cx: &mut App) {
     text_editing::bind_keys(cx);
     editor::bind_keys(cx);
     palette::bind_keys(cx);
+    popover::bind_keys(cx);
     project::bind_keys(cx);
     root::bind_keys(cx);
     settings::bind_keys(cx);

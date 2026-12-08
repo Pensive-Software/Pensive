@@ -30,6 +30,7 @@ use super::{
 };
 use crate::{
     editor::Mode,
+    popover::{self, Popover},
     shortcut::shortcut,
     smooth_scroll::SmoothScroll,
     text_input::{Changed, TextInput},
@@ -45,8 +46,8 @@ pub(super) struct FilesPanel {
     tree: FileTree,
     /// The row a new file is being named in, if any.
     pub new_file: Option<NewFileRow>,
-    /// The right-click menu, while it's open.
-    pub menu: Option<TreeMenu>,
+    /// The right-click menu, open or not.
+    pub menu: Popover<TreeMenu>,
     /// How the editor shows files while this panel is shown: whole, until another mode is picked
     /// here.
     pub editor_mode: Mode,
@@ -68,7 +69,7 @@ impl FilesPanel {
             filter,
             tree: FileTree::default(),
             new_file: None,
-            menu: None,
+            menu: Popover::default(),
             editor_mode: Mode::File,
         }
     }
@@ -298,9 +299,8 @@ impl ProjectView {
                     )
                     .child({
                         // The menu stays where it opened, so it closes once its row moves.
-                        let close = view_callback(cx, Self::close_tree_menu);
                         let glide = &self.files_panel.tree.glide;
-                        glide.wheel_layer_then(cx, move |_, window, cx| close(window, cx))
+                        glide.wheel_layer_then(cx, popover::close_on_scroll(cx))
                     })
                     // A row takes its own right click, so this is the space under the rows.
                     .on_mouse_down(
@@ -439,7 +439,7 @@ impl ProjectView {
                     .depth(row.depth)
                     .dimmed(row.ignored)
                     .guides(guides)
-                    .hovered(self.files_panel.menu.as_ref().is_some_and(menu_on))
+                    .hovered(self.files_panel.menu.key().is_some_and(menu_on))
                     .on_secondary_click({
                         let path = path.clone();
                         view_callback_with(cx, move |this: &mut Self, position, window, cx| {
