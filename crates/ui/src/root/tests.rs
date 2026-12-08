@@ -462,6 +462,36 @@ fn adding_a_worktree_asks_for_trust_after_not_now(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn abort_merge_in_the_palette_ends_the_merge(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let projects = cx.new(|_| model::fixtures::projects());
+    let (view, cx) =
+        cx.add_window_view(|window, cx| Pensive::new(projects, Some(HARBOR), window, cx));
+    cx.run_until_parked();
+    let merging = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |pensive, cx| {
+            let (_, worktree) = pensive.shown_worktree(cx).unwrap();
+            let changes = pensive
+                .projects
+                .read(cx)
+                .changes(worktree)
+                .cloned()
+                .unwrap();
+            (changes.merging.is_some(), changes.conflicted_count())
+        })
+    };
+    assert_eq!(merging(cx), (true, 1));
+    view.update_in(cx, |view, window, cx| {
+        view.open_palette(Some(Tab::Commands), window, cx)
+    });
+    cx.simulate_input("abort merge");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!palette_open(&view, cx));
+    assert_eq!(merging(cx), (false, 0));
+}
+
+#[gpui::test]
 fn a_click_outside_the_palette_closes_it(cx: &mut TestAppContext) {
     let (view, cx) = pensive_window(cx);
     cx.dispatch_action(OpenPalette);

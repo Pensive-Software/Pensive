@@ -103,6 +103,14 @@ pub trait GitBackend: Send + Sync + Debug {
         checkout: &Checkout,
     ) -> Result<PathBuf>;
 
+    /// Merges the local or remote branch `branch` into the worktree's, committing the merge with
+    /// Git's message unless it stops on conflicts, which it leaves to resolve. Git refuses when
+    /// uncommitted changes would be overwritten, and while a merge is left to finish.
+    fn merge(&self, worktree: &Path, trust: Trust, branch: &str) -> Result<Merged>;
+
+    /// Puts the worktree back as it was before the merge left to finish. Fails with none.
+    fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()>;
+
     /// Sets aside every uncommitted change in the worktree, untracked files too but not ignored
     /// ones, as a stash with `message`, and leaves nothing uncommitted. Fails when there's nothing
     /// to stash, and while a conflict is left to resolve.
@@ -122,6 +130,15 @@ pub trait GitBackend: Send + Sync + Debug {
 
     /// Deletes the stash at `sha` without bringing it back.
     fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()>;
+}
+
+/// How a merge went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Merged {
+    /// Committed, or there was nothing to merge.
+    Done,
+    /// Stopped on conflicts, with the merge left to finish.
+    Conflicted,
 }
 
 /// The branch to check out.

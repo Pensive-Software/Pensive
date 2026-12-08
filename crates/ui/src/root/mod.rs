@@ -604,6 +604,16 @@ impl Pensive {
                 let (folder, checkout) = (folder.clone(), checkout.clone());
                 self.add_worktree(project, folder, checkout, new_window, window, cx)
             }
+            PaletteEvent::Merge {
+                project,
+                ref branch,
+            } => {
+                let branch = branch.clone();
+                self.in_worktree_shown(project, window, cx, |view, _, cx| view.merge(branch, cx))
+            }
+            PaletteEvent::AbortMerge => {
+                self.close_palette_for(window, cx, |view, _, cx| view.abort_merge(cx))
+            }
             PaletteEvent::Commit => {
                 self.close_palette_for(window, cx, ProjectView::focus_commit_message)
             }
@@ -628,6 +638,20 @@ impl Pensive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.in_worktree_shown(project, window, cx, |view, _, cx| {
+            view.check_out(checkout, cx)
+        });
+    }
+
+    /// Closes the palette and runs `change` on the worktree shown, or on `project`'s main worktree,
+    /// which it shows, when another project is shown.
+    fn in_worktree_shown(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ProjectView, &mut Window, &mut Context<ProjectView>),
+    ) {
         match self.shown_worktree(cx) {
             Some((shown, worktree)) if shown == project => {
                 let worktree = worktree.to_path_buf();
@@ -635,7 +659,7 @@ impl Pensive {
             }
             _ => self.show_project(project, window, cx),
         }
-        self.close_palette_for(window, cx, |view, _, cx| view.check_out(checkout, cx));
+        self.close_palette_for(window, cx, change);
     }
 
     /// Checks out a branch in a new worktree of `project` at `folder`, a new branch starting where

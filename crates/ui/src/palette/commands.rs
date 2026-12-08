@@ -33,9 +33,10 @@ pub(crate) enum Listed {
 }
 
 /// The commands available with this project open, or on the landing screen without one. Most
-/// answer with a notice until their feature lands.
+/// answer with a notice until their feature lands. While `merging`, Merge gives way to Abort.
 pub(crate) fn commands(
     current_branch: Option<&SharedString>,
+    merging: bool,
     keymap: &Keymap,
 ) -> Vec<(Listed, Command)> {
     let command = |icon, name: &str, keys: Option<&dyn gpui::Action>, group, action| Command {
@@ -65,7 +66,7 @@ pub(crate) fn commands(
                     &format!("Merge into {branch}…"),
                     None,
                     "Git",
-                    Action::NotWired("Merge"),
+                    Action::Narrow(Keyword::Merge),
                 ),
             ),
             (
@@ -140,6 +141,21 @@ pub(crate) fn commands(
             ),
         ]);
     }
+    // Abort takes Merge's place, and a merge can be left to finish on a detached head too.
+    if merging {
+        let abort = command(
+            IconName::RotateCcw,
+            "Abort merge",
+            None,
+            "Git",
+            Action::AbortMerge,
+        );
+        let merge = Action::Narrow(Keyword::Merge);
+        match commands.iter().position(|(_, it)| it.action == merge) {
+            Some(index) => commands[index] = (Listed::Project, abort),
+            None => commands.insert(0, (Listed::Project, abort)),
+        }
+    }
     let start = if current_branch.is_some() {
         Listed::Tab
     } else {
@@ -205,7 +221,7 @@ mod tests {
         crate::test_support::init(cx);
         let keymap = cx.update(|cx| cx.key_bindings());
         let keymap = keymap.borrow();
-        let commands = commands(Some(&"main".into()), &keymap);
+        let commands = commands(Some(&"main".into()), false, &keymap);
         let kbd = |name: &str| {
             let (_, command) = commands.iter().find(|(_, it)| it.name == name).unwrap();
             command.kbd.clone()
@@ -218,5 +234,15 @@ mod tests {
         assert_eq!(kbd("Switch branch…"), Some(format!("{main} B").into()));
         assert_eq!(kbd("Settings"), Some(format!("{main} ,").into()));
         assert_eq!(kbd("Clone repository…"), None, "nothing binds Clone");
+    }
+
+    #[gpui::test]
+    fn abort_merge_shows_on_a_detached_head(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let keymap = cx.update(|cx| cx.key_bindings());
+        let keymap = keymap.borrow();
+        let commands = commands(None, true, &keymap);
+        let actions: Vec<_> = commands.iter().map(|(_, it)| &it.action).collect();
+        assert!(actions.contains(&&Action::AbortMerge));
     }
 }

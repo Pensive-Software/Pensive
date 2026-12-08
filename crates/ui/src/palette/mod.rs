@@ -2,6 +2,7 @@
 
 mod commands;
 mod items;
+mod merges;
 mod options;
 mod results;
 mod worktrees;
@@ -95,6 +96,8 @@ pub enum Keyword {
     Setting,
     /// Branches to check out in a new worktree of this window's project.
     Worktree,
+    /// Local and remote branches to merge into the branch this window shows.
+    Merge,
     /// The repository's stashes, this branch's first.
     Stash,
 }
@@ -114,6 +117,7 @@ impl Typed {
             ("branch:", Typed::Keyword(Keyword::Branch)),
             ("setting:", Typed::Keyword(Keyword::Setting)),
             ("worktree:", Typed::Keyword(Keyword::Worktree)),
+            ("merge:", Typed::Keyword(Keyword::Merge)),
             ("stash:", Typed::Keyword(Keyword::Stash)),
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
@@ -153,6 +157,13 @@ pub(crate) enum Action {
         checkout: Checkout,
         new_window: bool,
     },
+    /// Merges `branch` into the branch the window shows.
+    Merge {
+        project: ProjectId,
+        branch: SharedString,
+    },
+    /// Ends the merge left to finish in the worktree the window shows.
+    AbortMerge,
     /// Goes to the commit message.
     Commit,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
@@ -192,6 +203,13 @@ pub enum PaletteEvent {
         checkout: Checkout,
         new_window: bool,
     },
+    /// Merges `branch` into the branch of the project's worktree already shown.
+    Merge {
+        project: ProjectId,
+        branch: SharedString,
+    },
+    /// Closes the palette and aborts the shown worktree's merge.
+    AbortMerge,
     /// Closes the palette on the project's commit message.
     Commit,
     /// Closes the palette and fetches, pulls or pushes the project.
@@ -304,6 +322,7 @@ impl PaletteView {
             Some(Keyword::Branch) => "Search branches and worktrees",
             Some(Keyword::Setting) => "Search settings",
             Some(Keyword::Worktree) => "Branch name",
+            Some(Keyword::Merge) => "Search branches to merge in",
             Some(Keyword::Stash) => "Search stashes",
             None => self.tab.placeholder(),
         };
@@ -487,6 +506,8 @@ impl PaletteView {
                 checkout,
                 new_window,
             }),
+            Action::Merge { project, branch } => cx.emit(PaletteEvent::Merge { project, branch }),
+            Action::AbortMerge => cx.emit(PaletteEvent::AbortMerge),
             Action::Commit => cx.emit(PaletteEvent::Commit),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             Action::Stash => cx.emit(PaletteEvent::Stash),
@@ -623,6 +644,7 @@ impl Render for PaletteView {
             Keyword::Branch => PaletteChip::new("branch:").removable(),
             Keyword::Setting => PaletteChip::new("setting:").removable(),
             Keyword::Worktree => PaletteChip::new("worktree:").removable(),
+            Keyword::Merge => PaletteChip::new("merge:").removable(),
             Keyword::Stash => PaletteChip::new("stash:").removable(),
         });
         let tab = self.keyword.is_none().then(|| self.tab.index());

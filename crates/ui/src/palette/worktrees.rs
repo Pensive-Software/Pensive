@@ -9,10 +9,9 @@ use model::{Branch, Checkout, Project, ProjectId};
 
 use super::{
     Action, Confirm, ConfirmSecondary, CreateBranch,
-    items::{Candidate, rank},
+    items::{Candidate, branch_entry, rank},
     results::{Item, Query, Results, Section, kbd, section},
 };
-use crate::age::age;
 
 /// A branch with no worktree, local or on a remote, and the folder its worktree would get.
 pub(super) struct FreeBranch<'a> {
@@ -37,16 +36,8 @@ impl FreeBranch<'_> {
             },
             false => Checkout::Existing(self.branch.name.clone()),
         };
-        let icon = match self.remote {
-            true => IconName::Cloud,
-            false => IconName::GitBranch,
-        };
-        let entry = PaletteEntry::new(self.branch.name.clone())
-            .icon(icon)
-            .code()
-            .matches(matches)
+        let entry = branch_entry(query, self.branch, self.remote, matches)
             .detail(query.desktop.shown(&self.folder))
-            .when(age(query.projects.now(), self.branch.last_commit))
             .hints(create_hints(query));
         add(entry, self.project, self.folder, checkout)
     }

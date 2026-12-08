@@ -10,7 +10,7 @@ use futures::channel::oneshot;
 use gpui::{Context, SharedString, Task};
 
 use super::{ProjectId, Projects, Trust, WorktreeState};
-use crate::{Checkout, FileChange, GitBackend, Load, Restore, Restored};
+use crate::{Checkout, FileChange, GitBackend, Load, Merged, Restore, Restored};
 
 impl WorktreeState {
     /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
@@ -180,6 +180,32 @@ impl Projects {
             read.await.ok();
             added
         })
+    }
+
+    /// Merges the local or remote branch `branch` into `worktree`'s. Stopping on conflicts isn't
+    /// a failure: the changes then show the merge left to finish.
+    pub fn merge(
+        &mut self,
+        worktree: &Path,
+        branch: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Merged>> {
+        self.write(
+            worktree,
+            "Couldn't merge",
+            cx,
+            move |git, worktree, trust| git.merge(worktree, trust, &branch),
+        )
+    }
+
+    /// Puts `worktree` back as it was before the merge left to finish.
+    pub fn abort_merge(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(
+            worktree,
+            "Couldn't abort the merge",
+            cx,
+            |git, worktree, trust| git.abort_merge(worktree, trust),
+        )
     }
 
     /// Sets aside every uncommitted change in `worktree`, untracked files too, as a stash named

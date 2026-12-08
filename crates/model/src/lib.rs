@@ -25,8 +25,8 @@ mod worktree_files;
 
 pub use backend::Backend;
 pub use changes::{
-    Base, Changes, Commit, FileChange, FileKey, FileStatus, Source, Staging, Stash, Symbol,
-    SymbolKind, Upstream, short_sha,
+    Base, Changes, Commit, FileChange, FileKey, FileStatus, Merging, Source, Staging, Stash,
+    Symbol, SymbolKind, Upstream, short_sha,
 };
 pub use config::{ConfigBackend, ConfigEvent, ConfigFiles};
 pub use desktop::Desktop;
@@ -37,7 +37,7 @@ pub use document::{
     Document, DocumentEvent, DocumentSide, DocumentSnapshot, LinesStamp, SyntaxViewport,
 };
 pub(crate) use generation::Ticket;
-pub use git::{Checkout, GitBackend, Identity, Repository, Restore, Restored, remote_key};
+pub use git::{Checkout, GitBackend, Identity, Merged, Repository, Restore, Restored, remote_key};
 pub use git_problem::{GitProblem, GitVersion, Platform};
 pub use language::{TokenRole, TokenSpan};
 pub use language_server::{
