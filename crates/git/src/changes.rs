@@ -121,9 +121,15 @@ fn log(
 fn uncommitted(cli: &Runner<'_>, has_head: bool) -> Result<Vec<FileChange>> {
     let submodules = cli.submodule_args();
     let mut files = parse::uncommitted(&cli.git(&[parse::UNCOMMITTED, submodules].concat())?);
-    // Before the first commit only staged files can be compared, with nothing.
-    let against = if has_head { "HEAD" } else { "--cached" };
-    let args = [parse::LINE_COUNTS, submodules, &[against, "--"]].concat();
+    // `git diff` against HEAD refreshes the index, writing it even in a restricted repository and
+    // taking the lock the user's own Git needs, so it's `diff-index`, which only reads it. Before
+    // the first commit only staged files can be compared, with nothing, and `diff --cached` never
+    // looks at the worktree.
+    let (command, against) = match has_head {
+        true => ("diff-index", "HEAD"),
+        false => ("diff", "--cached"),
+    };
+    let args = [&[command], parse::LINE_COUNTS, submodules, &[against, "--"]].concat();
     let counts = parse::line_counts(&cli.git(&args)?);
     for file in &mut files {
         (file.added, file.removed) = match counts.get(&file.path) {

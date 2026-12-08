@@ -9,8 +9,8 @@ use crate::parse::os_string;
 pub(crate) const LIST: &[&str] = &["config", "--list", "--show-scope", "--null"];
 
 /// Reads `LIST`: a key and value for each command the repository's own config gives `status`,
-/// `diff`, `ls-files` or `cat-file --filters`, that switches it off. The user's global and system
-/// config are left alone, since the user wrote them.
+/// `diff`, `diff-index`, `ls-files` or `cat-file --filters`, that switches it off. The user's
+/// global and system config are left alone, since the user wrote them.
 pub(crate) fn overrides(listed: &[u8]) -> Vec<(OsString, &'static str)> {
     let mut overrides = Vec::new();
     let mut fields = listed.split(|&byte| byte == 0);
