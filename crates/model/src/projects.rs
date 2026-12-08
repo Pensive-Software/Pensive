@@ -70,6 +70,41 @@ pub struct Branch {
     pub last_commit: SystemTime,
 }
 
+/// A branch fetched from a remote. The remote's name and the branch's can both have a `/` in
+/// them, so the two are kept apart and joined only here, into the name Git takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteBranch {
+    /// `remote/name`
+    full_name: SharedString,
+    /// Where the remote's name ends in `full_name`.
+    remote_len: usize,
+    pub last_commit: SystemTime,
+}
+
+impl RemoteBranch {
+    pub fn new(remote: &str, name: &str, last_commit: SystemTime) -> Self {
+        Self {
+            full_name: format!("{remote}/{name}").into(),
+            remote_len: remote.len(),
+            last_commit,
+        }
+    }
+
+    pub fn remote(&self) -> &str {
+        &self.full_name[..self.remote_len]
+    }
+
+    /// Its name on the remote, which a local branch copying it takes.
+    pub fn name(&self) -> &str {
+        &self.full_name[self.remote_len + 1..]
+    }
+
+    /// The name Git knows it by, such as `origin/release/1.9`.
+    pub fn full_name(&self) -> &SharedString {
+        &self.full_name
+    }
+}
+
 /// A branch or worktree to show as one piece of work. A branch that is checked out shows once,
 /// as its worktree.
 #[derive(Clone, Debug)]

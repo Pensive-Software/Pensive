@@ -1,10 +1,10 @@
 //! Turns projects, settings and work into palette rows, and ranks them against the query.
 
-use std::{ops::Range, path::PathBuf};
+use std::{ops::Range, path::PathBuf, time::SystemTime};
 
 use components::{IconName, KeyHint, Leading, PaletteEntry, TrailingText};
 use gpui::SharedString;
-use model::{Branch, Checkout, Project, Stash, Work, WorkKind};
+use model::{Branch, Checkout, Project, RemoteBranch, Stash, Work, WorkKind};
 use settings::ControlState;
 
 use crate::{age::age, fuzzy::Fuzzy, project::StashVerb, setting_control::setting_control};
@@ -128,22 +128,53 @@ pub(super) fn rank<'a>(
         .collect()
 }
 
+/// A local or remote branch a row offers.
+#[derive(Clone, Copy)]
+pub(super) enum ListedBranch<'a> {
+    Local(&'a Branch),
+    Remote(&'a RemoteBranch),
+}
+
+impl<'a> ListedBranch<'a> {
+    /// What the row shows and the query matches: a remote branch's full name.
+    pub fn label(self) -> &'a SharedString {
+        match self {
+            Self::Local(branch) => &branch.name,
+            Self::Remote(branch) => branch.full_name(),
+        }
+    }
+
+    /// The name a local branch of it has.
+    pub fn local_name(self) -> &'a str {
+        match self {
+            Self::Local(branch) => &branch.name,
+            Self::Remote(branch) => branch.name(),
+        }
+    }
+
+    pub fn last_commit(self) -> SystemTime {
+        match self {
+            Self::Local(branch) => branch.last_commit,
+            Self::Remote(branch) => branch.last_commit,
+        }
+    }
+}
+
 /// A local or remote branch, with its last commit's age.
 pub(super) fn branch_entry(
     query: &Query,
-    branch: &Branch,
-    remote: bool,
+    branch: ListedBranch,
     matches: Vec<Range<usize>>,
 ) -> PaletteEntry {
-    let icon = match remote {
-        true => IconName::Cloud,
-        false => IconName::GitBranch,
+    let icon = match branch {
+        ListedBranch::Local(_) => IconName::GitBranch,
+        ListedBranch::Remote(_) => IconName::Cloud,
     };
-    PaletteEntry::new(branch.name.clone())
+    PaletteEntry::new(branch.label().clone())
         .icon(icon)
         .code()
         .matches(matches)
-        .when(age(query.projects.now(), branch.last_commit))
+        .when(age(query.projects.now(), branch.last_commit()))
 }
 
 fn open_hints(query: &Query, verb: &str) -> Vec<KeyHint> {
