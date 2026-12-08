@@ -10,6 +10,7 @@ mod files_panel;
 mod main_view;
 #[cfg(feature = "mocks")]
 mod mocks;
+mod new_file;
 mod side_panel;
 mod stash;
 mod tree;
@@ -42,7 +43,7 @@ use crate::{
     key_binding, notices,
     rail_gear::{GearClicked, rail_gear},
     text_input::TextInput,
-    view_callback, view_callback_with,
+    view_callback_with,
 };
 
 #[cfg(feature = "mocks")]
@@ -64,6 +65,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-enter", CommitStaged, Some(CONTEXT), cx),
         key_binding("secondary-p", FilterFiles, Some(CONTEXT), cx),
     ]);
+    new_file::bind_keys(cx);
 }
 
 /// How the Changes panel lays out files, for the uncommitted work and any commit that's open.
@@ -179,7 +181,7 @@ pub struct ProjectView {
     /// Set after Ctrl Shift C, until the tooltip goes back to the path.
     copied: Option<Task<()>>,
     notice: Option<ControlNotice<Control>>,
-    /// The Git commands running, by the control that started each.
+    /// The backend calls running, such as Git commands, by the control that started each.
     running: HashMap<Control, Task<()>>,
     /// What the panel beside the rail shows.
     panel: Panel,
@@ -561,19 +563,20 @@ impl ProjectView {
         cx.notify();
     }
 
+    /// Takes away the notice on `control`, if it shows one.
+    fn clear_notice(&mut self, control: Control) {
+        if self.notice_on(control).is_some() {
+            self.notice = None;
+        }
+    }
+
+    fn notice_on(&self, control: Control) -> Option<&Notice> {
+        self.notice.as_ref().and_then(|shown| shown.on(control))
+    }
+
     /// Answers a control with nothing behind it yet.
     fn use_control(&mut self, control: Control, cx: &mut Context<Self>) {
         self.show_notice(control, Notice::not_wired(control.name()), cx);
-    }
-
-    pub(super) fn on_use(
-        &self,
-        control: Control,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&mut Window, &mut App) + 'static {
-        view_callback(cx, move |this: &mut Self, _, cx| {
-            this.use_control(control, cx)
-        })
     }
 
     /// `control` with its notice in a tooltip, right-aligned to it: below in the header, above at
@@ -583,11 +586,7 @@ impl ProjectView {
         control: Control,
         element: impl IntoElement,
     ) -> impl IntoElement {
-        let notice = self
-            .notice
-            .as_ref()
-            .and_then(|shown| shown.on(control))
-            .map(notices::tooltip);
+        let notice = self.notice_on(control).map(notices::tooltip);
         div()
             .relative()
             .child(element)
@@ -670,13 +669,7 @@ impl ProjectView {
         let run = self
             .projects
             .update(cx, |projects, cx| start(projects, &worktree, cx));
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|shown| shown.control == control)
-        {
-            self.notice = None;
-        }
+        self.clear_notice(control);
         let task = cx.spawn(async move |this, cx| {
             let result = run.await;
             this.update(cx, |this, cx| {
@@ -896,6 +889,7 @@ impl Render for ProjectView {
             .on_action(cx.listener(Self::copy_path))
             .on_action(cx.listener(Self::commit_staged))
             .on_action(cx.listener(Self::filter_files))
+            .on_action(cx.listener(Self::on_new_file))
             .flex()
             .flex_1()
             .min_h_0()
@@ -1210,6 +1204,92 @@ mod tests {
             assert_eq!(editor.document().unwrap().read(cx).key(), &key);
             assert_eq!(editor.selection().cursor(), offset);
         });
+    }
+
+    /// Presses Ctrl N in `view`, types `name` and presses Enter.
+    fn name_new_file(view: &Entity<ProjectView>, name: &str, cx: &mut VisualTestContext) {
+        view.update_in(cx, |view, window, cx| window.focus(&view.focus_handle, cx));
+        cx.simulate_keystrokes(&crate::test_support::secondary("n"));
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+
+    fn new_file_folder(view: &Entity<ProjectView>, cx: &mut VisualTestContext) -> Option<PathBuf> {
+        view.read_with(cx, |view, _| {
+            let row = view.files_panel.new_file.as_ref();
+            row.map(|row| row.folder.clone())
+        })
+    }
+
+    #[gpui::test]
+    async fn ctrl_n_creates_a_file_beside_the_open_one_and_opens_it(cx: &mut TestAppContext) {
+        let (view, projects, _, cx) = project_window(cx).await;
+        let open = view.read_with(cx, |view, _| view.selected.clone().unwrap().path);
+        let folder = open.parent().unwrap().to_path_buf();
+        view.update_in(cx, |view, window, cx| window.focus(&view.focus_handle, cx));
+        cx.simulate_keystrokes(&crate::test_support::secondary("n"));
+        assert_eq!(new_file_folder(&view, cx), Some(folder.clone()));
+
+        cx.simulate_input("rows/new.rs");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let path = folder.join("rows/new.rs");
+        let listed = projects.read_with(cx, |projects, _| {
+            let files = projects.files(Path::new(PENSIVE_ROOT)).unwrap();
+            files.files.contains(&path)
+        });
+        assert!(listed, "the tree doesn't list {}", path.display());
+        let status = changes(&projects, cx).file(&path).map(FileChange::status);
+        assert_eq!(status, Some(model::FileStatus::Untracked));
+        assert_eq!(new_file_folder(&view, cx), None, "the row stayed open");
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+        editor.read_with(cx, |editor, cx| {
+            let document = editor.document().expect("the new file opened");
+            assert_eq!(document.read(cx).key().path, path);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_name_thats_taken_keeps_the_row_open_and_escape_closes_it(cx: &mut TestAppContext) {
+        let (view, _, git, cx) = project_window(cx).await;
+        let open = view.read_with(cx, |view, _| view.selected.clone().unwrap().path);
+        let text = git.read_file(Path::new(PENSIVE_ROOT), &open).unwrap();
+
+        name_new_file(&view, &open.file_name().unwrap().to_string_lossy(), cx);
+        assert!(new_file_folder(&view, cx).is_some(), "the row closed");
+        view.read_with(cx, |view, _| {
+            let notice = view
+                .notice_on(Control::NewFile)
+                .expect("no notice says why");
+            assert_eq!(notice.title, "Couldn't create file");
+        });
+        assert_eq!(git.read_file(Path::new(PENSIVE_ROOT), &open).unwrap(), text);
+
+        cx.simulate_keystrokes("escape");
+        assert_eq!(new_file_folder(&view, cx), None);
+        view.read_with(cx, |view, _| assert!(view.notice.is_none()));
+    }
+
+    #[gpui::test]
+    async fn a_file_the_tree_doesnt_list_yet_is_refused_by_the_backend(cx: &mut TestAppContext) {
+        let (view, _, git, cx) = project_window(cx).await;
+        let open = view.read_with(cx, |view, _| view.selected.clone().unwrap().path);
+        let unlisted = open.parent().unwrap().join("unlisted.rs");
+        git.write_file(Path::new(PENSIVE_ROOT), &unlisted, "kept\n")
+            .unwrap();
+
+        name_new_file(&view, "unlisted.rs", cx);
+        assert!(new_file_folder(&view, cx).is_some(), "the row closed");
+        view.read_with(cx, |view, _| {
+            let notice = view
+                .notice_on(Control::NewFile)
+                .expect("no notice says why");
+            assert_eq!(notice.title, "Couldn't create file");
+            assert_eq!(notice.origin, Origin::Git);
+        });
+        let kept = git.read_file(Path::new(PENSIVE_ROOT), &unlisted).unwrap();
+        assert_eq!(kept, model::Version::Text("kept\n".into()));
     }
 
     #[gpui::test]

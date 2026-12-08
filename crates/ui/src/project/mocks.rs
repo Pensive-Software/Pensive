@@ -259,6 +259,48 @@ pub(crate) fn mocks() -> Vec<Mock> {
             cx.set_global(DensityPreset::Dense.density());
             framed(|view, _, cx| view.show_panel(Panel::Files, cx), window, cx)
         }),
+        mock_window::mock("files_panel", "new_file", |window, cx| {
+            framed(
+                |view, window, cx| view.name_new_file("palette_rows.rs", window, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "new_file_taken", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    let open = view
+                        .selected_uncommitted()
+                        .and_then(|path| path.file_name());
+                    let name = open.map(|name| name.to_string_lossy().into_owned());
+                    view.create_new_file(&name.unwrap_or_default(), window, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "new_file_refused", |window, cx| {
+            framed(
+                |view, window, cx| view.create_new_file("../outside.rs", window, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "new_file_created", |window, cx| {
+            framed(
+                |view, window, cx| view.create_new_file("palette_rows.rs", window, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::fixed("files_panel", "new_file_dense", |window, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            framed(
+                |view, window, cx| view.name_new_file("palette_rows.rs", window, cx),
+                window,
+                cx,
+            )
+        }),
     ]
 }
 

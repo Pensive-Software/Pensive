@@ -166,6 +166,8 @@ pub(crate) enum Action {
     AbortMerge,
     /// Goes to the commit message.
     Commit,
+    /// Starts naming a new file in the Files panel.
+    NewFile,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
     Sync(Control),
     /// Stashes the uncommitted changes.
@@ -212,6 +214,8 @@ pub enum PaletteEvent {
     AbortMerge,
     /// Closes the palette on the project's commit message.
     Commit,
+    /// Closes the palette on a row in the Files panel for naming a new file.
+    NewFile,
     /// Closes the palette and fetches, pulls or pushes the project.
     Sync(Control),
     /// Closes the palette and stashes the uncommitted changes.
@@ -509,6 +513,7 @@ impl PaletteView {
             Action::Merge { project, branch } => cx.emit(PaletteEvent::Merge { project, branch }),
             Action::AbortMerge => cx.emit(PaletteEvent::AbortMerge),
             Action::Commit => cx.emit(PaletteEvent::Commit),
+            Action::NewFile => cx.emit(PaletteEvent::NewFile),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             Action::Stash => cx.emit(PaletteEvent::Stash),
             Action::Stashed(verb, sha) => cx.emit(PaletteEvent::Stashed(verb, sha)),
