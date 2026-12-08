@@ -23,7 +23,7 @@ use gpui::{
 };
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
-use model::{ConfigFiles, Notice, Origin};
+use model::{Claim, Claims, ConfigFiles, Notice, Origin};
 use outline::{Category, outline};
 use search::search;
 use settings::{Scope, Settings};
@@ -191,6 +191,9 @@ pub(crate) struct SettingsView {
     hovered_tool: Option<Tool>,
     gear_hovered: bool,
     notice: ControlNotice<Tool>,
+    /// Claimed while Settings is open, since its Open file button says why it couldn't.
+    open_file_claims: Claims,
+    _open_file_claim: Claim,
     /// Whether the rail names its buttons, which fills the room beside a short list of pages.
     names: bool,
     /// Counts the names' toggles, so each one's slide starts over.
@@ -228,6 +231,8 @@ impl SettingsView {
             cx.notify();
         });
         let changed = cx.observe_global::<Settings>(|_, cx| cx.notify());
+        let open_file_claims = Claims::default();
+        let open_file_claim = open_file_claims.claim(());
         Self {
             focus_handle: cx.focus_handle(),
             scope: Scope::Everywhere,
@@ -254,6 +259,8 @@ impl SettingsView {
             hovered_tool: None,
             gear_hovered: false,
             notice: ControlNotice::default(),
+            open_file_claims,
+            _open_file_claim: open_file_claim,
             names: true,
             names_toggles: 0,
             names_sliding: None,
@@ -594,8 +601,9 @@ impl SettingsView {
 
     /// Opens `settings.toml`, or says on its button why it couldn't.
     fn open_settings_file(&mut self, cx: &mut Context<Self>) {
-        let opened =
-            ConfigFiles::global(cx).map(|files| files.update(cx, ConfigFiles::open_settings));
+        let claims = &self.open_file_claims;
+        let opened = ConfigFiles::global(cx)
+            .map(|files| files.update(cx, |files, cx| files.open_settings(claims, cx)));
         cx.spawn(async move |view, cx| {
             let opened = match opened {
                 Some(opened) => opened.await,
@@ -607,8 +615,8 @@ impl SettingsView {
                 Err(error) => Notice::failed("Couldn't open settings.toml", Origin::Config, &error),
             };
             view.update(cx, |view, cx| {
-                let clear = |view: &mut Self| view.notice.clear();
-                view.notice.show(Tool::OpenFile, notice, clear, cx);
+                view.notice
+                    .show(Tool::OpenFile, notice, |view| &mut view.notice, cx);
                 cx.notify();
             })
             .ok();

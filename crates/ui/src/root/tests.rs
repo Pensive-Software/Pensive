@@ -886,3 +886,57 @@ fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContex
     // Only the window that asked says so.
     other.read_with(cx, |other, _| assert!(other.made_notice.shown().is_none()));
 }
+
+/// An active window, as one the user is looking at, on the harbor sample. It's behind its
+/// upstream, so Pull shows, but has a merge left to finish, so Git refuses to pull.
+fn harbor_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
+    crate::test_support::init(cx);
+    let projects = cx.new(|_| model::fixtures::projects());
+    let (view, cx) =
+        cx.add_window_view(|window, cx| Pensive::new(projects, Some(HARBOR), window, cx));
+    cx.update(|window, _| window.activate_window());
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// Starts a pull Git refuses.
+fn start_refused_pull(view: &Entity<Pensive>, cx: &mut VisualTestContext) {
+    let project = view.read_with(cx, |pensive, _| pensive.project_view().unwrap());
+    project.update(cx, |project, cx| {
+        project.sync(crate::project::Control::Pull, cx)
+    });
+}
+
+fn toasts(cx: &mut VisualTestContext) -> usize {
+    let notices = cx.update(|_, cx| Notices::global(cx));
+    notices.read_with(cx, |notices, _| notices.toasts().len())
+}
+
+#[gpui::test]
+fn a_pull_refused_after_the_window_moved_on_toasts(cx: &mut TestAppContext) {
+    let (view, cx) = harbor_window(cx);
+    start_refused_pull(&view, cx);
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.show_project(PENSIVE, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 1);
+}
+
+#[gpui::test]
+fn a_pull_refused_behind_settings_toasts(cx: &mut TestAppContext) {
+    let (view, cx) = harbor_window(cx);
+    start_refused_pull(&view, cx);
+    view.update_in(cx, |pensive, window, cx| pensive.open_settings(window, cx));
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 1);
+}
+
+#[gpui::test]
+fn a_pull_refused_while_its_button_shows_doesnt_toast(cx: &mut TestAppContext) {
+    let (view, cx) = harbor_window(cx);
+    start_refused_pull(&view, cx);
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 0);
+}

@@ -18,6 +18,7 @@ mod tree_menu;
 pub(crate) mod worktree_folder;
 
 use std::{
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -29,8 +30,8 @@ use gpui::{
     Subscription, Task, Window, actions, deferred, div, prelude::*,
 };
 use model::{
-    Changes, Checkout, FileChange, FileKey, Finished, GitWork, Load, Merged, Notice, Notices,
-    Operation, Origin, ProjectId, Projects, Severity, Source, Staging, WorktreeFiles,
+    Changes, Checkout, Claim, FileChange, FileKey, Finished, GitWork, Load, Merged, Notice,
+    Notices, Operation, Origin, ProjectId, Projects, Severity, Source, Staging, WorktreeFiles,
 };
 use settings::Scope;
 use strum::VariantArray;
@@ -176,6 +177,14 @@ impl Control {
         }
     }
 
+    /// The Git work whose results it shows. The Stashed row's button shows any stash's.
+    fn shows(self) -> Vec<GitWork> {
+        match self {
+            Control::Stashed(_) => vec![GitWork::PopStash, GitWork::ApplyStash, GitWork::DropStash],
+            control => control.work().into_iter().collect(),
+        }
+    }
+
     /// The control that starts `work`.
     fn starting(work: GitWork) -> Self {
         match work {
@@ -207,6 +216,11 @@ pub struct ProjectView {
     /// Set after Ctrl Shift C, until the tooltip goes back to the path.
     copied: Option<Task<()>>,
     notice: ControlNotice<Control>,
+    /// Claims on the results of the Git work behind each control the last frame drew, while the
+    /// window is active, so a failure one of them shows doesn't also toast.
+    claims: RefCell<Vec<Claim>>,
+    /// Whether the frame being drawn claims, as it does while the window is active.
+    claiming: Cell<bool>,
     /// The file being created, while the backend makes it.
     creating_file: Option<Task<()>>,
     /// What the panel beside the rail shows.
@@ -294,6 +308,8 @@ impl ProjectView {
             tooltip_delay: None,
             copied: None,
             notice: ControlNotice::default(),
+            claims: RefCell::default(),
+            claiming: Cell::new(false),
             creating_file: None,
             panel: Panel::Changes,
             panel_width: PANEL,
@@ -419,7 +435,7 @@ impl ProjectView {
     /// Shows `notice` on `control`, as if it had just been used.
     #[cfg(feature = "mocks")]
     pub fn show_lasting(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
-        self.notice = ControlNotice::lasting(control, notice);
+        self.notice.show_lasting(control, notice);
         cx.notify();
     }
 
@@ -606,16 +622,19 @@ impl ProjectView {
 
     /// Shows `notice` beside `control` for a while.
     fn show_notice(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
-        let clear = |this: &mut Self| this.notice.clear();
-        self.notice.show(control, notice, clear, cx);
+        self.notice
+            .show(control, notice, |this| &mut this.notice, cx);
         cx.notify();
+    }
+
+    /// Lets go of the claims the last frame made, for a window that no longer draws this view.
+    pub(crate) fn release_claims(&mut self, _: &mut Context<Self>) {
+        self.claims.get_mut().clear();
     }
 
     /// Takes away the notice on `control`, if it shows one.
     fn clear_notice(&mut self, control: Control) {
-        if self.notice.on(control).is_some() {
-            self.notice.clear();
-        }
+        self.notice.clear(control);
     }
 
     fn notice_on(&self, control: Control) -> Option<&Notice> {
@@ -644,15 +663,29 @@ impl ProjectView {
     }
 
     /// `control` with its notice in a tooltip, right-aligned to it: below in the header, above at
-    /// the bottom of the panel.
+    /// the bottom of the panel. Drawing it claims the results it shows.
     pub(super) fn with_notice(
         &self,
         control: Control,
         element: impl IntoElement,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if self.claiming.get() {
+            let projects = self.projects.read(cx);
+            let claims = control
+                .shows()
+                .into_iter()
+                .map(|work| projects.claim(&self.worktree, work));
+            self.claims.borrow_mut().extend(claims);
+        }
         let notice = self.notice.tooltip(control);
         div()
+            .id(SharedString::from(format!("notice-{control:?}")))
             .relative()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.notice.hover(control, *hovered);
+                cx.notify();
+            }))
             .child(element)
             .children(notice.map(|tooltip| {
                 div()
@@ -954,6 +987,9 @@ impl Focusable for ProjectView {
 
 impl Render for ProjectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The controls drawn claim again, as this frame draws them.
+        self.claims.get_mut().clear();
+        self.claiming.set(window.is_window_active());
         let changes = self.changes(cx);
         div()
             .id("project")
@@ -1016,14 +1052,28 @@ mod tests {
         Arc<FakeGit>,
         &mut VisualTestContext,
     ) {
+        project_window_at(git, PENSIVE_ROOT, cx).await
+    }
+
+    /// [`project_window_on`] showing the sample at `root`.
+    async fn project_window_at<'a>(
+        git: FakeGit,
+        root: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<ProjectView>,
+        Entity<Projects>,
+        Arc<FakeGit>,
+        &'a mut VisualTestContext,
+    ) {
         crate::test_support::init(cx);
         let git = Arc::new(git);
         // Trusted, so the tests can stage, commit and push.
         let projects = cx.new(|_| fixtures::trusting(git.clone()));
-        let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
+        let open = projects.update(cx, |projects, cx| projects.open(root.into(), cx));
         let project = open.await.unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            ProjectView::new(projects.clone(), project, PENSIVE_ROOT.into(), window, cx)
+            ProjectView::new(projects.clone(), project, root.into(), window, cx)
         });
         cx.run_until_parked();
         (view, projects, git, cx)
@@ -1480,23 +1530,111 @@ mod tests {
         view.read_with(cx, |view, _| assert!(view.files_panel.menu.is_none()));
     }
 
-    #[gpui::test]
-    async fn a_refused_pull_says_why_on_its_button(cx: &mut TestAppContext) {
-        // With nothing changed, the branch has no upstream to pull from.
-        let (view, _, _, cx) = project_window_on(FakeGit::clean(), cx).await;
+    /// Makes the window active and draws it, as a window the user is looking at.
+    fn activate(view: &Entity<ProjectView>, cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.activate_window());
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
 
+    /// How many notices are toasting, and how many errors are held for the badge.
+    fn toasts_and_errors(cx: &mut VisualTestContext) -> (usize, usize) {
+        let notices = cx.update(|_, cx| model::Notices::global(cx));
+        notices.read_with(cx, |notices, _| {
+            (notices.toasts().len(), notices.counts().0)
+        })
+    }
+
+    const HARBOR_ROOT: &str = "~/code/harbor";
+
+    /// The harbor sample, which is behind its upstream, so Pull shows, but has a merge left to
+    /// finish, so Git refuses to pull.
+    async fn harbor_window(
+        cx: &mut TestAppContext,
+    ) -> (Entity<ProjectView>, &mut VisualTestContext) {
+        let (view, _, _, cx) = project_window_at(FakeGit::default(), HARBOR_ROOT, cx).await;
+        (view, cx)
+    }
+
+    /// Pulls in harbor, which Git refuses.
+    fn refused_pull(view: &Entity<ProjectView>, cx: &mut VisualTestContext) {
         view.update(cx, |view, cx| view.sync(Control::Pull, cx));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn an_active_window_claims_the_changes_panels_controls_it_draws(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = project_window(cx).await;
+        let claims =
+            |cx: &mut VisualTestContext| view.read_with(cx, |it, _| it.claims.borrow().len());
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(claims(cx), 0, "the window isn't active");
+
+        activate(&view, cx);
+        // Fetch, Pull and Push in the header, Commit at the foot, and Stash on the Uncommitted
+        // row, which the list draws as it lays out.
+        assert_eq!(claims(cx), 5);
+        view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
+        cx.run_until_parked();
+        assert_eq!(claims(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn a_refused_pull_says_why_on_its_button(cx: &mut TestAppContext) {
+        let (view, cx) = harbor_window(cx).await;
+        activate(&view, cx);
+
+        refused_pull(&view, cx);
         view.read_with(cx, |view, cx| {
             let notice = view.notice.on(Control::Pull).unwrap();
             assert_eq!(notice.title, "Couldn't pull");
             assert!(!view.is_running(Control::Pull, cx));
         });
         // The button already says why, so the failure goes to the badge without a toast.
-        let notices = cx.update(|_, cx| model::Notices::global(cx));
-        notices.read_with(cx, |notices, _| {
-            assert!(notices.toasts().is_empty());
-            assert_eq!(notices.counts(), (1, 0));
+        assert_eq!(toasts_and_errors(cx), (0, 1));
+    }
+
+    #[gpui::test]
+    async fn a_refused_pull_in_an_inactive_window_toasts(cx: &mut TestAppContext) {
+        let (view, cx) = harbor_window(cx).await;
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        refused_pull(&view, cx);
+        let shown = view.read_with(cx, |view, _| view.notice.on(Control::Pull).cloned());
+        assert_eq!(shown.unwrap().title, "Couldn't pull");
+        assert_eq!(toasts_and_errors(cx), (1, 1));
+    }
+
+    #[gpui::test]
+    async fn a_refused_pull_from_the_palette_with_the_files_panel_open_toasts(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = harbor_window(cx).await;
+        view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
+        activate(&view, cx);
+
+        refused_pull(&view, cx);
+        assert_eq!(toasts_and_errors(cx), (1, 1));
+    }
+
+    #[gpui::test]
+    async fn a_refused_pull_and_a_fetch_just_after_both_show(cx: &mut TestAppContext) {
+        let (view, cx) = harbor_window(cx).await;
+        activate(&view, cx);
+
+        refused_pull(&view, cx);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        view.update(cx, |view, cx| view.sync(Control::Fetch, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.notice.on(Control::Pull).unwrap().title,
+                "Couldn't pull"
+            );
+            assert_eq!(view.notice.on(Control::Fetch).unwrap().title, "Fetched");
         });
+        assert_eq!(toasts_and_errors(cx), (0, 1));
     }
 }

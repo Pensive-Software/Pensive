@@ -25,9 +25,9 @@ pub use trust::{Trust, TrustedRepositories};
 pub use writes::stash_conflicted;
 
 use crate::{
-    Backend, Changes, Failure, FileKey, GitBackend, Load, Notice, Notices, Origin, PROJECT_FILE,
-    ProjectFile, RecentProject, Repository, RunConfig, TomlFile, Version, WorktreeFiles, clock,
-    generation::Generation, queue::Queue,
+    Backend, Changes, Claims, Failure, FileKey, GitBackend, Load, Notice, Notices, Origin,
+    PROJECT_FILE, ProjectFile, RecentProject, Repository, RunConfig, TomlFile, Version,
+    WorktreeFiles, clock, generation::Generation, queue::Queue,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -149,6 +149,10 @@ pub struct Projects {
     writes: Queue,
     /// Work started for a view, which runs to the end even if the view goes.
     running: HashSet<Operation>,
+    /// Held by each window's title bar while it shows how clones and new repositories went.
+    made_claims: Claims,
+    /// Held by the controls on screen that show how Git work in a worktree went.
+    git_claims: Claims<(PathBuf, GitWork)>,
     /// The projects remembered for the next launch, once [`Self::launch`] gives a backend.
     recent: Option<recent::Recent>,
 }
@@ -168,6 +172,8 @@ impl Projects {
             git: Backend::new(git, Origin::Git),
             writes: Queue::default(),
             running: HashSet::new(),
+            made_claims: Claims::default(),
+            git_claims: Claims::default(),
             recent: None,
         }
     }
@@ -293,17 +299,17 @@ impl Projects {
 
     /// Creates an empty file at `path` in `worktree` off the UI thread, then lists the files and
     /// reads the changes again, so it shows as untracked. Fails, leaving the file alone, when
-    /// something is already there. A read that fails after the file is created reports itself,
-    /// and doesn't make the creation fail.
+    /// something is already there, which toasts unless `claims` is claimed then. A read that
+    /// fails after the file is created reports itself, and doesn't make the creation fail.
     pub fn create_file(
         &mut self,
         worktree: PathBuf,
         path: PathBuf,
+        claims: &Claims,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        // The new file's row shows why, so the failure doesn't also toast.
         let created = self.git.call(
-            Failure::shown("Couldn't create file"),
+            Failure::unless_claimed("Couldn't create file", claims, ()),
             {
                 let worktree = worktree.clone();
                 move |git| git.create_file(&worktree, &path)

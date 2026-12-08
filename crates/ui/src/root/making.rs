@@ -155,8 +155,8 @@ impl Pensive {
     }
 
     fn show_made(&mut self, made: Made, notice: Notice, cx: &mut Context<Self>) {
-        let clear = |this: &mut Self| this.made_notice.clear();
-        self.made_notice.show(made, notice, clear, cx);
+        self.made_notice
+            .show(made, notice, |this| &mut this.made_notice, cx);
         cx.notify();
     }
 
@@ -205,14 +205,14 @@ impl Pensive {
     pub(super) fn show_cloning_asked_again(&mut self, name: &str, cx: &mut App) {
         self.show_cloning(name, cx);
         let notice = Notice::hint(format!("Already cloning {name}"));
-        self.made_notice = crate::control_notice::ControlNotice::lasting(Made::Clone, notice);
+        self.made_notice.show_lasting(Made::Clone, notice);
     }
 
     /// Shows `name` cloned, as if the clone had just finished.
     #[cfg(feature = "mocks")]
     pub(super) fn show_cloned(&mut self, name: &str) {
         let notice = clone_of(name).done();
-        self.made_notice = crate::control_notice::ControlNotice::lasting(Made::Clone, notice);
+        self.made_notice.show_lasting(Made::Clone, notice);
     }
 
     /// Shows Git refusing to clone `url` with `error`, as if it just had.
@@ -224,7 +224,7 @@ impl Pensive {
             path: PathBuf::new(),
         };
         let notice = operation.failed(&anyhow::anyhow!(error.to_owned()));
-        self.made_notice = crate::control_notice::ControlNotice::lasting(Made::Clone, notice);
+        self.made_notice.show_lasting(Made::Clone, notice);
     }
 
     /// Shows Git refusing to make a repository at `path` with `error`, as if it just had.
@@ -232,7 +232,7 @@ impl Pensive {
     pub(super) fn show_create_failed(&mut self, path: &std::path::Path, error: &str) {
         let operation = Operation::Create { path: path.into() };
         let notice = operation.failed(&anyhow::anyhow!(error.to_owned()));
-        self.made_notice = crate::control_notice::ControlNotice::lasting(Made::New, notice);
+        self.made_notice.show_lasting(Made::New, notice);
     }
 }
 

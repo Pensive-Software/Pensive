@@ -1,12 +1,12 @@
 //! How a model reaches an I/O backend: each call runs off the UI thread, and a failure is reported
 //! to the notices before the model sees it.
 
-use std::{fmt::Debug, sync::Arc};
+use std::{fmt::Debug, hash::Hash, sync::Arc};
 
 use anyhow::Result;
 use gpui::{App, SharedString, Task};
 
-use crate::{Notice, Notices, Origin};
+use crate::{Claims, Notice, Notices, Origin};
 
 /// A model holds this instead of the backend itself, so no call can skip the report.
 #[derive(Debug)]
@@ -32,7 +32,7 @@ impl<B: ?Sized + Send + Sync + 'static> Backend<B> {
 
     /// Runs `work` on the background executor. A failure is reported as `failure` says, such as
     /// under "Couldn't open ~/code/harbor", and still returned, for a view that also shows it on
-    /// the control that started the call.
+    /// a control.
     pub fn call<T: Send + 'static>(
         &self,
         failure: impl Into<Failure>,
@@ -68,9 +68,10 @@ impl<B: ?Sized + Send + Sync + 'static> Backend<B> {
         cx.spawn(async move |cx| {
             let result = running.await;
             if let Err(error) = &result {
+                let claimed = failure.claimed();
                 let notice = Notice::failed(failure.title, origin, error);
                 cx.update(|cx| {
-                    Notices::global(cx).update(cx, |notices, cx| match failure.shown {
+                    Notices::global(cx).update(cx, |notices, cx| match claimed {
                         true => notices.report_shown(notice, cx),
                         false => notices.report(notice, cx),
                     })
@@ -81,20 +82,32 @@ impl<B: ?Sized + Send + Sync + 'static> Backend<B> {
     }
 }
 
-/// How a failed call is reported: under its title, and as a toast unless a control shows it.
+/// How a failed call is reported: under its title, and as a toast unless a control on screen
+/// claims it when the call fails.
 pub struct Failure {
     title: SharedString,
-    shown: bool,
+    /// Whether a control claims it, asked when the call fails. None for a failure no control
+    /// shows.
+    claimed: Option<Box<dyn Fn() -> bool>>,
 }
 
 impl Failure {
-    /// A failure the control that started the call shows, so it's held for the badge without a
-    /// toast.
-    pub fn shown(title: impl Into<SharedString>) -> Self {
+    /// A failure a control may show. It's held for the badge without a toast if a claim on `key`
+    /// is held when the call fails, and toasts otherwise.
+    pub fn unless_claimed<K: Eq + Hash + Clone + 'static>(
+        title: impl Into<SharedString>,
+        claims: &Claims<K>,
+        key: K,
+    ) -> Self {
+        let claims = claims.clone();
         Self {
             title: title.into(),
-            shown: true,
+            claimed: Some(Box::new(move || claims.claimed(&key))),
         }
+    }
+
+    fn claimed(&self) -> bool {
+        self.claimed.as_ref().is_some_and(|claimed| claimed())
     }
 }
 
@@ -114,7 +127,7 @@ impl From<SharedString> for Failure {
     fn from(title: SharedString) -> Self {
         Self {
             title,
-            shown: false,
+            claimed: None,
         }
     }
 }

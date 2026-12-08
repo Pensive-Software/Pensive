@@ -8,7 +8,7 @@ use futures::channel::oneshot;
 use gpui::{Context, EventEmitter, SharedString, Task};
 
 use super::Projects;
-use crate::{Failure, Notice, Notices, Origin};
+use crate::{Claim, Failure, Notice, Notices, Origin};
 
 /// Git work a control in a worktree starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -156,7 +156,7 @@ impl Projects {
         }
         self.running.insert(operation.clone());
         cx.notify();
-        let failure = Failure::shown(operation.failed_title());
+        let failure = self.failure(&operation);
         let work = start(self, failure, cx);
         let (done, result) = oneshot::channel();
         cx.spawn(async move |this, cx| {
@@ -180,6 +180,29 @@ impl Projects {
         })
         .detach();
         cx.background_executor().spawn(async move { result.await? })
+    }
+
+    /// A claim on how clones and new repositories went, for a title bar that shows it.
+    pub fn claim_made(&self) -> Claim {
+        self.made_claims.claim(())
+    }
+
+    /// A claim on how `work` in `worktree` went, for a control that shows it.
+    pub fn claim(&self, worktree: &Path, work: GitWork) -> Claim {
+        self.git_claims.claim((worktree.to_path_buf(), work))
+    }
+
+    /// How `operation` reports a failure: held without a toast while something claims it.
+    fn failure(&self, operation: &Operation) -> Failure {
+        let title = operation.failed_title();
+        match operation {
+            Operation::Clone { .. } | Operation::Create { .. } => {
+                Failure::unless_claimed(title, &self.made_claims, ())
+            }
+            Operation::Git { worktree, work } => {
+                Failure::unless_claimed(title, &self.git_claims, (worktree.clone(), *work))
+            }
+        }
     }
 
     /// Why `operation` can't start now, such as "Already pushing in ~/Projects/pensive".
