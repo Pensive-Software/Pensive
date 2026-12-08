@@ -59,6 +59,7 @@ pub struct PaletteEntry {
     when: Option<SharedString>,
     kbd: Option<SharedString>,
     control: Option<AnyElement>,
+    hover_control: Option<AnyElement>,
     pub(super) hints: Option<Vec<KeyHint>>,
 }
 
@@ -75,6 +76,7 @@ impl PaletteEntry {
             when: None,
             kbd: None,
             control: None,
+            hover_control: None,
             hints: None,
         }
     }
@@ -141,6 +143,13 @@ impl PaletteEntry {
         self
     }
 
+    /// A control drawn before the row's trailing text, only while the pointer is over the row or
+    /// the row is selected, such as a stash's Drop.
+    pub fn hover_control(mut self, control: impl IntoElement) -> Self {
+        self.hover_control = Some(control.into_any_element());
+        self
+    }
+
     /// Replaces the footer's default `Enter Run` while this entry is selected.
     pub fn hints(mut self, hints: impl IntoIterator<Item = KeyHint>) -> Self {
         self.hints = Some(hints.into_iter().collect());
@@ -175,8 +184,10 @@ impl PaletteEntry {
             }
         };
 
+        let group = SharedString::from(format!("palette-entry-{index}"));
         div()
             .id(index)
+            .group(group.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -257,6 +268,15 @@ impl PaletteEntry {
                             .child(description)
                     })),
             )
+            .children(self.hover_control.map(|control| {
+                div()
+                    .when(!selected, |shown| {
+                        shown
+                            .invisible()
+                            .group_hover(group, |shown| shown.visible())
+                    })
+                    .child(control)
+            }))
             .children(self.trailing.into_iter().map(|text| {
                 div()
                     .flex_none()

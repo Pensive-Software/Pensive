@@ -7,8 +7,7 @@ use std::{
 };
 
 use gpui::{App, Global, SharedString};
-use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
-use settings::{AnySetting, Category, Control, Page, Scope, Setting, Settings};
+use settings::{AnySetting, Category, Control, Folder, Page, Scope, Setting, Settings};
 
 static CATEGORY: Category = Category::new("Storage", "Cache");
 
@@ -19,7 +18,7 @@ static FOLDER: Setting<Option<Folder>> = Setting {
     description: "Where Pensive keeps what it can download again, such as language servers",
     default: None,
     control: Control::Folder {
-        pick: |folder| Some(Folder(folder)),
+        pick: Folder::picked,
         unset: |cx| {
             cx.try_global::<DefaultFolder>()
                 .and_then(|folder| folder.0.clone())
@@ -27,21 +26,6 @@ static FOLDER: Setting<Option<Folder>> = Setting {
         },
     },
 };
-
-/// An absolute path. A relative one would depend on where Pensive was started.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(transparent)]
-struct Folder(PathBuf);
-
-impl<'de> Deserialize<'de> for Folder {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let path = PathBuf::deserialize(deserializer)?;
-        if !path.is_absolute() {
-            return Err(D::Error::custom("it must be an absolute path"));
-        }
-        Ok(Self(path))
-    }
-}
 
 /// The folder used when the setting is unset, shown as its choice.
 struct DefaultFolder(Option<SharedString>);
@@ -75,7 +59,7 @@ pub fn init(servers: Arc<lsp::LanguageServers>, cx: &mut App) {
     let apply = move |cx: &mut App| {
         let folder = FOLDER
             .get_in(Scope::Everywhere, cx)
-            .map(|folder| folder.0)
+            .map(|folder| folder.path().to_path_buf())
             .or(default.clone());
         let servers_folder = folder.as_deref().map(language_servers);
         if servers.folder() != servers_folder {

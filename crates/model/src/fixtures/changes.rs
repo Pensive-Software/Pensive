@@ -17,7 +17,7 @@ use gpui::SharedString;
 use super::{DOTFILES, GLYPH_UI, HARBOR, LANTERN, PENSIVE, ZED};
 use crate::{
     Base, Changes, Commit, FileChange, FileKey, FileOrigin, FileSource, FileStatus, FileVersions,
-    ProjectId, Source, Staging, Symbol, SymbolKind, Upstream, Version,
+    Merging, ProjectId, Source, Staging, Symbol, SymbolKind, Upstream, Version,
 };
 
 /// Pensive's: seven uncommitted files, two staged and one partly staged, then two unpushed commits
@@ -131,13 +131,26 @@ impl WorktreeSamples {
                 })
                 .collect()
         };
+        let uncommitted = changes(self.uncommitted);
+        // A sample with a conflict is partway through merging its base.
+        let conflicted = uncommitted.iter().any(FileChange::is_conflicted);
+        let merging = self
+            .base
+            .as_ref()
+            .filter(|_| conflicted)
+            .map(|base| Merging {
+                from: base.branch.clone(),
+                message: format!("Merge branch '{}'", base.branch).into(),
+            });
         Changes {
             base: self.base,
             unknown_base: None,
             upstream: self.upstream,
-            uncommitted: changes(self.uncommitted),
+            uncommitted,
             commits: commits(self.commits),
             earlier: commits(self.earlier),
+            merging,
+            stashes: Vec::new(),
         }
     }
 }

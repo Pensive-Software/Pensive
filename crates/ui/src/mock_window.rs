@@ -3,7 +3,7 @@
 
 use gpui::{AnyView, App, AppContext, Entity, Window};
 use mock::Mock;
-use model::{ProjectId, fixtures};
+use model::{ProjectId, Projects, fixtures};
 
 use crate::root::Pensive;
 
@@ -14,8 +14,18 @@ pub(crate) fn pensive(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Pensive> {
+    pensive_on(fixtures::projects(), project, window, cx)
+}
+
+/// [`pensive`] on `projects`, a variation on the samples.
+pub(crate) fn pensive_on(
+    projects: Projects,
+    project: Option<ProjectId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Pensive> {
     crate::declare_settings(cx);
-    let projects = cx.new(|_| fixtures::projects());
+    let projects = cx.new(|_| projects);
     crate::project::base_branch::list_branches_unless_listed(projects.clone(), cx);
     cx.new(|cx| Pensive::new(projects, project, window, cx))
 }

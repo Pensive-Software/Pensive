@@ -57,6 +57,12 @@ pub(crate) const BRANCHES: &[&str] = &[
     "refs/heads",
 ];
 
+pub(crate) const REMOTE_BRANCHES: &[&str] = &[
+    "for-each-ref",
+    "--format=%(refname:strip=2)%00%(committerdate:unix)",
+    "refs/remotes",
+];
+
 /// Followed by the commits to look up.
 pub(crate) const COMMIT_TIMES: &[&str] = &[
     "log",
@@ -67,7 +73,7 @@ pub(crate) const COMMIT_TIMES: &[&str] = &[
     "--end-of-options",
 ];
 
-/// Reads `BRANCHES` and `COMMIT_TIMES`: a name and a Unix time on each line.
+/// Reads `BRANCHES`, `REMOTE_BRANCHES` and `COMMIT_TIMES`: a name and a Unix time on each line.
 pub(crate) fn named_times(output: &[u8]) -> impl Iterator<Item = (String, SystemTime)> {
     output.split(|&byte| byte == b'\n').filter_map(|line| {
         let separator = line.iter().position(|&byte| byte == 0)?;
