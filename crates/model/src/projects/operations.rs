@@ -8,7 +8,7 @@ use futures::channel::oneshot;
 use gpui::{Context, EventEmitter, SharedString, Task};
 
 use super::Projects;
-use crate::{Failure, Notice, Notices, Origin, Severity};
+use crate::{Failure, Notice, Notices, Origin};
 
 /// Git work a control in a worktree starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,6 +35,20 @@ impl GitWork {
             GitWork::PopStash => "Couldn't pop stash",
             GitWork::ApplyStash => "Couldn't apply stash",
             GitWork::DropStash => "Couldn't drop stash",
+        }
+    }
+
+    /// What Git is doing while it runs, such as "pushing".
+    fn doing(self) -> &'static str {
+        match self {
+            GitWork::Fetch => "fetching",
+            GitWork::Pull => "pulling",
+            GitWork::Push => "pushing",
+            GitWork::Commit => "committing",
+            GitWork::Stash => "stashing",
+            GitWork::PopStash => "popping a stash",
+            GitWork::ApplyStash => "applying a stash",
+            GitWork::DropStash => "dropping a stash",
         }
     }
 
@@ -127,9 +141,9 @@ impl Projects {
     }
 
     /// Starts `operation` with `start`, which gets how to report a failure, unless it's already
-    /// running. A refused start fails without a report, since the operation already running
-    /// reports how it went. Once it's done, a warning `said` gives is posted, and [`Finished`]
-    /// carries what it says: `said`'s notice, or else the operation's success or failure.
+    /// running, or it's a clone and another is. A refused start fails without a report, since the
+    /// operation already running reports how it went. Once it's done, what `said` gives for the
+    /// result is posted, and [`Finished`] carries it, or else the operation's success or failure.
     pub(super) fn run<T: Send + 'static>(
         &mut self,
         operation: Operation,
@@ -137,12 +151,8 @@ impl Projects {
         said: impl FnOnce(&T) -> Option<Notice> + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<T>> {
-        let busy = match operation {
-            Operation::Clone { .. } => self.cloning().is_some(),
-            _ => self.running(&operation),
-        };
-        if busy {
-            return Task::ready(Err(anyhow!("{operation:?} is already running")));
+        if let Some(refused) = self.refuse(&operation) {
+            return Task::ready(Err(anyhow!(refused)));
         }
         self.running.insert(operation.clone());
         cx.notify();
@@ -151,15 +161,16 @@ impl Projects {
         let (done, result) = oneshot::channel();
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let notice = match &result {
-                Ok(value) => said(value).unwrap_or_else(|| operation.done()),
-                Err(error) => operation.failed(error),
+            let said = result.as_ref().ok().and_then(said);
+            let notice = match (&said, &result) {
+                (Some(said), _) => said.clone(),
+                (None, Ok(_)) => operation.done(),
+                (None, Err(error)) => operation.failed(error),
             };
             this.update(cx, |this, cx| {
                 this.running.remove(&operation);
-                // The backend reported a failure already.
-                if notice.severity == Severity::Warning {
-                    Notices::post(notice.clone(), cx);
+                if let Some(said) = said {
+                    Notices::post(said, cx);
                 }
                 cx.emit(Finished { operation, notice });
                 cx.notify();
@@ -169,6 +180,20 @@ impl Projects {
         })
         .detach();
         cx.background_executor().spawn(async move { result.await? })
+    }
+
+    /// Why `operation` can't start now, such as "Already pushing in ~/Projects/pensive".
+    fn refuse(&self, operation: &Operation) -> Option<String> {
+        match operation {
+            Operation::Clone { .. } => self.cloning().map(|name| format!("Already cloning {name}")),
+            _ if !self.running(operation) => None,
+            Operation::Create { path } => Some(format!("Already creating {}", path.display())),
+            Operation::Git { worktree, work } => Some(format!(
+                "Already {} in {}",
+                work.doing(),
+                worktree.display()
+            )),
+        }
     }
 
     /// Shows `operation` running, as if it had just started.
@@ -207,7 +232,8 @@ mod tests {
             let first = projects.commit(&root, "First".into(), cx);
             (first, projects.commit(&root, "Second".into(), cx))
         });
-        assert!(second.await.is_err());
+        let refused = second.await.unwrap_err().to_string();
+        assert_eq!(refused, "Already committing in ~/Projects/pensive");
         first.await.unwrap();
         projects.read_with(cx, |projects, _| {
             let commits = &projects.changes(&root).unwrap().commits;
@@ -235,7 +261,8 @@ mod tests {
             assert_eq!(projects.cloning().as_deref(), Some("pensive-copy"));
             (first, clone("pensive-other", projects, cx))
         });
-        assert!(second.await.is_err());
+        let refused = second.await.unwrap_err().to_string();
+        assert_eq!(refused, "Already cloning pensive-copy");
         first.await.unwrap();
         projects.read_with(cx, |projects, _| assert_eq!(projects.cloning(), None));
     }

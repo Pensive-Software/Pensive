@@ -17,14 +17,14 @@ impl Projects {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<Result<ProjectId>> {
-        if self.trusted_repositories().is_none() {
-            return Task::ready(Err(trust_unknown()));
-        }
         let operation = Operation::Clone {
             url: url.clone(),
             path: path.clone(),
         };
         let start = |this: &mut Self, failure, cx: &mut Context<Self>| {
+            if this.trusted_repositories().is_none() {
+                return Task::ready(Err(trust_unknown()));
+            }
             let target = path.clone();
             let made = this
                 .git
@@ -37,11 +37,11 @@ impl Projects {
     /// Makes an empty repository at `path` and opens it, trusted, since the user just made it. A
     /// failure is returned and held as [`Self::clone_repository`]'s is.
     pub fn create(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<Result<ProjectId>> {
-        if self.trusted_repositories().is_none() {
-            return Task::ready(Err(trust_unknown()));
-        }
         let operation = Operation::Create { path: path.clone() };
         let start = |this: &mut Self, failure, cx: &mut Context<Self>| {
+            if this.trusted_repositories().is_none() {
+                return Task::ready(Err(trust_unknown()));
+            }
             let target = path.clone();
             let made = this.git.call(failure, move |git| git.init(&target), cx);
             this.open_made(made, path, true, cx)

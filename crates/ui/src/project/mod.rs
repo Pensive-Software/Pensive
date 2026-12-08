@@ -1181,6 +1181,23 @@ mod tests {
         });
     }
 
+    #[test]
+    fn each_git_work_is_started_by_the_control_that_shows_it() {
+        let every = [
+            GitWork::Fetch,
+            GitWork::Pull,
+            GitWork::Push,
+            GitWork::Commit,
+            GitWork::Stash,
+            GitWork::PopStash,
+            GitWork::ApplyStash,
+            GitWork::DropStash,
+        ];
+        for work in every {
+            assert_eq!(Control::starting(work).work(), Some(work));
+        }
+    }
+
     #[gpui::test]
     async fn a_push_outlives_the_view_that_started_it(cx: &mut TestAppContext) {
         let (view, projects, _, cx) = project_window(cx).await;

@@ -100,33 +100,40 @@ impl Pensive {
         let clone = self
             .projects
             .update(cx, |projects, cx| projects.clone_repository(url, path, cx));
-        self.show_when_made(clone, window, cx);
+        self.show_when_made(clone, None, window, cx);
     }
 
-    /// Makes an empty repository at `path` and shows it, or says on the activity why Git
-    /// refused.
+    /// Makes an empty repository at `path` and shows it, or says on this window's activity why
+    /// Git refused. Other windows don't show it, since it's done before the user looks away.
     fn create(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let operation = Operation::Create { path: path.clone() };
         let create = self
             .projects
             .update(cx, |projects, cx| projects.create(path, cx));
-        self.show_when_made(create, window, cx);
+        self.show_when_made(create, Some(operation), window, cx);
     }
 
     /// Shows the project `made` makes, unless the window moved on to another project meanwhile.
+    /// A failure shows here as `failed_here` says, if it's given.
     fn show_when_made(
         &mut self,
         made: Task<Result<ProjectId>>,
+        failed_here: Option<Operation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let started_on = self.project_id();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(project) = made.await else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
-                if this.project_id() == started_on {
-                    this.show_project(project, window, cx);
+            let made = made.await;
+            this.update_in(cx, |this, window, cx| match made {
+                Ok(project) if this.project_id() == started_on => {
+                    this.show_project(project, window, cx)
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    if let Some(operation) = failed_here {
+                        this.show_made(Made::New, operation.failed(&error), cx);
+                    }
                 }
             })
             .ok();
@@ -135,20 +142,16 @@ impl Pensive {
         cx.notify();
     }
 
-    /// Shows how a repository being made went, whichever window asked for it. A new repository
-    /// shows itself, so only Git refusing one is news.
+    /// Shows how a clone went, whichever window asked for it.
     pub(super) fn made(
         &mut self,
         _: Entity<Projects>,
         finished: &Finished,
         cx: &mut Context<Self>,
     ) {
-        let made = match finished.operation {
-            Operation::Clone { .. } => Made::Clone,
-            Operation::Create { .. } if finished.notice.severity == Severity::Error => Made::New,
-            _ => return,
-        };
-        self.show_made(made, finished.notice.clone(), cx);
+        if let Operation::Clone { .. } = finished.operation {
+            self.show_made(Made::Clone, finished.notice.clone(), cx);
+        }
     }
 
     fn show_made(&mut self, made: Made, notice: Notice, cx: &mut Context<Self>) {
