@@ -4,7 +4,7 @@
 mod worktree;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -414,31 +414,18 @@ impl GitBackend for FakeGit {
     }
 
     fn read_file(&self, worktree: &Path, path: &Path) -> Result<Version> {
-        let mut unlisted = changes::unlisted(worktree).into_iter();
-        let unlisted = unlisted
-            .find(|(at, _)| at == path)
-            .map(|(_, version)| version);
+        let editor_sample = changes::editor_sample(worktree, path).map(|(_, new)| new);
         self.in_worktree(worktree, |state| {
             let on_disk = state.disk.get(path).cloned();
-            Ok(on_disk.or(unlisted).unwrap_or(Version::Missing))
+            Ok(on_disk.or(editor_sample).unwrap_or(Version::Missing))
         })
     }
 
     fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<TomlFile>> {
-        let unlisted = changes::unlisted(worktree);
         self.in_worktree(worktree, |state| {
-            let mut files: BTreeMap<&Path, &Version> = unlisted
+            let in_folder = state
+                .disk
                 .iter()
-                .map(|(path, version)| (path.as_path(), version))
-                .collect();
-            files.extend(
-                state
-                    .disk
-                    .iter()
-                    .map(|(path, version)| (path.as_path(), version)),
-            );
-            let in_folder = files
-                .into_iter()
                 .filter(|(path, _)| path.parent() == Some(folder));
             let toml = in_folder.filter_map(|(path, version)| {
                 let Version::Text(text) = version else {
@@ -754,8 +741,8 @@ impl Repository {
 mod tests {
     use super::*;
     use crate::{
-        FileStatus,
-        fixtures::{PENSIVE_ROOT, contract, repositories},
+        FileStatus, PROJECT_FILE, PROJECT_THEMES,
+        fixtures::{LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE, contract, repositories},
     };
 
     const HARBOR_ROOT: &str = "~/code/harbor";
@@ -803,6 +790,59 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn every_file_read_is_listed_but_the_editor_samples() {
+        for git in [FakeGit::default(), FakeGit::clean()] {
+            let worktrees = repositories()
+                .into_iter()
+                .flat_map(|(repository, _)| repository.worktrees);
+            for worktree in worktrees.map(|worktree| worktree.path) {
+                let listed = git.files(&worktree, Trust::Trusted).unwrap().files;
+                let may_read = |path: &Path| {
+                    listed.iter().any(|it| it == path)
+                        || changes::editor_sample(&worktree, path).is_some()
+                };
+                for path in paths_read(&git, &worktree) {
+                    let place = format!("{} in {}", path.display(), worktree.display());
+                    let read = git.read_file(&worktree, &path).unwrap();
+                    assert!(read == Version::Missing || may_read(&path), "read {place}");
+                    let key = FileKey {
+                        source: Source::Uncommitted,
+                        path: path.clone(),
+                    };
+                    if let Ok(FileVersions { new, .. }) =
+                        git.versions(&worktree, Trust::Trusted, &key, None)
+                    {
+                        assert!(
+                            new == Version::Missing || may_read(&path),
+                            "versions {place}"
+                        );
+                    }
+                }
+                let themes = git
+                    .toml_files(&worktree, Path::new(PROJECT_THEMES))
+                    .unwrap();
+                for theme in themes {
+                    let path = Path::new(PROJECT_THEMES).join(format!("{}.toml", theme.name));
+                    assert!(may_read(&path), "theme {}", path.display());
+                }
+            }
+        }
+    }
+
+    /// Every path Pensive reads in `worktree`'s sample: each changed file at both its paths, the
+    /// project file and the editor samples.
+    fn paths_read(git: &FakeGit, worktree: &Path) -> Vec<PathBuf> {
+        let changes = git
+            .changes(worktree, Trust::Trusted, usize::MAX, None)
+            .unwrap();
+        let committed = changes.commits.iter().flat_map(|it| it.files.iter());
+        let changed = changes.uncommitted.iter().chain(committed);
+        let at_both = changed.flat_map(|file| [Some(&file.path), file.renamed_from.as_ref()]);
+        let fixed = [PROJECT_FILE, SYNTAX_SAMPLE, LANGUAGE_SAMPLE].map(PathBuf::from);
+        at_both.flatten().cloned().chain(fixed).collect()
     }
 
     #[test]
