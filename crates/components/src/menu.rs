@@ -2,8 +2,8 @@
 //! that owns it, with a check on the current option, and a context menu's opens at the pointer.
 
 use gpui::{
-    AnyElement, App, Div, ElementId, SharedString, Stateful, Window, anchored, deferred, div,
-    prelude::*,
+    AnyElement, App, Div, ElementId, FocusHandle, SharedString, Stateful, Window, anchored,
+    deferred, div, prelude::*,
 };
 use theme::{ActiveTheme, Dp, IconSize, Shadow, Typeset, dp};
 
@@ -14,6 +14,16 @@ pub(crate) const MIN_WIDTH: Dp = dp(160.);
 /// Past this, an option's trailing text fades out.
 const MAX_WIDTH: Dp = dp(320.);
 const CHECK: IconSize = IconSize::Medium;
+
+/// How a menu shows while it's open. The view that opens it decides both, and a mock sets them
+/// without input.
+#[derive(Clone, Default)]
+pub struct Opened {
+    /// Focused while it's open, so its owner's key bindings reach it first. A mock has none.
+    pub focus: Option<FocusHandle>,
+    /// The row filled as if the pointer were on it.
+    pub highlighted: Option<usize>,
+}
 
 /// The menu under its control, which must be `relative`. `on_dismiss` runs on a click outside.
 pub(crate) fn menu(

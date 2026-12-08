@@ -3,19 +3,18 @@
 
 use std::rc::Rc;
 
-use gpui::{App, FocusHandle, Pixels, Point, SharedString, Window, anchored, deferred, prelude::*};
+use gpui::{App, Pixels, Point, SharedString, Window, anchored, deferred, prelude::*};
 
 use crate::{
     Callback, IconName, callback,
-    menu::{Leading, menu_row, menu_surface},
+    menu::{Leading, Opened, menu_row, menu_surface},
 };
 
 #[derive(IntoElement)]
 pub struct ContextMenu {
     items: Vec<(IconName, SharedString)>,
     position: Option<Point<Pixels>>,
-    focus: Option<FocusHandle>,
-    hovered: Option<usize>,
+    opened: Opened,
     on_pick: Option<Callback<usize>>,
     on_dismiss: Option<Callback<()>>,
 }
@@ -28,8 +27,7 @@ impl ContextMenu {
                 .map(|(icon, label)| (icon, label.into()))
                 .collect(),
             position: None,
-            focus: None,
-            hovered: None,
+            opened: Opened::default(),
             on_pick: None,
             on_dismiss: None,
         }
@@ -42,15 +40,9 @@ impl ContextMenu {
         self
     }
 
-    /// The focus it takes while it's open, so its owner's key bindings reach it first.
-    pub fn focus(mut self, focus: &FocusHandle) -> Self {
-        self.focus = Some(focus.clone());
-        self
-    }
-
-    /// Fills the item at `hovered` as if the pointer were on it, for a mock.
-    pub fn hovered(mut self, hovered: Option<usize>) -> Self {
-        self.hovered = hovered;
+    /// The focus it holds and the item it fills, which its owner keeps.
+    pub fn opened(mut self, opened: Opened) -> Self {
+        self.opened = opened;
         self
     }
 
@@ -75,7 +67,8 @@ impl RenderOnce for ContextMenu {
             .enumerate()
             .map(|(index, (icon, label))| {
                 let on_pick = self.on_pick.clone();
-                menu_row(index, Leading::Icon(icon), self.hovered == Some(index), cx)
+                let highlighted = self.opened.highlighted == Some(index);
+                menu_row(index, Leading::Icon(icon), highlighted, cx)
                     .child(label)
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -96,7 +89,9 @@ impl RenderOnce for ContextMenu {
             },
             cx,
         )
-        .when_some(self.focus, |surface, focus| surface.track_focus(&focus));
+        .when_some(self.opened.focus, |surface, focus| {
+            surface.track_focus(&focus)
+        });
         match self.position {
             Some(position) => deferred(
                 anchored()
@@ -123,7 +118,11 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     "States",
                     [("Resting", None), ("New file hovered", Some(0))].map(|(name, hovered)| {
                         let items = [(IconName::File, "New file"), (IconName::Copy, "Copy path")];
-                        let menu = ContextMenu::new(items).hovered(hovered);
+                        let opened = Opened {
+                            highlighted: hovered,
+                            ..Opened::default()
+                        };
+                        let menu = ContextMenu::new(items).opened(opened);
                         (name, div().w(dp(200.)).child(menu).into_any_element())
                     }),
                 )

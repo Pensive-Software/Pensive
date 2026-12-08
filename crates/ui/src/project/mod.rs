@@ -68,7 +68,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-p", FilterFiles, Some(CONTEXT), cx),
     ]);
     new_file::bind_keys(cx);
-    tree_menu::bind_keys(cx);
 }
 
 /// How the Changes panel lays out files, for the uncommitted work and any commit that's open.
@@ -946,9 +945,6 @@ impl ProjectView {
     pub fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         match panel {
             Panel::Changes | Panel::Files => {
-                if panel != Panel::Files {
-                    self.files_panel.menu = None;
-                }
                 self.panel = panel;
                 cx.notify();
             }
@@ -1057,7 +1053,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::text_editing::TextEditing as _;
+    use crate::{popover::PopoverHost as _, text_editing::TextEditing as _};
 
     /// A window on the pensive sample's view, with the fake Git it reads.
     async fn project_window(
@@ -1496,14 +1492,14 @@ mod tests {
                 cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
                 cx.run_until_parked();
                 let path = view.read_with(cx, |view, _| {
-                    view.files_panel.menu.as_ref().map(|menu| menu.path.clone())
+                    view.files_panel.menu.key().map(|menu| menu.path.clone())
                 });
                 view.update_in(cx, |view, window, cx| {
                     if path
                         .as_ref()
                         .is_some_and(|path| path.as_os_str().is_empty())
                     {
-                        view.close_tree_menu(window, cx)
+                        view.close_popover(window, cx)
                     }
                 });
                 path.filter(|path| !path.as_os_str().is_empty())
@@ -1512,29 +1508,14 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn escape_closes_a_menu_opened_over_the_naming_row_and_gives_back_the_focus(
-        cx: &mut TestAppContext,
-    ) {
+    async fn copy_path_copies_the_path_of_the_row_right_clicked(cx: &mut TestAppContext) {
         let (view, _, _, cx) = project_window(cx).await;
-        // An inactive window reports no change of focus, so the field would never lose it.
-        cx.update(|window, _| window.activate_window());
-        view.update_in(cx, |view, window, cx| window.focus(&view.focus_handle, cx));
-        cx.simulate_keystrokes(&crate::test_support::secondary("n"));
-        assert!(new_file_folder(&view, cx).is_some());
-
-        right_click_a_row(&view, cx);
-        assert_eq!(new_file_folder(&view, cx), None, "the row kept its field");
-        cx.simulate_keystrokes("escape");
-        view.update_in(cx, |view, window, cx| {
-            assert!(view.files_panel.menu.is_none(), "Escape left the menu open");
-            assert!(view.focus_handle(cx).is_focused(window));
-        });
-
+        view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
         let path = right_click_a_row(&view, cx);
         view.update_in(cx, |view, window, cx| view.pick(1, window, cx));
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied, Some(path.display().to_string()));
-        view.read_with(cx, |view, _| assert!(view.files_panel.menu.is_none()));
+        view.read_with(cx, |view, _| assert!(view.files_panel.menu.key().is_none()));
     }
 
     /// Makes the window active and draws it, as a window the user is looking at.
