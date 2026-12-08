@@ -389,6 +389,110 @@ fn ctrl_n_creates_a_branch_named_after_the_query(cx: &mut TestAppContext) {
     assert_eq!(current_branch(&view, cx).as_deref(), Some("feat/brand-new"));
 }
 
+/// The palette on new worktrees of the project shown, with `query` typed.
+fn search_new_worktrees(view: &Entity<Pensive>, query: &str, cx: &mut VisualTestContext) {
+    view.update_in(cx, |view, window, cx| {
+        view.open_palette_scoped(Keyword::Worktree, window, cx)
+    });
+    cx.simulate_input(query);
+}
+
+/// The worktree shown, and its branch.
+fn shown(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> (PathBuf, Option<String>) {
+    view.read_with(cx, |pensive, cx| {
+        let (_, worktree) = pensive.shown_worktree(cx).unwrap();
+        let branch = pensive.shown_branch(cx).map(|branch| branch.to_string());
+        (worktree.to_path_buf(), branch)
+    })
+}
+
+#[gpui::test]
+fn ctrl_n_adds_a_worktree_for_a_new_branch_and_shows_it(cx: &mut TestAppContext) {
+    let (view, cx) = pensive_window(cx);
+    search_new_worktrees(&view, "fix/new-thing", cx);
+    cx.simulate_keystrokes(&secondary("n"));
+    cx.run_until_parked();
+    assert!(!palette_open(&view, cx));
+    assert_eq!(
+        shown(&view, cx),
+        (
+            PathBuf::from("~/Projects/pensive-worktrees/fix-new-thing"),
+            Some("fix/new-thing".into())
+        )
+    );
+    assert_eq!(
+        current_branch(&view, cx).as_deref(),
+        Some("feat/command-palette"),
+        "the main worktree changed branch"
+    );
+}
+
+#[gpui::test]
+fn picking_a_remote_branch_adds_a_worktree_with_a_local_branch_of_its_name(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = pensive_window(cx);
+    search_new_worktrees(&view, "devtools", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        shown(&view, cx),
+        (
+            PathBuf::from("~/Projects/pensive-worktrees/morgan-devtools-panel"),
+            Some("morgan/devtools-panel".into())
+        )
+    );
+}
+
+#[gpui::test]
+fn adding_a_worktree_asks_for_trust_after_not_now(cx: &mut TestAppContext) {
+    let (view, cx) = untrusted_window(cx);
+    cx.simulate_keystrokes("escape");
+    let worktrees = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |pensive, cx| {
+            let projects = pensive.projects.read(cx);
+            let project = projects.project(model::fixtures::PENSIVE).unwrap();
+            project.repository.worktrees.len()
+        })
+    };
+    let before = worktrees(cx);
+    search_new_worktrees(&view, "fix/new-thing", cx);
+    cx.simulate_keystrokes(&secondary("n"));
+    cx.run_until_parked();
+    assert!(asking_trust(&view, cx));
+    assert_eq!(worktrees(cx), before);
+}
+
+#[gpui::test]
+fn abort_merge_in_the_palette_ends_the_merge(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let projects = cx.new(|_| model::fixtures::projects());
+    let (view, cx) =
+        cx.add_window_view(|window, cx| Pensive::new(projects, Some(HARBOR), window, cx));
+    cx.run_until_parked();
+    let merging = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |pensive, cx| {
+            let (_, worktree) = pensive.shown_worktree(cx).unwrap();
+            let changes = pensive
+                .projects
+                .read(cx)
+                .changes(worktree)
+                .cloned()
+                .unwrap();
+            (changes.merging.is_some(), changes.conflicted_count())
+        })
+    };
+    assert_eq!(merging(cx), (true, 1));
+    view.update_in(cx, |view, window, cx| {
+        view.open_palette(Some(Tab::Commands), window, cx)
+    });
+    cx.simulate_input("abort merge");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!palette_open(&view, cx));
+    assert_eq!(merging(cx), (false, 0));
+}
+
 #[gpui::test]
 fn a_click_outside_the_palette_closes_it(cx: &mut TestAppContext) {
     let (view, cx) = pensive_window(cx);

@@ -7,7 +7,7 @@ use gpui::{AnyView, App, AppContext as _, Context, Window};
 use mock::Mock;
 use model::{
     ProjectId, Projects, TrustedRepositories,
-    fixtures::{FakeGit, HARBOR, PENSIVE},
+    fixtures::{self, FakeGit, HARBOR, PENSIVE},
 };
 use theme::{DensityPreset, Theme};
 
@@ -45,6 +45,15 @@ fn window(
 }
 
 fn untouched(_: &mut PaletteView, _: &mut Context<PaletteView>) {}
+
+/// The pensive project's window on `projects`, with the palette open on `stash:`.
+fn stashes(projects: Projects, window: &mut Window, cx: &mut App) -> AnyView {
+    let view = mock_window::pensive_on(projects, Some(PENSIVE), window, cx);
+    view.update(cx, |pensive, cx| {
+        pensive.open_palette_scoped(Keyword::Stash, window, cx)
+    });
+    view.into()
+}
 
 /// The first window waiting at `launch`, without the timer that moves it on.
 fn launching(launch: Launch, window: &mut Window, cx: &mut App) -> AnyView {
@@ -139,6 +148,16 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("root", "commands", |w, cx| {
             window(Some(PENSIVE), Some(Tab::Commands), untouched, w, cx)
         }),
+        mock_window::mock("root", "stashes", |w, cx| {
+            stashes(fixtures::stashed_projects(|_| {}), w, cx)
+        }),
+        mock_window::fixed("root", "stashes_dense", |w, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            stashes(fixtures::stashed_projects(|_| {}), w, cx)
+        }),
+        mock_window::mock("root", "no_stashes", |w, cx| {
+            stashes(fixtures::projects(), w, cx)
+        }),
         mock_window::mock("root", "scoped", |w, cx| {
             window(
                 Some(PENSIVE),
@@ -150,6 +169,51 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 w,
                 cx,
             )
+        }),
+        mock_window::mock("root", "new_worktree", |w, cx| {
+            window(
+                Some(HARBOR),
+                Some(Tab::All),
+                |palette, cx| palette.set_keyword(Some(Keyword::Worktree), cx),
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "new_worktree_typing", |w, cx| {
+            window(
+                Some(HARBOR),
+                Some(Tab::All),
+                |palette, cx| {
+                    palette.set_keyword(Some(Keyword::Worktree), cx);
+                    palette.set_query("fix/res", cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "merge", |w, cx| {
+            window(
+                Some(PENSIVE),
+                Some(Tab::All),
+                |palette, cx| {
+                    palette.set_keyword(Some(Keyword::Merge), cx);
+                    palette.set_query("mas", cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "merge_stopped", |w, cx| {
+            let view = mock_window::pensive(Some(HARBOR), w, cx);
+            view.update(cx, |pensive, cx| {
+                if let Some(project) = pensive.project_view() {
+                    project.update(cx, |project, cx| project.merge_stopped(cx));
+                }
+            });
+            view.into()
+        }),
+        mock_window::mock("root", "merging_commands", |w, cx| {
+            window(Some(HARBOR), Some(Tab::Commands), untouched, w, cx)
         }),
         mock_window::mock("root", "no_results", |w, cx| {
             window(

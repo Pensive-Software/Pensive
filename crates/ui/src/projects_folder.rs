@@ -5,16 +5,16 @@ use std::path::PathBuf;
 
 use gpui::{App, SharedString};
 use model::Desktop;
-use settings::{AnySetting, Control, Page, Scope, Setting, Settings};
+use settings::{AnySetting, Control, Folder, Page, Scope, Setting, Settings};
 
 /// Unset, it's [`default`].
-static FOLDER: Setting<Option<PathBuf>> = Setting {
+static FOLDER: Setting<Option<Folder>> = Setting {
     key: "projects_folder",
     name: "Projects folder",
     description: "Where Clone and New repository put a repository",
     default: None,
     control: Control::Folder {
-        pick: Some,
+        pick: Folder::picked,
         unset: |cx| {
             default(cx).map_or("Not set".into(), |folder| {
                 Desktop::global(cx).shown(&folder)
@@ -44,8 +44,9 @@ impl ProjectsFolder {
     /// The setting's folder, or Projects in the home folder. `None` when the setting is unset and
     /// there's no home folder to default to.
     pub(crate) fn get(cx: &App) -> Option<Self> {
-        let path = FOLDER
-            .get_in(Scope::Everywhere, cx)
+        let picked = FOLDER.get_in(Scope::Everywhere, cx);
+        let path = picked
+            .map(|folder| folder.path().to_path_buf())
             .or_else(|| default(cx))?;
         let shown = Desktop::global(cx).shown(&path);
         Some(Self { path, shown })
