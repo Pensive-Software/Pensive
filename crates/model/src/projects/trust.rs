@@ -301,7 +301,8 @@ mod tests {
     use crate::{
         FileChange, FileKey, Source,
         fixtures::{
-            self, FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE, PENSIVE_ROOT,
+            self, FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE,
+            PENSIVE_ROOT, RefusedWrite,
         },
     };
 
@@ -430,7 +431,7 @@ mod tests {
     async fn a_key_that_cant_be_kept_leaves_the_repository_restricted(cx: &mut TestAppContext) {
         let git = Arc::new(FakeGit::default());
         git.replace(Path::new(PENSIVE_ROOT));
-        git.make_read_only(Path::new(PENSIVE_ROOT));
+        git.refuse_writes(Some(RefusedWrite::TrustKey));
         let (projects, document) = open_sample(git, TrustedRepositories::default(), cx).await;
         let trust = projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, true, cx));
         assert!(trust.await.is_err());

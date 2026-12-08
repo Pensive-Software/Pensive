@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable, Subscription, Window, actions,
     div, prelude::*,
 };
-use model::{Notice, Origin, WorktreeFiles};
+use model::{Claims, Notice, Origin, WorktreeFiles};
 
 use super::{
     Control, Panel, ProjectView,
@@ -99,7 +99,7 @@ impl ProjectView {
         let Some(row) = &self.files_panel.new_file else {
             return;
         };
-        if self.is_running(Control::NewFile) {
+        if self.creating_file.is_some() {
             return;
         }
         let path = match new_path(&row.folder, row.input.read(cx).text()) {
@@ -111,13 +111,17 @@ impl ProjectView {
             return self.refuse_new_file(Notice::failed(FAILED, Origin::Ui, &error), cx);
         }
         let worktree = self.worktree.clone();
+        // The row says why it failed while this view is here to show it.
+        let claims = Claims::default();
+        let claim = claims.claim(());
         let create = self.projects.update(cx, |projects, cx| {
-            projects.create_file(worktree, path.clone(), cx)
+            projects.create_file(worktree, path.clone(), &claims, cx)
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = create.await;
+            drop(claim);
             this.update_in(cx, |this, window, cx| {
-                this.running.remove(&Control::NewFile);
+                this.creating_file = None;
                 match result {
                     Ok(()) => this.created(path, window, cx),
                     Err(error) => {
@@ -127,7 +131,7 @@ impl ProjectView {
             })
             .ok();
         });
-        self.running.insert(Control::NewFile, task);
+        self.creating_file = Some(task);
     }
 
     /// Opens the file just created at `path`, shows it in the tree and puts the caret in it.

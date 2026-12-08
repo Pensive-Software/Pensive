@@ -4,12 +4,13 @@ mod changes;
 mod create;
 mod documents;
 mod language_servers;
+mod operations;
 mod recent;
 mod trust;
 mod writes;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -19,12 +20,14 @@ use anyhow::{Result, anyhow, bail};
 use changes::ChangesRead;
 pub use documents::Opened;
 use gpui::{Context, EventEmitter, SharedString, Task};
+pub use operations::{Finished, GitWork, Operation};
 pub use trust::{Trust, TrustedRepositories};
+pub use writes::stash_conflicted;
 
 use crate::{
-    Backend, Changes, Failure, FileKey, GitBackend, Load, Notice, Notices, Origin, PROJECT_FILE,
-    ProjectFile, RecentProject, Repository, RunConfig, TomlFile, Version, WorktreeFiles, clock,
-    generation::Generation, queue::Queue,
+    Backend, Changes, Claims, Failure, FileKey, GitBackend, Load, Notice, Notices, Origin,
+    PROJECT_FILE, ProjectFile, RecentProject, Repository, RunConfig, TomlFile, Version,
+    WorktreeFiles, clock, generation::Generation, queue::Queue,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -179,6 +182,12 @@ pub struct Projects {
     /// Git commands that change the repository, such as staging, committing and pushing, one at
     /// a time, so each sees the one before it and two never both need the index's lock.
     writes: Queue,
+    /// Work started for a view, which runs to the end even if the view goes.
+    running: HashSet<Operation>,
+    /// Held by the window title bars that show how clones and new repositories went.
+    made_claims: Claims<operations::Made>,
+    /// Held by the controls on screen that show how Git work in a worktree went.
+    git_claims: Claims<(PathBuf, GitWork)>,
     /// The projects remembered for the next launch, once [`Self::launch`] gives a backend.
     recent: Option<recent::Recent>,
 }
@@ -197,6 +206,9 @@ impl Projects {
             trusted: None,
             git: Backend::new(git, Origin::Git),
             writes: Queue::default(),
+            running: HashSet::new(),
+            made_claims: Claims::default(),
+            git_claims: Claims::default(),
             recent: None,
         }
     }
@@ -327,17 +339,17 @@ impl Projects {
 
     /// Creates an empty file at `path` in `worktree` off the UI thread, then lists the files and
     /// reads the changes again, so it shows as untracked. Fails, leaving the file alone, when
-    /// something is already there. A read that fails after the file is created reports itself,
-    /// and doesn't make the creation fail.
+    /// something is already there, which toasts unless `claims` is claimed then. A read that
+    /// fails after the file is created reports itself, and doesn't make the creation fail.
     pub fn create_file(
         &mut self,
         worktree: PathBuf,
         path: PathBuf,
+        claims: &Claims,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        // The new file's row shows why, so the failure doesn't also toast.
         let created = self.git.call(
-            Failure::shown("Couldn't create file"),
+            Failure::unless_claimed("Couldn't create file", claims, ()),
             {
                 let worktree = worktree.clone();
                 move |git| git.create_file(&worktree, &path)

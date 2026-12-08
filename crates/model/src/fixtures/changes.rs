@@ -23,8 +23,8 @@ use super::{
     },
 };
 use crate::{
-    Base, Changes, Commit, FileChange, FileStatus, Merging, PROJECT_FILE, ProjectId, Staging,
-    Symbol, SymbolKind, Upstream, Version, WorktreeFiles,
+    Base, Changes, Commit, FileChange, FileStatus, InProgress, Merging, PROJECT_FILE, ProjectId,
+    Staging, Symbol, SymbolKind, Upstream, Version, WorktreeFiles,
 };
 
 /// Pensive's: seven uncommitted files, two staged and one partly staged, then two unpushed commits
@@ -48,24 +48,9 @@ pub(crate) fn worktree(worktree: &Path, changed: bool) -> Option<FakeWorktree> {
     Some(samples.state(listed, changed))
 }
 
-/// The files the pensive sample has on disk that its tree leaves out, so the files panel's mocks
-/// stay as they were drawn: its project file, its shared theme and the editor samples.
-pub(crate) fn unlisted(worktree: &Path) -> Vec<(PathBuf, Version)> {
-    if worktree != Path::new(super::PENSIVE_ROOT) {
-        return Vec::new();
-    }
-    let text = |path: &str, text: &str| (PathBuf::from(path), Version::Text(text.into()));
-    let editor = editor_samples().map(|(path, sample)| (PathBuf::from(path), sample.versions.1));
-    [
-        text(PROJECT_FILE, SAMPLE_PROJECT_FILE),
-        text(SAMPLE_THEME_FILE, SAMPLE_PROJECT_THEME),
-    ]
-    .into_iter()
-    .chain(editor)
-    .collect()
-}
-
-/// Both versions of the editor sample at `path` in the pensive sample, which no list includes.
+/// Both versions of the editor sample at `path` in the pensive sample. They're the one exception
+/// to `FakeGit` reading only the files it lists: listing them would add them to the timeline or the
+/// Files panel, and their old version is in no commit.
 pub(crate) fn editor_sample(worktree: &Path, path: &Path) -> Option<(Version, Version)> {
     if worktree != Path::new(super::PENSIVE_ROOT) {
         return None;
@@ -117,7 +102,7 @@ impl WorktreeSamples {
             uncommitted: changes(self.uncommitted),
             commits: commits(self.commits),
             earlier: commits(self.earlier),
-            merging,
+            in_progress: merging.map(InProgress::Merge),
             stashes: Vec::new(),
         }
     }
@@ -162,7 +147,7 @@ impl WorktreeSamples {
         if !changed {
             return state;
         }
-        state.merging = self.merging();
+        state.in_progress = self.merging().map(InProgress::Merge);
         for sample in self.uncommitted {
             sample.apply(&mut state);
         }
@@ -185,12 +170,20 @@ impl WorktreeSamples {
         state
     }
 
-    /// The file at `path` as the newest sample of it has it, or a line naming it.
+    /// The file at `path` as the newest sample of it has it, or its settings, or a line naming it.
     fn newest(&self, path: &Path) -> Version {
         let committed = self.commits.iter().flat_map(|commit| &commit.files);
         let mut samples = self.uncommitted.iter().chain(committed);
-        match samples.find(|sample| sample.change.path == path) {
-            Some(sample) => sample.versions.1.clone(),
+        if let Some(sample) = samples.find(|sample| sample.change.path == path) {
+            return sample.versions.1.clone();
+        }
+        let mut settings = [
+            (PROJECT_FILE, SAMPLE_PROJECT_FILE),
+            (SAMPLE_THEME_FILE, SAMPLE_PROJECT_THEME),
+        ]
+        .into_iter();
+        match settings.find(|(at, _)| Path::new(at) == path) {
+            Some((_, text)) => Version::Text(text.into()),
             None => Version::Text(format!("{}\n", path.display())),
         }
     }

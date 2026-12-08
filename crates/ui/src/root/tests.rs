@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use gpui::{TestAppContext, VisualTestContext, point, px};
-use model::fixtures::{self, FakeGit, HARBOR, PENSIVE, PENSIVE_ROOT};
+use model::fixtures::{self, FakeGit, HARBOR, PENSIVE, PENSIVE_ROOT, RefusedWrite};
 
 use super::*;
 use crate::test_support::{click, pensive_window, secondary};
@@ -206,7 +206,7 @@ fn trust_that_cant_be_kept_keeps_asking(cx: &mut TestAppContext) {
     // Another repository where the sample was, on a mount Git can't write to.
     let git = Arc::new(FakeGit::default());
     git.replace(Path::new(PENSIVE_ROOT));
-    git.make_read_only(Path::new(PENSIVE_ROOT));
+    git.refuse_writes(Some(RefusedWrite::TrustKey));
     let projects = cx.new(|_| fixtures::trusting(git));
     let (view, cx) =
         cx.add_window_view(|window, cx| Pensive::new(projects.clone(), Some(PENSIVE), window, cx));
@@ -553,7 +553,7 @@ fn abort_merge_in_the_palette_ends_the_merge(cx: &mut TestAppContext) {
                 .changes(worktree)
                 .cloned()
                 .unwrap();
-            (changes.merging.is_some(), changes.conflicted_count())
+            (changes.merging().is_some(), changes.conflicted_count())
         })
     };
     assert_eq!(merging(cx), (true, 1));
@@ -802,11 +802,11 @@ fn a_clone_opens_in_the_window_that_started_it_and_says_so(cx: &mut TestAppConte
     let (view, cx) = making_window(cx);
     view.update_in(cx, |pensive, window, cx| {
         pensive.make_repository(clone_request("pensive-copy"), window, cx);
-        assert!(pensive.cloning.is_some());
+        assert!(pensive.projects.read(cx).cloning().is_some());
     });
     cx.run_until_parked();
     view.read_with(cx, |pensive, cx| {
-        assert!(pensive.cloning.is_none());
+        assert!(pensive.projects.read(cx).cloning().is_none());
         let shown = pensive.project_id().unwrap();
         let root = &pensive
             .projects
@@ -838,6 +838,33 @@ fn a_clone_leaves_a_window_that_moved_on_where_it_is(cx: &mut TestAppContext) {
     });
 }
 
+/// A second window on `view`'s projects, showing the landing screen.
+fn second_window(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> Entity<Pensive> {
+    let projects = view.read_with(cx, |pensive, _| pensive.projects.clone());
+    cx.update(|window, cx| cx.new(|cx| Pensive::new(projects, None, window, cx)))
+}
+
+#[gpui::test]
+fn every_window_shows_a_clone_running_and_how_it_went(cx: &mut TestAppContext) {
+    let (view, cx) = making_window(cx);
+    let other = second_window(&view, cx);
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.make_repository(clone_request("pensive-copy"), window, cx)
+    });
+    other.read_with(cx, |other, cx| {
+        // With no notice shown, the activity is the clone running.
+        assert!(other.made_notice.shown().is_none());
+        assert!(other.made_activity(cx).is_some());
+    });
+    cx.run_until_parked();
+    other.read_with(cx, |other, _| {
+        let notice = other.made_notice.on(Made::Clone).unwrap();
+        assert_eq!(notice.title, "Cloned pensive-copy");
+        // Only the window that asked opens it.
+        assert_eq!(other.project_id(), None);
+    });
+}
+
 #[gpui::test]
 fn a_second_clone_while_one_runs_says_so(cx: &mut TestAppContext) {
     let (view, cx) = making_window(cx);
@@ -852,6 +879,7 @@ fn a_second_clone_while_one_runs_says_so(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContext) {
     let (view, cx) = making_window(cx);
+    let other = second_window(&view, cx);
     let request = || crate::palette::NewRepository {
         url: None,
         name: "lantern-docs".into(),
@@ -879,4 +907,124 @@ fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContex
         let notice = pensive.made_notice.on(Made::New).unwrap();
         assert_eq!(notice.title, "Couldn't create ~/Projects/lantern-docs");
     });
+    // Only the window that asked says so.
+    other.read_with(cx, |other, _| assert!(other.made_notice.shown().is_none()));
+}
+
+/// An active window, as one the user is looking at, on the pensive sample, where Git refuses
+/// to push. Harbor is open too.
+async fn refusing_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
+    crate::test_support::init(cx);
+    let git = model::fixtures::FakeGit::default();
+    git.refuse_writes(Some(model::fixtures::RefusedWrite::Push));
+    let projects = cx.new(|_| model::fixtures::trusting(Arc::new(git)));
+    let open = |root: &str, cx: &mut TestAppContext| {
+        projects.update(cx, |projects, cx| projects.open(root.into(), cx))
+    };
+    let pensive = open(model::fixtures::PENSIVE_ROOT, cx).await.unwrap();
+    open("~/code/harbor", cx).await.unwrap();
+    let (view, cx) =
+        cx.add_window_view(|window, cx| Pensive::new(projects, Some(pensive), window, cx));
+    cx.update(|window, _| window.activate_window());
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// Starts a push Git refuses.
+fn start_refused_push(view: &Entity<Pensive>, cx: &mut VisualTestContext) {
+    let project = view.read_with(cx, |pensive, _| pensive.project_view().unwrap());
+    project.update(cx, |project, cx| {
+        project.sync(crate::project::Control::Push, cx)
+    });
+}
+
+fn toasts(cx: &mut VisualTestContext) -> usize {
+    let notices = cx.update(|_, cx| Notices::global(cx));
+    notices.read_with(cx, |notices, _| notices.toasts().len())
+}
+
+#[gpui::test]
+async fn a_push_refused_after_the_window_moved_on_toasts(cx: &mut TestAppContext) {
+    let (view, cx) = refusing_window(cx).await;
+    start_refused_push(&view, cx);
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.show_project(HARBOR, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 1);
+}
+
+#[gpui::test]
+async fn a_push_refused_behind_settings_toasts(cx: &mut TestAppContext) {
+    let (view, cx) = refusing_window(cx).await;
+    start_refused_push(&view, cx);
+    view.update_in(cx, |pensive, window, cx| pensive.open_settings(window, cx));
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 1);
+}
+
+#[gpui::test]
+async fn a_push_refused_while_its_button_shows_doesnt_toast(cx: &mut TestAppContext) {
+    let (view, cx) = refusing_window(cx).await;
+    start_refused_push(&view, cx);
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 0);
+}
+
+#[gpui::test]
+fn a_refused_create_toasts_while_another_window_is_the_active_one(cx: &mut TestAppContext) {
+    let (view, cx) = making_window(cx);
+    let request = || crate::palette::NewRepository {
+        url: None,
+        name: "lantern-docs".into(),
+        into: Some("~/Projects".into()),
+    };
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.make_repository(request(), window, cx)
+    });
+    cx.run_until_parked();
+    // Another window takes the focus, and its title bar claims.
+    let projects = view.read_with(cx, |pensive, _| pensive.projects.clone());
+    let other = cx.update(|_, cx| {
+        cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+            cx.new(|cx| Pensive::new(projects, None, window, cx))
+        })
+        .unwrap()
+    });
+    other
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            cx.notify();
+        })
+        .unwrap();
+    cx.deactivate_window();
+    cx.run_until_parked();
+
+    // The same folder again has a repository in it.
+    view.update_in(cx, |pensive, window, cx| {
+        assert!(!window.is_window_active());
+        pensive.make_repository(request(), window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 1);
+}
+
+/// Stash, Pull and Pop show while nothing is conflicted, and leave once a conflict is, as after a
+/// stash that popped with conflicts, since Git refuses each of them then.
+#[gpui::test]
+fn a_conflict_hides_what_git_would_refuse(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let shown = |uncommitted: fn(&mut Vec<model::FileChange>), cx: &mut TestAppContext| {
+        let projects = cx.new(|_| model::fixtures::stashed_projects(uncommitted));
+        let (_, cx) =
+            cx.add_window_view(|window, cx| Pensive::new(projects, Some(PENSIVE), window, cx));
+        cx.run_until_parked();
+        ["Stash", "Pull", "Stashed(Pop)"].map(|control| cx.debug_bounds(control).is_some())
+    };
+    assert_eq!(shown(|_| {}, cx), [true; 3]);
+    let conflicted = |files: &mut Vec<model::FileChange>| {
+        files[0].worktree = Some(model::FileStatus::Conflicted);
+    };
+    assert_eq!(shown(conflicted, cx), [false; 3]);
 }

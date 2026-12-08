@@ -25,13 +25,13 @@ use gpui::{
 };
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
-use model::{Checkout, Desktop, Notice, Notices, Origin, ProjectId, Projects};
+use model::{Checkout, Claim, Desktop, Notice, Notices, Origin, ProjectId, Projects};
 use screen::{Launch, Screen, ShownProject, ShownSettings};
 use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 use window::open_beside;
 
-use self::making::{Cloning, Made};
+use self::making::Made;
 pub use window::open_window;
 
 #[cfg(feature = "mocks")]
@@ -101,8 +101,12 @@ pub struct Pensive {
     settings: Option<ShownSettings>,
     notices: Entity<NoticeOverlay>,
     run_notice: ControlNotice<RunControl>,
-    cloning: Option<Cloning>,
     made_notice: ControlNotice<Made>,
+    /// New repositories this window asked for, until Git has made them.
+    creating: Vec<PathBuf>,
+    /// The title bar's claims on how clones and new repositories went, while the window is
+    /// active.
+    made_claims: Vec<Claim>,
     /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
     trust_focus: FocusHandle,
     /// Set while the window shows the mock browser, or a mock opened from it.
@@ -187,6 +191,7 @@ impl Pensive {
             pensive.focus_trust_dialog(window, cx)
         })
         .detach();
+        cx.subscribe(&projects, Self::made).detach();
         Self {
             projects,
             screen: Screen::Landing,
@@ -194,8 +199,9 @@ impl Pensive {
             settings: None,
             notices,
             run_notice: ControlNotice::default(),
-            cloning: None,
             made_notice: ControlNotice::default(),
+            creating: Vec::new(),
+            made_claims: Vec::new(),
             trust_focus: cx.focus_handle(),
             #[cfg(feature = "mocks")]
             mocks: None,
@@ -778,7 +784,7 @@ impl Pensive {
         let (errors, warnings, list_open) = self.notices.read(cx).badge(cx);
         let settings_open = self.settings.is_some();
         let title_bar = TitleBar::new(project)
-            .when_some(self.made_activity(), TitleBar::activity)
+            .when_some(self.made_activity(cx), TitleBar::activity)
             .controls(draws_window_controls(window))
             .notices(errors, warnings, list_open)
             .errors_reported(self.notices.read(cx).errors_reported(cx))
@@ -852,8 +858,8 @@ impl Pensive {
                             Notice::not_wired("Run")
                         }
                     };
-                    let clear = |this: &mut Self| this.run_notice.clear();
-                    this.run_notice.show(RunControl, notice, clear, cx);
+                    this.run_notice
+                        .show(RunControl, notice, |this| &mut this.run_notice, cx);
                     cx.notify();
                 },
             ))
@@ -932,9 +938,14 @@ impl Render for Pensive {
         scope.show_in(window, cx);
         theme::install(scope, cx);
         window.set_rem_size(theme::rem_size(window, cx));
+        let mut project_drawn = false;
         let screen = match self.mock_screen(window, cx) {
-            Some(mocks) => mocks,
+            Some(mocks) => {
+                self.made_claims.clear();
+                mocks
+            }
             None => {
+                self.claim_made(window, cx);
                 let title_bar = self.title_bar(window, cx);
                 let content = match (&self.settings, &self.screen) {
                     (Some(settings), _) => settings.view.clone().into_any_element(),
@@ -943,7 +954,10 @@ impl Render for Pensive {
                         self.launch_spinner().into_any_element()
                     }
                     (None, Screen::Landing) => self.landing(cx).into_any_element(),
-                    (None, Screen::Project(shown)) => shown.view.clone().into_any_element(),
+                    (None, Screen::Project(shown)) => {
+                        project_drawn = true;
+                        shown.view.clone().into_any_element()
+                    }
                 };
                 let content = div().flex().flex_col().flex_1().min_h_0().child(content);
                 let content = if self.fades_in {
@@ -960,6 +974,10 @@ impl Render for Pensive {
                     .into_any_element()
             }
         };
+        // A project the frame doesn't draw claims nothing.
+        if !project_drawn && let Some(shown) = self.screen.project() {
+            shown.view.update(cx, ProjectView::release_claims);
+        }
         let trust_dialog = self
             .asking_trust(cx)
             .map(|project| self.trust_dialog(project, cx));

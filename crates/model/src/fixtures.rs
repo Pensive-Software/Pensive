@@ -7,10 +7,11 @@ mod fake_config;
 mod fake_git;
 mod fake_language_server;
 mod fake_recent;
+pub mod states;
 
 pub use changes::changes;
 pub use fake_config::FakeConfig;
-pub use fake_git::{FailingRead, FakeGit, SAMPLE_PROJECT_THEME};
+pub use fake_git::{FailingRead, FakeGit, RefusedWrite, SAMPLE_PROJECT_THEME};
 pub use fake_language_server::{FAKE_SERVER, FakeLanguageServers};
 pub use fake_recent::FakeRecent;
 
@@ -21,8 +22,8 @@ use std::{
 };
 
 use crate::{
-    Branch, Changes, FileChange, GitBackend, Identity, Load, Merging, ProjectId, Projects,
-    RemoteBranch, Repository, Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
+    Branch, Changes, FileChange, GitBackend, Identity, InProgress, Load, Merging, ProjectId,
+    Projects, RemoteBranch, Repository, Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -75,6 +76,8 @@ pub fn worktree_files() -> WorktreeFiles {
     WorktreeFiles {
         files: paths(&[
             ".gitignore",
+            ".pensive/project.toml",
+            ".pensive/themes/team-dusk.toml",
             "AGENTS.md",
             "Cargo.lock",
             "Cargo.toml",
@@ -121,9 +124,11 @@ pub fn detached_projects(merging: bool) -> Projects {
     let mut projects = projects();
     let root = PathBuf::from(PENSIVE_ROOT);
     let mut changes = Changes::clone(projects.changes(&root).expect("the samples are read"));
-    changes.merging = merging.then(|| Merging {
-        from: "master".into(),
-        message: "Merge branch 'master'".into(),
+    changes.in_progress = merging.then(|| {
+        InProgress::Merge(Merging {
+            from: "master".into(),
+            message: "Merge branch 'master'".into(),
+        })
     });
     projects.insert_changes(PENSIVE_DETACHED.into(), Load::Ready(changes));
     projects

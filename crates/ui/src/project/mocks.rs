@@ -4,20 +4,24 @@
 use gpui::{AnyView, App, Context, Window};
 use mock::Mock;
 use model::{
-    FileChange, FileStatus, Notice, Notices, Projects,
+    FileChange, FileStatus, Notice, Notices, Projects, Restore,
     fixtures::{self, FailingRead, HARBOR, PENSIVE},
+    stash_conflicted,
 };
 use theme::DensityPreset;
 
 use super::{
     Control, FileLayout, Panel, ProjectView, StashVerb,
     files_options::{FileIcons, ICONS},
-    stash::conflicted,
 };
 use crate::{
     editor::{Mode, SAVE, SaveMode},
     mock_window,
 };
+
+/// Git's refusal of a push the remote is ahead of.
+const PUSH_REJECTED: &str = "`git push --quiet` failed in ~/Projects/pensive: \
+    ! [rejected] feat/command-palette -> feat/command-palette (fetch first)";
 
 pub(crate) fn mocks() -> Vec<Mock> {
     vec![
@@ -69,10 +73,28 @@ pub(crate) fn mocks() -> Vec<Mock> {
         }),
         mock_window::mock("project", "push_failed", |window, cx| {
             framed(
+                |view, _, cx| view.show_failure(Control::Push, PUSH_REJECTED, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "push_failed_fetched", |window, cx| {
+            framed(
                 |view, _, cx| {
-                    let error = "`git push --quiet` failed in ~/Projects/pensive: \
-                        ! [rejected] feat/command-palette -> feat/command-palette (fetch first)";
-                    view.show_failure(Control::Push, error, cx)
+                    view.show_failure(Control::Push, PUSH_REJECTED, cx);
+                    view.show_done(Control::Fetch, cx);
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "pull_and_push_failed", |window, cx| {
+            framed(
+                |view, _, cx| {
+                    let error = "`git pull --ff-only --quiet` failed in ~/Projects/pensive: \
+                        fatal: Not possible to fast-forward, aborting.";
+                    view.show_failure(Control::Pull, error, cx);
+                    view.show_failure(Control::Push, PUSH_REJECTED, cx);
                 },
                 window,
                 cx,
@@ -139,7 +161,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 },
                 |view, _, cx| {
                     let control = Control::Stashed(StashVerb::Pop);
-                    view.show_lasting(control, conflicted(StashVerb::Pop), cx)
+                    view.show_lasting(control, stash_conflicted(Restore::Pop), cx)
                 },
                 window,
                 cx,

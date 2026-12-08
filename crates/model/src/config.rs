@@ -7,7 +7,7 @@ use anyhow::Result;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Context, Entity, EventEmitter, Global, Task};
 
-use crate::{Backend, Failure, Notice, Notices, Origin, Severity, TomlFile, queue::Queue};
+use crate::{Backend, Claims, Failure, Notice, Notices, Origin, Severity, TomlFile, queue::Queue};
 
 /// Calls block, so models run them off the UI thread.
 pub trait ConfigBackend: Send + Sync + Debug {
@@ -103,11 +103,11 @@ impl ConfigFiles {
     }
 
     /// Opens `settings.toml` in the app the system uses for it. Resolves to false when the
-    /// settings are only in memory, so there's no file to open.
-    pub fn open_settings(&mut self, cx: &mut Context<Self>) -> Task<Result<bool>> {
-        // The Open file button shows why, so the failure doesn't also toast.
+    /// settings are only in memory, so there's no file to open. A failure toasts unless `claims`
+    /// is claimed then.
+    pub fn open_settings(&mut self, claims: &Claims, cx: &mut Context<Self>) -> Task<Result<bool>> {
         let file = self.backend.call(
-            Failure::shown("Couldn't open settings.toml"),
+            Failure::unless_claimed("Couldn't open settings.toml", claims, ()),
             |backend| backend.settings_file(),
             cx,
         );

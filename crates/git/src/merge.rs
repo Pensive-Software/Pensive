@@ -2,36 +2,36 @@
 
 use std::fs;
 
-use anyhow::{Result, bail};
-use model::{Merged, Merging, short_sha};
+use anyhow::Result;
+use model::{InProgress, Merged, Merging, short_sha};
 
-use crate::command::Runner;
+use crate::{command::Runner, conflicts};
 
 /// Merges `branch` into the worktree's branch with Git's message. Stopping on conflicts leaves
-/// the merge to finish. Any other failure, such as a hook refusing the commit, is Git's error, even
-/// when it leaves the merge to finish too.
+/// the merge to finish. Any other failure, such as a hook refusing the commit or a merge already
+/// left to finish, is Git's error, even when it leaves the merge to finish too.
 pub(crate) fn merge(cli: &Runner<'_>, branch: &str) -> Result<Merged> {
-    if merging(cli).is_some() {
-        bail!("a merge is left to finish: commit it or abort it first");
-    }
+    let conflicted = conflicts::any(cli)?;
     match cli.git(&["merge", "--no-edit", "--quiet", branch]) {
         Ok(_) => Ok(Merged::Done),
-        Err(_) if merging(cli).is_some() && conflicted(cli)? => Ok(Merged::Conflicted),
+        Err(_) if merging(cli).is_some() && conflicts::stopped_on(cli, conflicted)? => {
+            Ok(Merged::Conflicted)
+        }
         Err(error) => Err(error),
     }
-}
-
-/// Whether the index has a conflict left to resolve.
-fn conflicted(cli: &Runner<'_>) -> Result<bool> {
-    Ok(!cli.git(&["ls-files", "--unmerged"])?.is_empty())
 }
 
 pub(crate) fn abort(cli: &Runner<'_>) -> Result<()> {
     cli.git(&["merge", "--abort"]).map(drop)
 }
 
+/// What Git stopped partway through in the worktree, if anything.
+pub(crate) fn in_progress(cli: &Runner<'_>) -> Option<InProgress> {
+    merging(cli).map(InProgress::Merge)
+}
+
 /// The merge left to finish in the worktree, if any, named as Git's message for it names it.
-pub(crate) fn merging(cli: &Runner<'_>) -> Option<Merging> {
+fn merging(cli: &Runner<'_>) -> Option<Merging> {
     let head = text(
         &cli.git(&["rev-parse", "-q", "--verify", "MERGE_HEAD"])
             .ok()?,

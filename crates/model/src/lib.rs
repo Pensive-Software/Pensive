@@ -2,6 +2,7 @@
 
 mod backend;
 mod changes;
+mod claims;
 mod clock;
 mod config;
 mod desktop;
@@ -25,9 +26,10 @@ mod worktree_files;
 
 pub use backend::{Backend, Failure};
 pub use changes::{
-    Base, Changes, Commit, FileChange, FileKey, FileStatus, Merging, Source, Staging, Stash,
-    Symbol, SymbolKind, Upstream, short_sha,
+    Base, Changes, Commit, FileChange, FileKey, FileStatus, InProgress, Merging, Source, Staging,
+    Stash, Symbol, SymbolKind, Upstream, short_sha,
 };
+pub use claims::{Claim, Claims};
 pub use config::{ConfigBackend, ConfigEvent, ConfigFiles};
 pub use desktop::Desktop;
 pub use diff::{
@@ -50,8 +52,9 @@ pub use notice::{FixtureGap, Notice, Origin, Severity};
 pub use notices::{Held, Notices};
 pub use project_file::{PROJECT_FILE, ProjectFile, RunConfig};
 pub use projects::{
-    Branch, Opened, PROJECT_THEMES, Project, ProjectId, Projects, ProjectsEvent, RemoteBranch,
-    Trust, TrustedRepositories, Work, WorkKind, Worktree,
+    Branch, Finished, GitWork, Opened, Operation, PROJECT_THEMES, Project, ProjectId, Projects,
+    ProjectsEvent, RemoteBranch, Trust, TrustedRepositories, Work, WorkKind, Worktree,
+    stash_conflicted,
 };
 pub use recent::{RecentBackend, RecentProject};
 pub use text::Rope;

@@ -4,7 +4,7 @@
 mod worktree;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -17,13 +17,14 @@ use anyhow::{Result, bail};
 use gpui::SharedString;
 
 use super::changes;
+use super::states::State;
 use crate::{
     Base, Branch, Changes, Checkout, FileKey, FileSource, FileVersions, FixtureGap, GitBackend,
     Merged, RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile, Trust, Upstream,
     Version, Worktree, WorktreeFiles, clock,
 };
-pub(super) use worktree::{Described, FakeWorktree, Recorded, set};
-use worktree::{SetAside, git_order};
+use worktree::git_order;
+pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
 
 /// The pensive sample's `.pensive/project.toml`. The other samples have none.
 pub(crate) const SAMPLE_PROJECT_FILE: &str = r#"[[run]]
@@ -68,13 +69,22 @@ pub struct FakeGit {
     /// Trust keys kept in each repository's Git config over the sample's, by its root. `None` is a
     /// config with none, as another repository put at the same path has.
     trust_keys: Mutex<HashMap<PathBuf, Option<String>>>,
-    /// Roots whose Git config can't be written, as on a read-only mount.
-    read_only: Mutex<HashSet<PathBuf>>,
     /// The read that fails, as Git does in a broken repository, if any.
     failing: Mutex<Option<FailingRead>>,
+    /// The write Git refuses, as a remote that's ahead refuses a push, if any.
+    refusing: Mutex<Option<RefusedWrite>>,
     /// The trust each worktree's changes, and each file's versions by its path, were last read
     /// with.
     read_with: Mutex<HashMap<(PathBuf, Option<PathBuf>), Trust>>,
+}
+
+/// A write that [`FakeGit`] can refuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusedWrite {
+    Push,
+    Stash,
+    /// Keeping a trust key, as on a read-only mount.
+    TrustKey,
 }
 
 /// A stash made in a worktree, with the files it set aside.
@@ -135,8 +145,8 @@ impl FakeGit {
             shas_made: AtomicUsize::default(),
             project_ids: Mutex::default(),
             trust_keys: Mutex::default(),
-            read_only: Mutex::default(),
             failing: Mutex::default(),
+            refusing: Mutex::default(),
             read_with: Mutex::default(),
         }
     }
@@ -155,12 +165,30 @@ impl FakeGit {
             .insert(root.to_path_buf(), None);
     }
 
-    /// Refuses to write the Git config of the repository at `root`, as a read-only mount does.
-    pub fn make_read_only(&self, root: &Path) {
-        self.read_only
-            .lock()
-            .expect("not poisoned")
-            .insert(root.to_path_buf());
+    /// Refuses `write` from now on, or no write with `None`.
+    pub fn refuse_writes(&self, write: Option<RefusedWrite>) {
+        *self.refusing.lock().expect("not poisoned") = write;
+    }
+
+    /// Fails as Git does when `write` is the one refused.
+    fn refuse_write(&self, write: RefusedWrite, worktree: &Path) -> Result<()> {
+        if *self.refusing.lock().expect("not poisoned") != Some(write) {
+            return Ok(());
+        }
+        let worktree = worktree.display();
+        match write {
+            RefusedWrite::Push => {
+                bail!("`git push --quiet` failed in {worktree}: ! [rejected] (fetch first)")
+            }
+            RefusedWrite::Stash => bail!(
+                "`git stash push --include-untracked` failed in {worktree}: \
+                 error: could not write index"
+            ),
+            RefusedWrite::TrustKey => bail!(
+                "`git config --local pensive.trust` failed in {worktree}: \
+                 error: could not lock config file .git/config: Read-only file system"
+            ),
+        }
     }
 
     /// The trust the changes in `worktree` were last read with, or the versions of `file`.
@@ -272,6 +300,59 @@ impl FakeGit {
         Ok(())
     }
 
+    /// Whether `folder` is one of `repository`'s worktrees, or a folder in one with files in it.
+    fn has_files(&self, repository: &Repository, folder: &Path) -> bool {
+        let worktrees = self.worktrees.lock().expect("not poisoned");
+        repository.worktrees.iter().any(|worktree| {
+            let Ok(inside) = folder.strip_prefix(&worktree.path) else {
+                return false;
+            };
+            let state = worktrees.get(&worktree.path);
+            let mut files = state.into_iter().flat_map(|state| state.disk.keys());
+            inside.as_os_str().is_empty() || files.any(|file| file.starts_with(inside))
+        })
+    }
+
+    /// A repository at `~/code/states` with its worktree in `state`, as the table of states has
+    /// it, with branches `main` and `side`.
+    pub fn in_state(state: State) -> (Self, PathBuf) {
+        let git = Self::clean();
+        let root = PathBuf::from("~/code/states");
+        let branch = |name: &str| Branch {
+            name: name.to_owned().into(),
+            last_commit: SystemTime::UNIX_EPOCH,
+        };
+        let branches = vec![branch("main"), branch("side")];
+        let when = SystemTime::UNIX_EPOCH;
+        git.make(&root, "main".into(), when, branches, Vec::new())
+            .expect("nothing is at the path");
+        if state == State::Detached {
+            let mut repositories = git.repositories.lock().expect("not poisoned");
+            let made = repositories.last_mut().expect("the repository was made");
+            made.worktrees[0].branch = None;
+        }
+        let (worktree, stashes) = state.seed();
+        git.worktrees
+            .lock()
+            .expect("not poisoned")
+            .insert(root.clone(), worktree);
+        let stashes = stashes.into_iter().map(|(message, files)| MadeStash {
+            stash: Stash {
+                sha: git.new_sha("57a5"),
+                branch: Some("main".into()),
+                message: message.into(),
+                made: when,
+            },
+            files,
+        });
+        let stashes = stashes.collect();
+        git.stashes
+            .lock()
+            .expect("not poisoned")
+            .insert(root.clone(), stashes);
+        (git, root)
+    }
+
     /// Keeps a worktree at `path` with no files and no commits.
     fn add_empty(&self, path: &Path) {
         let mut worktrees = self.worktrees.lock().expect("not poisoned");
@@ -284,11 +365,16 @@ impl FakeGit {
         format!("{prefix}{made:036x}").into()
     }
 
-    /// Refuses, as Git does, to change branch, merge or stash while a merge or a conflict is left
-    /// to finish.
-    fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
-        if self.in_worktree(worktree, |state| Ok(state.mid_merge()))? {
-            bail!("a merge is left to finish");
+    /// Refuses as Git does, saying why it's `refused`, unless the worktree's changes say it
+    /// `allows` this.
+    fn refuse_unless(
+        &self,
+        worktree: &Path,
+        allows: fn(&Changes) -> bool,
+        refused: &str,
+    ) -> Result<()> {
+        if !self.in_worktree(worktree, |state| Ok(allows(&state.changes(0))))? {
+            bail!("{refused}");
         }
         Ok(())
     }
@@ -310,9 +396,7 @@ impl GitBackend for FakeGit {
         if let Some(key) = repository.trust_key {
             return Ok(key);
         }
-        if self.read_only.lock().unwrap().contains(&repository.root) {
-            bail!("could not lock config file: Read-only file system");
-        }
+        self.refuse_write(RefusedWrite::TrustKey, &repository.root)?;
         let key = format!("trust key made for {}", repository.root.display());
         self.trust_keys
             .lock()
@@ -421,31 +505,18 @@ impl GitBackend for FakeGit {
     }
 
     fn read_file(&self, worktree: &Path, path: &Path) -> Result<Version> {
-        let mut unlisted = changes::unlisted(worktree).into_iter();
-        let unlisted = unlisted
-            .find(|(at, _)| at == path)
-            .map(|(_, version)| version);
+        let editor_sample = changes::editor_sample(worktree, path).map(|(_, new)| new);
         self.in_worktree(worktree, |state| {
             let on_disk = state.disk.get(path).cloned();
-            Ok(on_disk.or(unlisted).unwrap_or(Version::Missing))
+            Ok(on_disk.or(editor_sample).unwrap_or(Version::Missing))
         })
     }
 
     fn toml_files(&self, worktree: &Path, folder: &Path) -> Result<Vec<TomlFile>> {
-        let unlisted = changes::unlisted(worktree);
         self.in_worktree(worktree, |state| {
-            let mut files: BTreeMap<&Path, &Version> = unlisted
+            let in_folder = state
+                .disk
                 .iter()
-                .map(|(path, version)| (path.as_path(), version))
-                .collect();
-            files.extend(
-                state
-                    .disk
-                    .iter()
-                    .map(|(path, version)| (path.as_path(), version)),
-            );
-            let in_folder = files
-                .into_iter()
                 .filter(|(path, _)| path.parent() == Some(folder));
             let toml = in_folder.filter_map(|(path, version)| {
                 let Version::Text(text) = version else {
@@ -498,7 +569,11 @@ impl GitBackend for FakeGit {
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        self.refuse_unless(
+            worktree,
+            Changes::can_merge,
+            "a merge or a conflict is left to finish",
+        )?;
         self.in_worktree(worktree, |state| {
             let Some(upstream) = &mut state.upstream else {
                 bail!("the branch has no upstream to pull from");
@@ -510,6 +585,7 @@ impl GitBackend for FakeGit {
 
     fn push(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
+        self.refuse_write(RefusedWrite::Push, worktree)?;
         self.in_worktree(worktree, |state| {
             for recorded in &mut state.commits {
                 recorded.commit.pushed = true;
@@ -525,7 +601,12 @@ impl GitBackend for FakeGit {
     /// The worktree keeps its files, index and HEAD whichever branch it's on.
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        // A new branch at HEAD leaves the index as it is, so conflicts come along.
+        let allows = match checkout {
+            Checkout::New(_) => Changes::can_start_branch,
+            _ => Changes::can_switch,
+        };
+        self.refuse_unless(worktree, allows, "a merge or a conflict is left to finish")?;
         let mut repositories = self.repositories.lock().expect("not poisoned");
         let repository = sample_mut(&mut repositories, worktree)?;
         let here = repository
@@ -541,7 +622,11 @@ impl GitBackend for FakeGit {
     /// The samples share one history, so a merge has nothing to bring in.
     fn merge(&self, worktree: &Path, trust: Trust, branch: &str) -> Result<Merged> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        self.refuse_unless(
+            worktree,
+            Changes::can_merge,
+            "a merge or a conflict is left to finish",
+        )?;
         let repository = self.sample(worktree)?;
         let mut local = repository.branches.iter();
         let mut remote = repository.remote_branches.iter();
@@ -553,7 +638,12 @@ impl GitBackend for FakeGit {
 
     fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
-        self.in_worktree(worktree, FakeWorktree::abort_merge)
+        let refused = "there is no merge to abort (MERGE_HEAD missing)";
+        self.refuse_unless(worktree, Changes::can_abort_merge, refused)?;
+        self.in_worktree(worktree, |state| {
+            state.abort_merge();
+            Ok(())
+        })
     }
 
     /// The new worktree has no files and no commits.
@@ -567,7 +657,7 @@ impl GitBackend for FakeGit {
         trust.allow_write()?;
         let mut repositories = self.repositories.lock().expect("not poisoned");
         let repository = sample_mut(&mut repositories, worktree)?;
-        if repository.worktrees.iter().any(|it| it.path == folder) {
+        if self.has_files(repository, folder) {
             bail!("{} already exists and has files in it", folder.display());
         }
         let branch = repository.branch_for(checkout, worktree, false)?;
@@ -583,12 +673,14 @@ impl GitBackend for FakeGit {
 
     fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        self.refuse_write(RefusedWrite::Stash, worktree)?;
+        self.refuse_unless(
+            worktree,
+            Changes::can_stash,
+            "there are no changes to stash, or a conflict is left to resolve",
+        )?;
         let repository = self.sample(worktree)?;
         let files = self.in_worktree(worktree, |state| Ok(state.set_aside()))?;
-        if files.is_empty() {
-            bail!("there are no changes to stash");
-        }
         let branch = repository.worktrees.iter().find(|it| it.path == worktree);
         let stash = Stash {
             sha: self.new_sha("57a5"),
@@ -614,7 +706,11 @@ impl GitBackend for FakeGit {
         restore: Restore,
     ) -> Result<Restored> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        self.refuse_unless(
+            worktree,
+            Changes::can_apply_stash,
+            "a conflict is left to resolve",
+        )?;
         let root = self.sample(worktree)?.root;
         let mut stashes = self.stashes.lock().expect("not poisoned");
         let stashes = stashes.entry(root).or_default();
@@ -742,8 +838,8 @@ impl Repository {
 mod tests {
     use super::*;
     use crate::{
-        FileStatus,
-        fixtures::{PENSIVE_ROOT, contract, repositories},
+        FileStatus, PROJECT_FILE, PROJECT_THEMES,
+        fixtures::{LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE, contract, repositories},
     };
 
     const HARBOR_ROOT: &str = "~/code/harbor";
@@ -761,9 +857,19 @@ mod tests {
         contract::git(&FakeGit::default(), Path::new(PENSIVE_ROOT));
     }
 
+    /// The contract's reads on the sample the Merge mocks are drawn from: a conflicted file, a
+    /// staged rename and the rest, partway through a merge.
     #[test]
     fn keeps_the_git_contract_mid_merge() {
         contract::git(&FakeGit::default(), Path::new(HARBOR_ROOT));
+    }
+
+    #[test]
+    fn keeps_the_table_of_states() {
+        contract::states(&mut |state, check| {
+            let (git, worktree) = FakeGit::in_state(state);
+            check(&git, &worktree);
+        });
     }
 
     #[test]
@@ -791,6 +897,59 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn every_file_read_is_listed_but_the_editor_samples() {
+        for git in [FakeGit::default(), FakeGit::clean()] {
+            let worktrees = repositories()
+                .into_iter()
+                .flat_map(|(repository, _)| repository.worktrees);
+            for worktree in worktrees.map(|worktree| worktree.path) {
+                let listed = git.files(&worktree, Trust::Trusted).unwrap().files;
+                let may_read = |path: &Path| {
+                    listed.iter().any(|it| it == path)
+                        || changes::editor_sample(&worktree, path).is_some()
+                };
+                for path in paths_read(&git, &worktree) {
+                    let place = format!("{} in {}", path.display(), worktree.display());
+                    let read = git.read_file(&worktree, &path).unwrap();
+                    assert!(read == Version::Missing || may_read(&path), "read {place}");
+                    let key = FileKey {
+                        source: Source::Uncommitted,
+                        path: path.clone(),
+                    };
+                    if let Ok(FileVersions { new, .. }) =
+                        git.versions(&worktree, Trust::Trusted, &key, None)
+                    {
+                        assert!(
+                            new == Version::Missing || may_read(&path),
+                            "versions {place}"
+                        );
+                    }
+                }
+                let themes = git
+                    .toml_files(&worktree, Path::new(PROJECT_THEMES))
+                    .unwrap();
+                for theme in themes {
+                    let path = Path::new(PROJECT_THEMES).join(format!("{}.toml", theme.name));
+                    assert!(may_read(&path), "theme {}", path.display());
+                }
+            }
+        }
+    }
+
+    /// Every path Pensive reads in `worktree`'s sample: each changed file at both its paths, the
+    /// project file and the editor samples.
+    fn paths_read(git: &FakeGit, worktree: &Path) -> Vec<PathBuf> {
+        let changes = git
+            .changes(worktree, Trust::Trusted, usize::MAX, None)
+            .unwrap();
+        let committed = changes.commits.iter().flat_map(|it| it.files.iter());
+        let changed = changes.uncommitted.iter().chain(committed);
+        let at_both = changed.flat_map(|file| [Some(&file.path), file.renamed_from.as_ref()]);
+        let fixed = [PROJECT_FILE, SYNTAX_SAMPLE, LANGUAGE_SAMPLE].map(PathBuf::from);
+        at_both.flatten().cloned().chain(fixed).collect()
     }
 
     #[test]
