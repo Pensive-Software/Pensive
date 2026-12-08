@@ -554,33 +554,41 @@ impl ProjectView {
                     IconButton::new("fetch", IconName::RefreshCw)
                         .tooltip("Fetch")
                         .busy(self.is_running(Control::Fetch))
+                        .outcome(self.notice.tone(Control::Fetch))
                         .on_click(self.on_sync(Control::Fetch, cx)),
                 ),
             )
-            .when(behind > 0, |header| {
-                header.child(
-                    self.with_notice(
-                        Control::Pull,
-                        Button::new("pull", behind.to_string())
-                            .icon(IconName::ArrowDownToLine)
-                            .small()
-                            .busy(self.is_running(Control::Pull))
-                            .on_click(self.on_sync(Control::Pull, cx)),
-                    ),
-                )
-            })
-            .when(ahead > 0, |header| {
-                header.child(
-                    self.with_notice(
-                        Control::Push,
-                        Button::new("push", ahead.to_string())
-                            .icon(IconName::ArrowUpFromLine)
-                            .small()
-                            .busy(self.is_running(Control::Push))
-                            .on_click(self.on_sync(Control::Push, cx)),
-                    ),
-                )
-            })
+            // Each stays while its outcome shows, though its count is gone by then.
+            .when(
+                behind > 0 || self.notice.on(Control::Pull).is_some(),
+                |header| {
+                    header.child(
+                        self.with_notice(
+                            Control::Pull,
+                            self.result_button("pull", Control::Pull, behind.to_string())
+                                .icon(IconName::ArrowDownToLine)
+                                .small()
+                                .busy(self.is_running(Control::Pull))
+                                .on_click(self.on_sync(Control::Pull, cx)),
+                        ),
+                    )
+                },
+            )
+            .when(
+                ahead > 0 || self.notice.on(Control::Push).is_some(),
+                |header| {
+                    header.child(
+                        self.with_notice(
+                            Control::Push,
+                            self.result_button("push", Control::Push, ahead.to_string())
+                                .icon(IconName::ArrowUpFromLine)
+                                .small()
+                                .busy(self.is_running(Control::Push))
+                                .on_click(self.on_sync(Control::Push, cx)),
+                        ),
+                    )
+                },
+            )
     }
 
     fn on_sync(
@@ -818,6 +826,7 @@ impl ProjectView {
             1 => "Commit 1 file".to_string(),
             staged => format!("Commit {staged} files"),
         };
+        let shown = self.notice.on(Control::Commit).is_some();
         div()
             .flex()
             .flex_col()
@@ -843,10 +852,10 @@ impl ProjectView {
                 div().flex().justify_end().child(
                     self.with_notice(
                         Control::Commit,
-                        Button::new("commit", label)
+                        self.result_button("commit", Control::Commit, label)
                             .style(ButtonStyle::Outline)
                             .when_some(shortcut(&super::CommitStaged, cx), Button::shortcut)
-                            .disabled(!changes.can_commit() && !committing)
+                            .disabled(!changes.can_commit() && !committing && !shown)
                             .busy(committing)
                             .on_click(|window: &mut Window, cx| {
                                 window.dispatch_action(Box::new(super::CommitStaged), cx)

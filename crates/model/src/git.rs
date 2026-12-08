@@ -58,6 +58,10 @@ pub trait GitBackend: Send + Sync + Debug {
     /// Replaces the file at `path` in the worktree with `text`.
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()>;
 
+    /// Creates an empty file at `path` in the worktree, along with any folder it needs. Fails,
+    /// leaving it alone, when a file or folder is already there.
+    fn create_file(&self, worktree: &Path, path: &Path) -> Result<()>;
+
     /// Stages all of each file at `paths`, relative to the worktree's root, or unstages it back
     /// to its committed state. A path can be a deleted file. Unstaging a rename takes the path it
     /// came from too, but staging one doesn't: the index no longer has that path, so Git refuses
@@ -90,6 +94,15 @@ pub trait GitBackend: Send + Sync + Debug {
     /// they'd be overwritten, when the branch is checked out in another worktree, or while a merge
     /// is left to finish. A new branch fails when its name is taken or isn't one Git allows.
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()>;
+
+    /// Clones the repository at `url` into `path`, making the folders above it. Git refuses a
+    /// `path` that already has files in it, and removes what it made when the clone fails.
+    /// Submodules aren't cloned. Nothing in the new repository runs, since it isn't trusted yet.
+    fn clone_repository(&self, url: &str, path: &Path) -> Result<()>;
+
+    /// Makes an empty repository at `path`, making the folders above it. Refuses a `path` that
+    /// already has files in it, so it never takes over a folder that's in use.
+    fn init(&self, path: &Path) -> Result<()>;
 
     /// Adds a worktree at `folder` with a branch checked out, as [`Self::check_out`] would in
     /// `worktree`, and returns its path as the repository lists it, which resolves any symlink in

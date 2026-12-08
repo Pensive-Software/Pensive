@@ -62,6 +62,16 @@ impl Notice {
         }
     }
 
+    /// Good news from `origin`, such as "Pushed".
+    pub fn done(title: impl Into<SharedString>, origin: Origin) -> Self {
+        Self {
+            severity: Severity::Success,
+            origin,
+            title: title.into(),
+            detail: None,
+        }
+    }
+
     /// A warning about how a control was used, such as committing with nothing staged.
     pub fn hint(title: impl Into<SharedString>) -> Self {
         Self {

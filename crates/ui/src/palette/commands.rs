@@ -112,6 +112,17 @@ pub(crate) fn commands(
             (
                 Listed::Tab,
                 command(
+                    IconName::File,
+                    "New file…",
+                    // Ctrl N makes a branch while the palette is open, so it isn't shown here.
+                    None,
+                    "Files",
+                    Action::NewFile,
+                ),
+            ),
+            (
+                Listed::Tab,
+                command(
                     IconName::Archive,
                     "Stash changes",
                     None,
@@ -183,7 +194,7 @@ pub(crate) fn commands(
                 "Clone repository…",
                 None,
                 "Projects",
-                Action::NotWired("Clone"),
+                Action::Narrow(Keyword::Clone),
             ),
         ),
         (
@@ -193,7 +204,7 @@ pub(crate) fn commands(
                 "New repository…",
                 None,
                 "Projects",
-                Action::NotWired("New repository"),
+                Action::Narrow(Keyword::New),
             ),
         ),
         (

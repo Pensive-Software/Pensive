@@ -134,7 +134,7 @@ impl RenderOnce for Select {
                 );
             }
             let close = opened.clone();
-            menu(rows, move |cx| close.write(cx, false), cx)
+            menu(rows, move |_, cx| close.write(cx, false), cx)
         });
         let colors = &cx.theme().colors;
         let density = cx.density();

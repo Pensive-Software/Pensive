@@ -10,7 +10,7 @@ use futures::channel::oneshot;
 use gpui::{Context, SharedString, Task};
 
 use super::{ProjectId, Projects, Trust, WorktreeState};
-use crate::{Checkout, FileChange, GitBackend, Load, Merged, Restore, Restored};
+use crate::{Checkout, Failure, FileChange, GitBackend, Load, Merged, Restore, Restored};
 
 impl WorktreeState {
     /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
@@ -102,7 +102,7 @@ impl Projects {
     ) -> Task<Result<()>> {
         self.write(
             worktree,
-            "Couldn't commit",
+            Failure::shown("Couldn't commit"),
             cx,
             move |git, worktree, trust| git.commit(worktree, trust, &message),
         )
@@ -110,23 +110,32 @@ impl Projects {
 
     /// Downloads what `worktree`'s remotes have, so its changes say how far behind it is.
     pub fn fetch(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't fetch", cx, |git, worktree, trust| {
-            git.fetch(worktree, trust)
-        })
+        self.write(
+            worktree,
+            Failure::shown("Couldn't fetch"),
+            cx,
+            |git, worktree, trust| git.fetch(worktree, trust),
+        )
     }
 
     /// Moves `worktree`'s branch up to its upstream, refusing to merge or rebase.
     pub fn pull(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't pull", cx, |git, worktree, trust| {
-            git.pull(worktree, trust)
-        })
+        self.write(
+            worktree,
+            Failure::shown("Couldn't pull"),
+            cx,
+            |git, worktree, trust| git.pull(worktree, trust),
+        )
     }
 
     /// Sends `worktree`'s commits to its upstream, setting one up when there's none.
     pub fn push(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(worktree, "Couldn't push", cx, |git, worktree, trust| {
-            git.push(worktree, trust)
-        })
+        self.write(
+            worktree,
+            Failure::shown("Couldn't push"),
+            cx,
+            |git, worktree, trust| git.push(worktree, trust),
+        )
     }
 
     /// Checks out a branch in `worktree`, then reads the project's branches and themes and the
@@ -142,7 +151,8 @@ impl Projects {
             Checkout::Existing(_) => "Couldn't switch branch",
             Checkout::New(_) | Checkout::NewFrom { .. } => "Couldn't create branch",
         };
-        let write = self.write(worktree, title, cx, move |git, worktree, trust| {
+        // No control shows a refused checkout, so it toasts.
+        let write = self.write(worktree, title.into(), cx, move |git, worktree, trust| {
             git.check_out(worktree, trust, &checkout)
         });
         let worktree = worktree.to_path_buf();
@@ -170,7 +180,7 @@ impl Projects {
     ) -> Task<Result<PathBuf>> {
         let write = self.write(
             worktree,
-            "Couldn't create worktree",
+            "Couldn't create worktree".into(),
             cx,
             move |git, worktree, trust| git.add_worktree(worktree, trust, &folder, &checkout),
         );
@@ -192,7 +202,7 @@ impl Projects {
     ) -> Task<Result<Merged>> {
         self.write(
             worktree,
-            "Couldn't merge",
+            "Couldn't merge".into(),
             cx,
             move |git, worktree, trust| git.merge(worktree, trust, &branch),
         )
@@ -202,7 +212,7 @@ impl Projects {
     pub fn abort_merge(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
         self.write(
             worktree,
-            "Couldn't abort the merge",
+            "Couldn't abort the merge".into(),
             cx,
             |git, worktree, trust| git.abort_merge(worktree, trust),
         )
@@ -217,7 +227,7 @@ impl Projects {
         let message = stash_message(files.unwrap_or_default());
         self.write(
             worktree,
-            "Couldn't stash",
+            Failure::shown("Couldn't stash"),
             cx,
             move |git, worktree, trust| git.stash(worktree, trust, &message),
         )
@@ -236,9 +246,12 @@ impl Projects {
             Restore::Pop => "Couldn't pop stash",
             Restore::Apply => "Couldn't apply stash",
         };
-        self.write(worktree, title, cx, move |git, worktree, trust| {
-            git.restore_stash(worktree, trust, &sha, restore)
-        })
+        self.write(
+            worktree,
+            Failure::shown(title),
+            cx,
+            move |git, worktree, trust| git.restore_stash(worktree, trust, &sha, restore),
+        )
     }
 
     /// Deletes the stash at `sha` without bringing it back.
@@ -250,19 +263,19 @@ impl Projects {
     ) -> Task<Result<()>> {
         self.write(
             worktree,
-            "Couldn't drop stash",
+            Failure::shown("Couldn't drop stash"),
             cx,
             move |git, worktree, trust| git.drop_stash(worktree, trust, &sha),
         )
     }
 
     /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
-    /// made, then reads the changes again whether or not Git accepted it. A failure is reported
-    /// under `title` and returned.
+    /// made, then reads the changes again whether or not Git accepted it. A failure is reported as
+    /// `failure` says and returned.
     fn write<T: Send + 'static>(
         &mut self,
         worktree: &Path,
-        title: &'static str,
+        failure: Failure,
         cx: &mut Context<Self>,
         work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
     ) -> Task<Result<T>> {
@@ -271,7 +284,7 @@ impl Projects {
         self.writes.push(
             async move |this, cx| {
                 let Ok(write) =
-                    this.update(cx, |this, cx| this.call_git(&worktree, title, work, cx))
+                    this.update(cx, |this, cx| this.call_git(&worktree, failure, work, cx))
                 else {
                     return;
                 };

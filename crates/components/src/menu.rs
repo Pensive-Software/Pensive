@@ -1,8 +1,9 @@
-//! A raised list of options that opens under the control that owns it, with a check on the
-//! current option, and closes on a click outside it.
+//! A raised list of options that closes on a click outside it. A dropdown's opens under the control
+//! that owns it, with a check on the current option, and a context menu's opens at the pointer.
 
 use gpui::{
-    AnyElement, App, Div, ElementId, SharedString, Stateful, anchored, deferred, div, prelude::*,
+    AnyElement, App, Div, ElementId, SharedString, Stateful, Window, anchored, deferred, div,
+    prelude::*,
 };
 use theme::{ActiveTheme, Dp, IconSize, Shadow, Typeset, dp};
 
@@ -17,32 +18,41 @@ const CHECK: IconSize = IconSize::Medium;
 /// The menu under its control, which must be `relative`. `on_dismiss` runs on a click outside.
 pub(crate) fn menu(
     rows: impl IntoIterator<Item = AnyElement>,
-    on_dismiss: impl Fn(&mut App) + 'static,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
-    let colors = &cx.theme().colors;
-    let density = cx.density();
     div().absolute().top_full().left_0().mt_1().child(
         deferred(
-            anchored().snap_to_window().child(
-                div()
-                    .id("menu")
-                    .occlude()
-                    .min_w(MIN_WIDTH)
-                    .max_w(MAX_WIDTH)
-                    .p_1()
-                    .rounded(density.radius_lg)
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.surface_raised)
-                    .shadow(Shadow::Medium.layers(cx))
-                    .typeset(density.body)
-                    .children(rows)
-                    .on_mouse_down_out(move |_, _, cx| on_dismiss(cx)),
-            ),
+            anchored()
+                .snap_to_window()
+                .child(menu_surface(rows, on_dismiss, cx)),
         )
         .priority(1),
     )
+}
+
+/// The raised box a menu's rows sit in, wherever it's placed. `on_dismiss` runs on a click outside.
+pub(crate) fn menu_surface(
+    rows: impl IntoIterator<Item = AnyElement>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = &cx.theme().colors;
+    let density = cx.density();
+    div()
+        .id("menu")
+        .occlude()
+        .min_w(MIN_WIDTH)
+        .max_w(MAX_WIDTH)
+        .p_1()
+        .rounded(density.radius_lg)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.surface_raised)
+        .shadow(Shadow::Medium.layers(cx))
+        .typeset(density.body)
+        .children(rows)
+        .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
 }
 
 /// What leads an option, in a column of its own so the labels line up.

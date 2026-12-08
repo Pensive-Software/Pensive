@@ -207,7 +207,9 @@ fn run_asks_for_trust_after_not_now(cx: &mut TestAppContext) {
     let run = cx.debug_bounds("run").unwrap();
     click(cx, run.center());
     assert!(asking_trust(&view, cx));
-    view.read_with(cx, |pensive, _| assert!(pensive.run_notice.is_none()));
+    view.read_with(cx, |pensive, _| {
+        assert!(pensive.run_notice.on(RunControl).is_none())
+    });
 }
 
 #[gpui::test]
@@ -749,4 +751,108 @@ fn the_mock_browser_opens_a_mock_and_puts_the_app_back(cx: &mut TestAppContext) 
         project.focus_handle(cx).is_focused(window)
     });
     assert!(project_focused);
+}
+
+/// A window whose projects know the trusted list, which making a repository needs.
+fn making_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
+    let (view, cx) = pensive_window(cx);
+    view.update(cx, |pensive, cx| {
+        pensive.projects.update(cx, |projects, cx| {
+            projects.set_trusted_repositories(model::TrustedRepositories::default(), cx)
+        })
+    });
+    (view, cx)
+}
+
+/// A request to clone the pensive sample into ~/Projects as `name`.
+fn clone_request(name: &str) -> crate::palette::NewRepository {
+    crate::palette::NewRepository {
+        url: Some(model::fixtures::PENSIVE_ROOT.into()),
+        name: name.into(),
+        into: Some("~/Projects".into()),
+    }
+}
+
+#[gpui::test]
+fn a_clone_opens_in_the_window_that_started_it_and_says_so(cx: &mut TestAppContext) {
+    let (view, cx) = making_window(cx);
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.make_repository(clone_request("pensive-copy"), window, cx);
+        assert!(pensive.cloning.is_some());
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |pensive, cx| {
+        assert!(pensive.cloning.is_none());
+        let shown = pensive.project_id().unwrap();
+        let root = &pensive
+            .projects
+            .read(cx)
+            .project(shown)
+            .unwrap()
+            .repository
+            .root;
+        assert_eq!(root, Path::new("~/Projects/pensive-copy"));
+        let notice = pensive.made_notice.on(Made::Clone).unwrap();
+        assert_eq!(notice.title, "Cloned pensive-copy");
+    });
+}
+
+#[gpui::test]
+fn a_clone_leaves_a_window_that_moved_on_where_it_is(cx: &mut TestAppContext) {
+    let (view, cx) = making_window(cx);
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.make_repository(clone_request("pensive-copy"), window, cx);
+        pensive.show_project(HARBOR, window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |pensive, cx| {
+        assert_eq!(pensive.project_id(), Some(HARBOR));
+        let projects = &pensive.projects.read(cx).projects;
+        let copy = Path::new("~/Projects/pensive-copy");
+        assert!(projects.iter().any(|it| it.repository.root == copy));
+        assert!(pensive.made_notice.on(Made::Clone).is_some());
+    });
+}
+
+#[gpui::test]
+fn a_second_clone_while_one_runs_says_so(cx: &mut TestAppContext) {
+    let (view, cx) = making_window(cx);
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.make_repository(clone_request("pensive-copy"), window, cx);
+        pensive.make_repository(clone_request("pensive-copy"), window, cx);
+        let notice = pensive.made_notice.on(Made::Clone).unwrap();
+        assert_eq!(notice.title, "Already cloning pensive-copy");
+    });
+}
+
+#[gpui::test]
+fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContext) {
+    let (view, cx) = making_window(cx);
+    let request = || crate::palette::NewRepository {
+        url: None,
+        name: "lantern-docs".into(),
+        into: Some("~/Projects".into()),
+    };
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.make_repository(request(), window, cx)
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |pensive, cx| {
+        let shown = pensive.project_id().unwrap();
+        let projects = pensive.projects.read(cx);
+        let root = &projects.project(shown).unwrap().repository.root;
+        assert_eq!(root, Path::new("~/Projects/lantern-docs"));
+        assert_eq!(projects.trusts(shown), Some(true));
+        assert!(pensive.made_notice.on(Made::New).is_none());
+    });
+
+    // The same folder again has a repository in it.
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.make_repository(request(), window, cx)
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |pensive, _| {
+        let notice = pensive.made_notice.on(Made::New).unwrap();
+        assert_eq!(notice.title, "Couldn't create ~/Projects/lantern-docs");
+    });
 }

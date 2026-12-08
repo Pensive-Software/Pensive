@@ -49,6 +49,7 @@ pub struct RunButton {
     open: Option<bool>,
     hovered: Option<usize>,
     notice: Option<AnyElement>,
+    outcome: Tone,
     on_action: Option<Callback<RunAction>>,
 }
 
@@ -62,6 +63,7 @@ impl RunButton {
             open: None,
             hovered: None,
             notice: None,
+            outcome: Tone::Neutral,
             on_action: None,
         }
     }
@@ -82,6 +84,12 @@ impl RunButton {
     /// Shown under the button, such as a notice about clicking it.
     pub fn notice(mut self, notice: Option<AnyElement>) -> Self {
         self.notice = notice;
+        self
+    }
+
+    /// How its last use went, shown on it for a moment as an outline in the tone's hue.
+    pub fn outcome(mut self, outcome: Tone) -> Self {
+        self.outcome = outcome;
         self
     }
 
@@ -177,7 +185,7 @@ impl RenderOnce for RunButton {
                 .into_any_element(),
             );
             let close = opened.clone();
-            menu(rows, move |cx| close.write(cx, false), cx)
+            menu(rows, move |_, cx| close.write(cx, false), cx)
         });
         let theme = cx.theme();
         let colors = &theme.colors;
@@ -270,7 +278,7 @@ impl RenderOnce for RunButton {
                     });
                 })
         };
-        div()
+        let button = div()
             .id("run")
             .relative()
             .flex()
@@ -278,7 +286,6 @@ impl RenderOnce for RunButton {
             .h(dp(28.))
             .rounded(density.radius_md)
             .border_1()
-            .border_color(edge)
             .bg(colors.surface_raised)
             .typeset(density.small)
             .text_color(colors.text)
@@ -294,7 +301,9 @@ impl RenderOnce for RunButton {
                     .right_0()
                     .mt_1p5()
                     .child(deferred(notice).priority(1))
-            }))
+            }));
+        let id = ElementId::Name("run".into());
+        crate::outcome::outline(button, &id, Some(edge), self.outcome, window, cx)
     }
 }
 
@@ -302,8 +311,10 @@ impl RenderOnce for RunButton {
 pub(crate) fn mocks() -> Vec<mock::Mock> {
     use crate::TitleBar;
 
-    fn bar(run: RunButton) -> AnyElement {
+    /// `run` in a title bar under its own `id`, so no two share the button's state.
+    fn bar(id: &'static str, run: RunButton) -> AnyElement {
         div()
+            .id(id)
             .w(dp(640.))
             .child(TitleBar::new(None).controls(true).run(run))
             .into_any_element()
@@ -340,21 +351,37 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         ("Failed", RunState::Failed),
                     ]
                     .map(|(label, state)| {
-                        (label, bar(RunButton::new(choices(), Some(0)).state(state)))
+                        (
+                            label,
+                            bar(label, RunButton::new(choices(), Some(0)).state(state)),
+                        )
                     }),
                 )
                 .section(
+                    "Outcome",
+                    [(
+                        "A hint",
+                        bar(
+                            "hint",
+                            RunButton::new(choices(), Some(0)).outcome(Tone::Warning),
+                        ),
+                    )],
+                )
+                .section(
                     "Nothing saved",
-                    [("", bar(RunButton::new(Vec::new(), None)))],
+                    [("", bar("nothing-saved", RunButton::new(Vec::new(), None)))],
                 )
                 .into_any_element()
         })
-        .size(800., 560.),
+        .size(800., 680.),
         mock::Mock::component("run_button", "picker", || {
             crate::Gallery::new("RunButton")
                 .section(
                     "Picker open, with demo hovered",
-                    [("", bar(RunButton::new(choices(), Some(0)).open(Some(1))))],
+                    [(
+                        "",
+                        bar("picker", RunButton::new(choices(), Some(0)).open(Some(1))),
+                    )],
                 )
                 .into_any_element()
         })

@@ -78,6 +78,9 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 cx,
             )
         }),
+        mock_window::mock("project", "pushed", |window, cx| {
+            framed(|view, _, cx| view.show_done(Control::Push, cx), window, cx)
+        }),
         mock_window::mock("project", "pull_requests_not_wired", |window, cx| {
             framed(
                 |view, _, cx| view.show_not_wired(Control::Panel(Panel::PullRequests), cx),
@@ -88,6 +91,13 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("project", "committing", |window, cx| {
             framed(
                 |view, _, cx| view.show_running(Control::Commit, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "committed", |window, cx| {
+            framed(
+                |view, _, cx| view.show_done(Control::Commit, cx),
                 window,
                 cx,
             )
@@ -259,6 +269,78 @@ pub(crate) fn mocks() -> Vec<Mock> {
             cx.set_global(DensityPreset::Dense.density());
             framed(|view, _, cx| view.show_panel(Panel::Files, cx), window, cx)
         }),
+        mock_window::mock("files_panel", "new_file", |window, cx| {
+            framed(
+                |view, window, cx| view.name_new_file("palette_rows.rs", window, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "new_file_taken", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    let open = view
+                        .selected_uncommitted()
+                        .and_then(|path| path.file_name());
+                    let name = open.map(|name| name.to_string_lossy().into_owned());
+                    view.create_new_file(&name.unwrap_or_default(), window, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "new_file_refused", |window, cx| {
+            framed(
+                |view, window, cx| view.create_new_file("../outside.rs", window, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "new_file_created", |window, cx| {
+            framed(
+                |view, window, cx| view.create_new_file("palette_rows.rs", window, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "menu_on_folder", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    view.show_panel(Panel::Files, cx);
+                    let at = at(window, 190., 182.);
+                    view.show_tree_menu("crates", true, at, Some(0), window, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "menu_on_file", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    view.show_panel(Panel::Files, cx);
+                    let at = at(window, 240., 362.);
+                    let path = "crates/components/src/palette.rs";
+                    view.show_tree_menu(path, false, at, None, window, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("files_panel", "new_file_from_menu", |window, cx| {
+            framed(
+                |view, window, cx| view.new_file_in("crates/theme/src".into(), window, cx),
+                window,
+                cx,
+            )
+        }),
+        mock_window::fixed("files_panel", "new_file_dense", |window, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            framed(
+                |view, window, cx| view.name_new_file("palette_rows.rs", window, cx),
+                window,
+                cx,
+            )
+        }),
     ]
 }
 
@@ -267,6 +349,12 @@ fn reading(projects: fn() -> Projects, window: &mut Window, cx: &mut App) -> Any
     // A failed read posts a toast, whose timer drains on the notices' clock.
     Notices::global(cx).update(cx, |notices, _| notices.as_of = Some(fixtures::as_of()));
     mock_window::pensive_on(projects(), Some(PENSIVE), window, cx).into()
+}
+
+/// The point `x`, `y` in the window, in dp.
+fn at(window: &Window, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+    let rem = window.rem_size();
+    gpui::point(theme::dp(x).to_pixels(rem), theme::dp(y).to_pixels(rem))
 }
 
 fn untouched(_: &mut ProjectView, _: &mut Window, _: &mut Context<ProjectView>) {}

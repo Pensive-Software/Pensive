@@ -5,7 +5,7 @@ use gpui::{App, ElementId, FontWeight, Hsla, SharedString, Window, div, prelude:
 use strum::{IntoStaticStr, VariantArray};
 use theme::{ActiveTheme, HAIRLINE, IconSize, ThemeColors, Typeset, dp};
 
-use crate::{Callback, Icon, IconName, OnClick as _, Spinner, callback};
+use crate::{Callback, Icon, IconName, OnClick as _, Spinner, callback, outcome};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, IntoStaticStr)]
 pub enum ButtonStyle {
@@ -96,6 +96,7 @@ pub struct Button {
     small: bool,
     disabled: bool,
     busy: bool,
+    outcome: crate::Tone,
     hovered: bool,
     pub(crate) joined: Option<Joined>,
     on_click: Option<Callback<()>>,
@@ -112,6 +113,7 @@ impl Button {
             small: false,
             disabled: false,
             busy: false,
+            outcome: crate::Tone::Neutral,
             hovered: false,
             joined: None,
             on_click: None,
@@ -153,6 +155,14 @@ impl Button {
         self
     }
 
+    /// How its last use went, shown on it for a moment: its outline takes the tone's hue, and a
+    /// success or failure shows the tone's mark in place of its icon. The label should say what
+    /// happened, such as "Pushed".
+    pub fn outcome(mut self, outcome: crate::Tone) -> Self {
+        self.outcome = outcome;
+        self
+    }
+
     /// Draws it as hovered, for a mock. The pointer does the same.
     pub fn hovered(mut self, hovered: bool) -> Self {
         self.hovered = hovered;
@@ -166,11 +176,22 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = cx.density().small;
+        let label = outcome::label(
+            &self.id,
+            self.label,
+            self.outcome,
+            size,
+            FontWeight::MEDIUM,
+            window,
+            cx,
+        );
+        let mark = outcome::mark(self.outcome, IconSize::Small, cx);
         let colors = &cx.theme().colors;
         let density = cx.density();
         let tone = self.style.tone(colors);
-        let (fill, border, label) = if self.disabled {
+        let (fill, border, text) = if self.disabled {
             (
                 colors.surface_raised,
                 colors.border_subtle,
@@ -195,7 +216,8 @@ impl RenderOnce for Button {
             Some(_) => Icon::new(icon).exact_size(density.icon_sm - dp(2.)),
             None => Icon::new(icon).size(IconSize::Small),
         };
-        div()
+        let id = self.id.clone();
+        let button = div()
             .id(self.id)
             .flex()
             .flex_none()
@@ -211,20 +233,21 @@ impl RenderOnce for Button {
             .when(last, |button| button.rounded_r(radius))
             .border_y_1()
             .border_r_1()
-            .border_color(border)
             .bg(fill)
-            .text_color(label)
+            .text_color(text)
             .typeset(density.small)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .map(|button| {
                 if self.busy {
-                    button.child(Spinner::new("busy").color(label))
+                    button.child(Spinner::new("busy").color(text))
+                } else if let Some(mark) = mark {
+                    button.child(mark)
                 } else {
-                    button.children(self.icon.map(|name| icon(name).color(label)))
+                    button.children(self.icon.map(|name| icon(name).color(text)))
                 }
             })
-            .child(self.label)
+            .child(label)
             .when(!self.disabled && !self.busy, |button| {
                 button
                     .hover(move |button| button.bg(tone.hover))
@@ -239,7 +262,8 @@ impl RenderOnce for Button {
                             )
                     })
                     .on_click_callback(self.on_click)
-            })
+            });
+        outcome::outline(button, &id, Some(border), self.outcome, window, cx)
     }
 }
 
@@ -253,6 +277,9 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
         Small,
         Disabled,
         Busy,
+        Succeeded,
+        Failed,
+        Hinted,
     }
 
     vec![
@@ -263,29 +290,37 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     ButtonStyle::VARIANTS,
                     Shape::VARIANTS,
                     |style, shape| {
-                        let button = Button::new("button", "Commit 3 files").style(style);
+                        // Each its own, so no two share an animation's state.
+                        let id = format!("{}-{}", <&str>::from(style), <&str>::from(shape));
+                        let new = |label: &'static str| Button::new(id.clone(), label);
+                        let button = new("Commit 3 files").style(style);
                         match shape {
                             Shape::Plain => button,
                             Shape::Shortcut => button.shortcut("Ctrl Enter"),
-                            Shape::Icon => Button::new("button", "2")
-                                .style(style)
-                                .icon(IconName::ArrowUpFromLine),
-                            Shape::Small => Button::new("button", "2")
+                            Shape::Icon => new("2").style(style).icon(IconName::ArrowUpFromLine),
+                            Shape::Small => new("2")
                                 .style(style)
                                 .icon(IconName::ArrowUpFromLine)
                                 .small(),
-                            Shape::Disabled => Button::new("button", "Nothing staged")
+                            Shape::Disabled => new("Nothing staged").style(style).disabled(true),
+                            Shape::Busy => new("Committing…").style(style).busy(true),
+                            Shape::Succeeded => new("Pushed")
                                 .style(style)
-                                .disabled(true),
-                            Shape::Busy => {
-                                Button::new("button", "Committing…").style(style).busy(true)
-                            }
+                                .icon(IconName::ArrowUpFromLine)
+                                .outcome(crate::Tone::Success),
+                            Shape::Failed => new("Couldn't push")
+                                .style(style)
+                                .icon(IconName::ArrowUpFromLine)
+                                .outcome(crate::Tone::Error),
+                            Shape::Hinted => new("Nothing staged")
+                                .style(style)
+                                .outcome(crate::Tone::Warning),
                         }
                         .into_any_element()
                     },
                 )
                 .into_any_element()
         })
-        .size(1440., 384.),
+        .size(2048., 384.),
     ]
 }

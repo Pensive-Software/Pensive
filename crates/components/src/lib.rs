@@ -6,6 +6,7 @@ mod button;
 mod button_group;
 mod card;
 mod command_palette;
+mod context_menu;
 mod diff;
 mod diff_stat;
 mod fade_text;
@@ -22,6 +23,7 @@ mod menu;
 mod nav_list;
 mod next_card;
 mod notice_list;
+mod outcome;
 mod panel_message;
 mod rail;
 mod resize_handle;
@@ -60,6 +62,7 @@ pub use card::Card;
 pub use command_palette::{
     CommandPalette, KeyHint, Leading, PaletteChip, PaletteEntry, PaletteSection, TrailingText,
 };
+pub use context_menu::ContextMenu;
 pub use diff::{DiffRow, LineKind};
 pub use diff_stat::DiffStat;
 pub use fade_text::FadeText;
@@ -135,6 +138,7 @@ pub fn mocks() -> Vec<mock::Mock> {
     [
         theme_gallery::mocks(),
         command_palette::mocks(),
+        context_menu::mocks(),
         icon::mocks(),
         file_icon::mocks(),
         kbd::mocks(),

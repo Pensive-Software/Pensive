@@ -190,7 +190,7 @@ pub(crate) struct SettingsView {
     hovered: Option<usize>,
     hovered_tool: Option<Tool>,
     gear_hovered: bool,
-    notice: Option<ControlNotice<Tool>>,
+    notice: ControlNotice<Tool>,
     /// Whether the rail names its buttons, which fills the room beside a short list of pages.
     names: bool,
     /// Counts the names' toggles, so each one's slide starts over.
@@ -253,7 +253,7 @@ impl SettingsView {
             hovered: None,
             hovered_tool: None,
             gear_hovered: false,
-            notice: None,
+            notice: ControlNotice::default(),
             names: true,
             names_toggles: 0,
             names_sliding: None,
@@ -607,8 +607,8 @@ impl SettingsView {
                 Err(error) => Notice::failed("Couldn't open settings.toml", Origin::Config, &error),
             };
             view.update(cx, |view, cx| {
-                let clear = |view: &mut Self| view.notice = None;
-                view.notice = Some(ControlNotice::new(Tool::OpenFile, notice, clear, cx));
+                let clear = |view: &mut Self| view.notice.clear();
+                view.notice.show(Tool::OpenFile, notice, clear, cx);
                 cx.notify();
             })
             .ok();
@@ -955,19 +955,57 @@ mod tests {
         assert_eq!(drawn(cx), project);
     }
 
+    /// A category only a project lists, and one after it that every scope lists, so it sits at a
+    /// different place in each outline.
+    static PROJECT_ONLY: settings::Category =
+        settings::Category::new("Project only", "Listed for a project");
+    static AFTER: settings::Category = settings::Category::new("After", "Listed everywhere");
+    static PROJECT_ONLY_SETTING: settings::Setting<bool> = settings::Setting {
+        key: "test.project_only",
+        name: "Project only",
+        description: "",
+        default: false,
+        control: settings::Control::Toggle,
+    };
+    static AFTER_SETTING: settings::Setting<bool> = settings::Setting {
+        key: "test.after",
+        name: "After",
+        description: "",
+        default: false,
+        control: settings::Control::Toggle,
+    };
+
+    fn declare_project_only(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let page = settings::Page::new(&PROJECT_ONLY, "Page");
+            Settings::declare_per_project(
+                page,
+                [&PROJECT_ONLY_SETTING as &dyn settings::AnySetting],
+                cx,
+            );
+            let page = settings::Page::new(&AFTER, "Page");
+            Settings::declare(page, [&AFTER_SETTING as &dyn settings::AnySetting], cx);
+        });
+    }
+
     #[gpui::test]
-    fn leaving_a_projects_git_settings_for_everywhere_goes_to_the_top(cx: &mut TestAppContext) {
+    fn leaving_a_category_only_projects_list_for_everywhere_goes_to_the_top(
+        cx: &mut TestAppContext,
+    ) {
         let (view, cx) = settings_window(cx);
+        declare_project_only(cx);
         let project = Scope::Project(model::fixtures::PENSIVE.0);
-        let git = view.update(cx, |view, cx| {
+        let only = view.update(cx, |view, cx| {
             view.show_scope(project, cx);
             let outline = outline(project, cx);
-            let name = crate::project::base_branch::CATEGORY.name();
-            let git = outline.iter().position(|it| it.name == name).unwrap();
-            view.jump_to_place(Place::Category(&crate::project::base_branch::CATEGORY), cx);
-            git
+            let only = outline
+                .iter()
+                .position(|it| it.name == PROJECT_ONLY.name())
+                .unwrap();
+            view.jump_to_place(Place::Category(&PROJECT_ONLY), cx);
+            only
         });
-        assert_eq!(current(&view, cx).category, git);
+        assert_eq!(current(&view, cx).category, only);
         view.update(cx, |view, cx| view.show_scope(Scope::Everywhere, cx));
         assert_eq!(current(&view, cx), Spot::START);
     }
@@ -975,18 +1013,21 @@ mod tests {
     #[gpui::test]
     fn switching_scope_stays_in_a_category_both_list(cx: &mut TestAppContext) {
         let (view, cx) = settings_window(cx);
+        declare_project_only(cx);
         let project = Scope::Project(model::fixtures::PENSIVE.0);
-        let notices = |scope, cx: &mut VisualTestContext| {
-            let name = crate::notices::CATEGORY.name();
+        let after = |scope, cx: &mut VisualTestContext| {
             let outline = cx.update(|_, cx| outline(scope, cx));
-            outline.iter().position(|it| it.name == name).unwrap()
+            outline
+                .iter()
+                .position(|it| it.name == AFTER.name())
+                .unwrap()
         };
         view.update(cx, |view, cx| {
-            view.jump_to_place(Place::Category(&crate::notices::CATEGORY), cx)
+            view.jump_to_place(Place::Category(&AFTER), cx)
         });
         view.update(cx, |view, cx| view.show_scope(project, cx));
-        assert_eq!(current(&view, cx).category, notices(project, cx));
-        assert_ne!(notices(project, cx), notices(Scope::Everywhere, cx));
+        assert_eq!(current(&view, cx).category, after(project, cx));
+        assert_ne!(after(project, cx), after(Scope::Everywhere, cx));
     }
 
     fn offset(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Pixels {
@@ -1102,12 +1143,10 @@ mod tests {
         });
         view.update(cx, |view, cx| view.use_tool(Tool::OpenFile, cx));
         cx.run_until_parked();
-        let notice = view.read_with(cx, |view, _| {
-            view.notice
-                .as_ref()
-                .map(|shown| (shown.control, shown.notice.severity))
+        let severity = view.read_with(cx, |view, _| {
+            view.notice.on(Tool::OpenFile).map(|notice| notice.severity)
         });
-        assert_eq!(notice, Some((Tool::OpenFile, model::Severity::Warning)));
+        assert_eq!(severity, Some(model::Severity::Warning));
     }
 
     #[gpui::test]
