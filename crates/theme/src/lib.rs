@@ -13,8 +13,8 @@ mod theme_file;
 use gpui::App;
 
 pub use appearance::{
-    APPEARANCE, THEME, ThemeCopy, apply, copy_of_theme, install, rem_size, reset_zoom, set_size,
-    step_zoom, theme_name, use_theme,
+    APPEARANCE, THEME, ThemeCopy, WindowTheme, apply, copy_of_theme, install, rem_size, reset_zoom,
+    set_size, step_zoom, theme_name, use_theme,
 };
 pub use colors::{ColorRole, Role, SyntaxColors, ThemeColors, faded};
 pub use density::{Density, DensityPreset, IconSize, TextRole, TextSize, Typeset};
@@ -36,7 +36,9 @@ pub fn init(cx: &mut App) {
     cx.set_global(DensityPreset::Calm.density());
 }
 
-/// Reads the theme and density in use. Implemented for `App`, so every `cx` has it.
+/// Reads the theme and density of the window drawing. Implemented for `App`, so every `cx` has
+/// it. Between draws they're the last window's to draw, so code that runs then, such as an event
+/// handler, asks its own window through [`WindowTheme`].
 pub trait ActiveTheme {
     fn theme(&self) -> &Theme;
     fn density(&self) -> &Density;

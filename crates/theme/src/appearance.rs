@@ -7,7 +7,7 @@ use settings::{AnySetting, Category, Choice, Control, Page, Scope, Setting, Sett
 use strum::VariantArray;
 
 use crate::{
-    BUILT_IN, Density, DensityPreset, Theme, UserThemes, dp,
+    ActiveTheme, BUILT_IN, Density, DensityPreset, Theme, UserThemes, dp,
     theme::{BuiltIn, Folder, PROJECT_PREFIX, short_name},
 };
 
@@ -340,6 +340,33 @@ pub fn install(scope: Scope, cx: &mut App) {
     cx.set_global(density);
 }
 
+/// The theme and density a window draws with, for code that runs between its draws, such as an
+/// event handler, when another window may have drawn since.
+pub trait WindowTheme {
+    fn theme<'a>(&self, cx: &'a App) -> &'a Theme;
+    fn density<'a>(&self, cx: &'a App) -> &'a Density;
+}
+
+impl WindowTheme for Window {
+    fn theme<'a>(&self, cx: &'a App) -> &'a Theme {
+        built_for(self, cx).map_or_else(|| cx.theme(), |(theme, _)| theme)
+    }
+
+    fn density<'a>(&self, cx: &'a App) -> &'a Density {
+        built_for(self, cx).map_or_else(|| cx.density(), |(_, density)| density)
+    }
+}
+
+/// What `window`'s project's settings built, unless the window drew last. Then what's installed is
+/// its own, and may be a mock's.
+fn built_for<'a>(window: &Window, cx: &'a App) -> Option<&'a (Theme, Density)> {
+    let scope = Scope::of(window, cx);
+    let appearances = cx.try_global::<Appearances>()?;
+    (appearances.installed != Some(scope))
+        .then(|| appearances.built.get(&scope))
+        .flatten()
+}
+
 /// The theme and density the settings ask for in `scope`, and what went wrong building the theme.
 /// A project whose settings hold its own themes draws with everywhere's until they're read, so it
 /// doesn't flash Pensive Dark or report them missing.
@@ -581,6 +608,37 @@ mod tests {
             Settings::load_project(5, "theme = \"typo\"\n", cx);
             assert_eq!(apply(cx), ["There's no theme named `typo`"]);
         });
+    }
+
+    #[gpui::test]
+    fn a_window_has_its_own_density_after_another_draws(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window_on = |project, cx: &mut TestAppContext| {
+            let window = cx.add_window(|_, _| gpui::Empty);
+            window
+                .update(cx, |_, window, cx| {
+                    Scope::Project(project).show_in(window, cx)
+                })
+                .unwrap();
+            window
+        };
+        let (dense, calm) = (window_on(1, cx), window_on(2, cx));
+        let code_size = |window: gpui::WindowHandle<gpui::Empty>, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| window.density(cx).code.size)
+                .unwrap()
+        };
+        cx.update(|cx| {
+            Settings::load_project(1, "density = \"dense\"\n", cx);
+            apply(cx);
+            install(Scope::Project(2), cx);
+        });
+        let size_of = |preset: DensityPreset| preset.density().code.size;
+        assert_eq!(code_size(dense, cx), size_of(DensityPreset::Dense));
+        assert_eq!(code_size(calm, cx), size_of(DensityPreset::Calm));
+        // What's installed wins for the window that drew last, as a mock sets it.
+        cx.update(|cx| cx.set_global(DensityPreset::Dense.density()));
+        assert_eq!(code_size(calm, cx), size_of(DensityPreset::Dense));
     }
 
     #[gpui::test]
