@@ -24,7 +24,8 @@ impl MergeFrom<'_> {
     }
 
     pub fn item(self, query: &Query, matches: Vec<Range<usize>>) -> Item {
-        let entry = branch_entry(query, self.branch, matches).hints(query.hint(&Confirm, "Merge"));
+        let entry = branch_entry(query, self.project, self.branch, matches)
+            .hints(query.hint(&Confirm, "Merge"));
         Item {
             entry,
             action: Action::Merge {

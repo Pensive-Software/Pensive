@@ -11,7 +11,7 @@ use gpui::SharedString;
 
 use crate::{
     Base, Changes, Commit, FileChange, FileKey, FileOrigin, FileSource, FileStatus, FileVersions,
-    InProgress, LineDiff, Source, Upstream, Version,
+    InProgress, LineDiff, Source, Tracking, Upstream, Version,
 };
 
 /// Each file's contents, by its path.
@@ -70,6 +70,16 @@ impl FakeWorktree {
             in_progress: self.in_progress.clone(),
             stashes: Vec::new(),
         }
+    }
+
+    /// How its branch compares with its upstream, agreeing with what its changes say.
+    pub fn tracking(&self) -> Option<Tracking> {
+        let upstream = self.upstream.as_ref()?;
+        let unpushed = self.commits.iter().filter(|it| !it.commit.pushed);
+        Some(Tracking::Counts {
+            ahead: unpushed.count(),
+            behind: upstream.behind,
+        })
     }
 
     /// What the index changes against HEAD, and what the disk changes against the index, in the

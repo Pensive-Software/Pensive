@@ -275,12 +275,7 @@ fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktr
 }
 
 fn branches(git: &Runner<'_>) -> Result<Vec<Branch>> {
-    Ok(parse::named_times(&git.git(parse::BRANCHES)?)
-        .map(|(name, last_commit)| Branch {
-            name: name.into(),
-            last_commit,
-        })
-        .collect())
+    Ok(parse::branches(&git.git(parse::BRANCHES)?).collect())
 }
 
 /// The branches fetched from the remotes Git lists. A remote's name can have a `/` in it, so each
@@ -319,7 +314,7 @@ mod tests {
         time::{Duration, UNIX_EPOCH},
     };
 
-    use model::{FileOrigin, FileStatus, Source, Staging, Version};
+    use model::{FileOrigin, FileStatus, Source, Staging, Tracking, Version};
     use tempfile::TempDir;
 
     use super::*;
@@ -521,6 +516,52 @@ mod tests {
             [
                 ("main".to_string(), at(1_100_000_000)),
                 ("old".to_string(), at(1_000_000_000))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_branch_compares_with_its_upstream() {
+        let repo = Repo::new();
+        repo.commit(1_000_000_000);
+        repo.run(&["config", "remote.origin.url", "../remote.git"]);
+        let refspec = "+refs/heads/*:refs/remotes/origin/*";
+        repo.run(&["config", "remote.origin.fetch", refspec]);
+        repo.run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.run(&["update-ref", "refs/remotes/origin/gone", "HEAD"]);
+        for (branch, upstream) in [("main", "main"), ("behind", "main"), ("gone", "gone")] {
+            if branch != "main" {
+                repo.run(&["branch", branch]);
+            }
+            repo.run(&["config", &format!("branch.{branch}.remote"), "origin"]);
+            let merge = format!("refs/heads/{upstream}");
+            repo.run(&["config", &format!("branch.{branch}.merge"), &merge]);
+        }
+        repo.run(&["branch", "local"]);
+        repo.run(&["update-ref", "-d", "refs/remotes/origin/gone"]);
+        repo.commit(1_000_000_100);
+        repo.run(&["checkout", "-q", "--detach", "HEAD~1"]);
+        repo.commit(1_000_000_200);
+        repo.commit(1_000_000_300);
+        let ahead = repo.rev_parse("HEAD");
+        repo.run(&["checkout", "-q", "main"]);
+        repo.run(&["update-ref", "refs/remotes/origin/main", &ahead]);
+
+        let mut branches: Vec<_> = repo
+            .read()
+            .branches
+            .into_iter()
+            .map(|branch| (branch.name.to_string(), branch.upstream))
+            .collect();
+        branches.sort_by(|a, b| a.0.cmp(&b.0));
+        let counts = |ahead, behind| Some(Tracking::Counts { ahead, behind });
+        assert_eq!(
+            branches,
+            [
+                ("behind".to_string(), counts(0, 2)),
+                ("gone".to_string(), Some(Tracking::Gone)),
+                ("local".to_string(), None),
+                ("main".to_string(), counts(1, 2)),
             ]
         );
     }

@@ -489,6 +489,18 @@ fn trailing() -> CommandPalette {
                     .trailing(TrailingText::new("+214").color(|colors| colors.diff_added))
                     .trailing(TrailingText::new("−38").color(|colors| colors.diff_removed))
                     .when("4m"),
+                PaletteEntry::new("With an icon before it")
+                    .trailing(
+                        TrailingText::new("3")
+                            .icon(IconName::ArrowDownToLine)
+                            .color(|colors| colors.accent_fg),
+                    )
+                    .trailing(
+                        TrailingText::new("1")
+                            .icon(IconName::ArrowUpFromLine)
+                            .color(|colors| colors.diff_added),
+                    )
+                    .when("3d"),
                 PaletteEntry::new("Any meaning color works")
                     .trailing(TrailingText::new("2 conflicts").color(|colors| colors.diff_removed))
                     .when("48m"),

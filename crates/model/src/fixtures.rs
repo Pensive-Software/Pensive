@@ -23,7 +23,8 @@ use std::{
 
 use crate::{
     Branch, Changes, FileChange, GitBackend, Identity, InProgress, Load, Merging, ProjectId,
-    Projects, RemoteBranch, Repository, Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
+    Projects, RemoteBranch, Repository, Stash, Tracking, Trust, TrustedRepositories, Worktree,
+    WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -201,10 +202,12 @@ pub fn trust_key(root: &str) -> String {
 /// The sample projects, reading through `git`, with every sample repository trusted. Trust needs
 /// the key a project's repository keeps, so a worktree no project holds is never trusted.
 pub fn trusting(git: Arc<FakeGit>) -> Projects {
-    let mut projects = Projects::new(git);
+    let mut projects = Projects::new(git.clone());
     projects.insert_trusted(trusted());
     for (repository, opened) in repositories() {
-        projects.add(repository, opened);
+        // As `git` reads it, so a checked-out branch's upstream agrees with its changes.
+        let read = git.repository(&repository.root, Trust::Trusted);
+        projects.add(read.unwrap_or(repository), opened);
     }
     projects
 }
@@ -236,7 +239,13 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
     let branch = |name: &str, committed| Branch {
         name: name.to_string().into(),
         last_commit: ago(committed),
+        upstream: None,
     };
+    let tracking = |name: &str, committed, upstream| Branch {
+        upstream: Some(upstream),
+        ..branch(name, committed)
+    };
+    let counts = |ahead, behind| Tracking::Counts { ahead, behind };
     let remote = |remote: &str, branches: &[(&str, u64)]| -> Vec<RemoteBranch> {
         let branch = |&(name, committed)| RemoteBranch::new(remote, name, ago(committed));
         branches.iter().map(branch).collect()
@@ -280,7 +289,7 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
             ],
             vec![
                 branch("feat/command-palette", 3 * HOUR),
-                branch("master", 2 * WEEK),
+                tracking("master", 2 * WEEK, counts(0, 5)),
             ],
             remote(
                 "origin",
@@ -309,17 +318,19 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
             ],
             vec![
                 branch("morgan/ui-scaling", 26 * MINUTE),
-                branch("morgan/gui-tooltips", DAY),
-                branch("morgan/fix-locale-fallback", 3 * DAY),
-                branch("fix/crash-on-resize", WEEK),
+                tracking("morgan/gui-tooltips", DAY, counts(2, 0)),
+                tracking("morgan/fix-locale-fallback", 3 * DAY, counts(1, 3)),
+                tracking("fix/crash-on-resize", WEEK, Tracking::Gone),
                 branch("hotfix/1.8.2", 2 * WEEK),
-                branch("master", 2 * WEEK),
+                tracking("master", 2 * WEEK, counts(0, 12)),
             ],
             [
                 remote(
                     "origin",
                     &[
                         ("master", 40 * MINUTE),
+                        ("morgan/fix-locale-fallback", 2 * DAY),
+                        ("morgan/gui-tooltips", 4 * DAY),
                         ("morgan/ui-scaling", 26 * MINUTE),
                         ("release/1.9", 2 * DAY),
                     ],

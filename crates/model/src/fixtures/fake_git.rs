@@ -20,8 +20,8 @@ use super::changes;
 use super::states::State;
 use crate::{
     Base, Branch, Changes, Checkout, FileKey, FileSource, FileVersions, FixtureGap, GitBackend,
-    Merged, RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile, Trust, Upstream,
-    Version, Worktree, WorktreeFiles, clock,
+    Merged, RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile, Tracking, Trust,
+    Upstream, Version, Worktree, WorktreeFiles, clock,
 };
 use worktree::git_order;
 pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
@@ -321,6 +321,7 @@ impl FakeGit {
         let branch = |name: &str| Branch {
             name: name.to_owned().into(),
             last_commit: SystemTime::UNIX_EPOCH,
+            upstream: None,
         };
         let branches = vec![branch("main"), branch("side")];
         let when = SystemTime::UNIX_EPOCH;
@@ -381,8 +382,20 @@ impl FakeGit {
 }
 
 impl GitBackend for FakeGit {
+    /// A checked-out branch compares with its upstream as its worktree's changes say.
     fn repository(&self, path: &Path, _trust: Trust) -> Result<Repository> {
-        self.sample(path)
+        let mut repository = self.sample(path)?;
+        let states = self.worktrees.lock().expect("not poisoned");
+        for worktree in &repository.worktrees {
+            let (Some(name), Some(state)) = (&worktree.branch, states.get(&worktree.path)) else {
+                continue;
+            };
+            let mut branches = repository.branches.iter_mut();
+            if let Some(branch) = branches.find(|it| &it.name == name) {
+                branch.upstream = state.tracking();
+            }
+        }
+        Ok(repository)
     }
 
     fn set_project_id(&self, path: &Path, _trust: Trust, id: &str) -> Result<()> {
@@ -738,8 +751,8 @@ impl GitBackend for FakeGit {
     }
 
     /// A clone of a sample, named by one of its worktrees' paths, is on that worktree's branch.
-    /// Any other clone is on main, as of now. Either has its branch on origin too. Neither has
-    /// files or changes.
+    /// Any other clone is on main, as of now. Either has its branch on origin too, which it tracks.
+    /// Neither has files or changes.
     fn clone_repository(&self, url: &str, path: &Path) -> Result<()> {
         let worktree = self.sample(Path::new(url)).ok().and_then(|sample| {
             let mut worktrees = sample.worktrees.into_iter();
@@ -751,10 +764,21 @@ impl GitBackend for FakeGit {
         let branch_at = |name: String| Branch {
             name: name.into(),
             last_commit: when,
+            upstream: Some(Tracking::Counts {
+                ahead: 0,
+                behind: 0,
+            }),
         };
         let branches = vec![branch_at(branch.to_string())];
         let remote = vec![RemoteBranch::new("origin", &branch, when)];
-        self.make(path, branch, when, branches, remote)
+        self.make(path, branch, when, branches, remote)?;
+        self.in_worktree(path, |state| {
+            state.upstream = Some(Upstream {
+                remote: "origin".into(),
+                behind: 0,
+            });
+            Ok(())
+        })
     }
 
     /// As Git makes one: on main, with no commits, so no branches yet.
@@ -819,6 +843,7 @@ impl Repository {
         self.branches.push(Branch {
             name: name.clone(),
             last_commit,
+            upstream: None,
         });
         Ok(name.clone())
     }
