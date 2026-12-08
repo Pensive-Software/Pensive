@@ -17,7 +17,6 @@ mod stash;
 use std::{
     collections::HashMap,
     fs,
-    hash::{BuildHasher, RandomState},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -74,13 +73,11 @@ fn local_config(git: &Runner<'_>, key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// 32 hex digits from two `RandomState` hashes. The standard library seeds a `RandomState` from
-/// the system's randomness once per thread and adds one to that seed for each new one, and hashes
-/// with SipHash-1-3. That makes the key hard to guess from outside this machine, but the standard
-/// library doesn't promise it's fit for secrets, as a system random source would be.
-fn new_trust_key() -> String {
-    let half = || RandomState::new().hash_one(TRUST_KEY);
-    format!("{:016x}{:016x}", half(), half())
+/// 128 bits from the system's random source, as hex.
+fn new_trust_key() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("no random bytes: {error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 use crate::{command::Runner, find::Finder, parse::ListedWorktree};
@@ -125,7 +122,7 @@ impl GitBackend for GitCli {
         if let Some(key) = local_config(&git, TRUST_KEY) {
             return Ok(key);
         }
-        let key = new_trust_key();
+        let key = new_trust_key()?;
         git.git(&["config", "--local", TRUST_KEY, &key])?;
         Ok(key)
     }
