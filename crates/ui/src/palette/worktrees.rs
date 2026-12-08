@@ -5,38 +5,35 @@ use std::{ops::Range, path::PathBuf};
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::SharedString;
-use model::{Branch, Checkout, Project, ProjectId};
+use model::{Checkout, Project, ProjectId};
 
 use super::{
     Action, Confirm, ConfirmSecondary, CreateBranch,
-    items::{Candidate, branch_entry, rank},
+    items::{Candidate, ListedBranch, branch_entry, rank},
     results::{Item, Query, Results, Section, kbd, section},
 };
 
 /// A branch with no worktree, local or on a remote, and the folder its worktree would get.
 pub(super) struct FreeBranch<'a> {
     project: ProjectId,
-    branch: &'a Branch,
-    /// The local branch it checks out, which a remote branch makes.
-    local: &'a str,
-    remote: bool,
+    branch: ListedBranch<'a>,
     folder: PathBuf,
 }
 
 impl FreeBranch<'_> {
     pub fn label(&self) -> &str {
-        &self.branch.name
+        self.branch.label()
     }
 
     pub fn item(self, query: &Query, matches: Vec<Range<usize>>) -> Item {
-        let checkout = match self.remote {
-            true => Checkout::NewFrom {
-                branch: self.local.to_owned().into(),
-                start: self.branch.name.clone(),
+        let checkout = match self.branch {
+            ListedBranch::Local(branch) => Checkout::Existing(branch.name.clone()),
+            ListedBranch::Remote(branch) => Checkout::NewFrom {
+                branch: branch.name().to_owned().into(),
+                start: branch.full_name().clone(),
             },
-            false => Checkout::Existing(self.branch.name.clone()),
         };
-        let entry = branch_entry(query, self.branch, self.remote, matches)
+        let entry = branch_entry(query, self.branch, matches)
             .detail(query.desktop.shown(&self.folder))
             .hints(create_hints(query));
         add(entry, self.project, self.folder, checkout)
@@ -104,31 +101,29 @@ fn free_branches<'a>(
 ) -> (Vec<FreeBranch<'a>>, Vec<FreeBranch<'a>>) {
     let repository = &project.repository;
     let local_exists = |name: &str| repository.branches.iter().any(|it| it.name == name);
-    let free = |branch: &'a Branch, local: &'a str, remote| FreeBranch {
+    let free = |branch: ListedBranch<'a>| FreeBranch {
         project: project.id,
         branch,
-        local,
-        remote,
-        folder: repository.worktree_folder(local, query.worktree_parent),
+        folder: repository.worktree_folder(branch.local_name(), query.worktree_parent),
     };
     let local = repository.branches.iter();
     let local = local
         .filter(|branch| repository.checked_out(&branch.name).is_none())
-        .map(|branch| free(branch, &branch.name, false));
+        .map(|branch| free(ListedBranch::Local(branch)));
     let mut remote: Vec<FreeBranch> = Vec::new();
     for branch in &repository.remote_branches {
-        let Some(local) = repository.local_name(&branch.name) else {
-            continue;
-        };
-        if local_exists(local) {
+        if local_exists(branch.name()) {
             continue;
         }
-        match remote.iter_mut().find(|listed| listed.local == local) {
-            Some(listed) if listed.branch.last_commit < branch.last_commit => {
-                *listed = free(branch, local, true);
+        let copy = remote
+            .iter_mut()
+            .find(|it| it.branch.local_name() == branch.name());
+        match copy {
+            Some(listed) if listed.branch.last_commit() < branch.last_commit => {
+                *listed = free(ListedBranch::Remote(branch));
             }
             Some(_) => {}
-            None => remote.push(free(branch, local, true)),
+            None => remote.push(free(ListedBranch::Remote(branch))),
         }
     }
     (local.collect(), remote)
