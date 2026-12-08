@@ -20,11 +20,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use gpui::SharedString;
-
 use crate::{
-    Branch, Changes, FileChange, GitBackend, Identity, Load, ProjectId, Projects, Repository,
-    Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
+    Branch, Changes, FileChange, GitBackend, Identity, Load, Merging, ProjectId, Projects,
+    RemoteBranch, Repository, Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -35,6 +33,8 @@ const WEEK: u64 = 7 * DAY;
 pub const PENSIVE: ProjectId = ProjectId(0);
 /// The pensive project's main worktree.
 pub const PENSIVE_ROOT: &str = "~/Projects/pensive";
+/// A pensive worktree whose head is detached, as `git bisect` leaves it.
+pub const PENSIVE_DETACHED: &str = "~/Projects/pensive-wt/bisect-scroll";
 /// A portable syntax sample for editor mocks and tests, outside the sidebar timeline.
 pub const SYNTAX_SAMPLE: &str = "review/Greeting.java";
 /// A Rust sample that [`FakeLanguageServers`] reports problems, hints and hovers in, also outside
@@ -114,6 +114,20 @@ pub fn stashed_projects(uncommitted: fn(&mut Vec<FileChange>)) -> Projects {
     changes.stashes = stashes();
     uncommitted(&mut changes.uncommitted);
     projects.insert_changes(root, Load::Ready(changes));
+    projects
+}
+
+/// The same projects with pensive's detached worktree read. It has the main worktree's changes,
+/// partway through merging master when `merging` is set.
+pub fn detached_projects(merging: bool) -> Projects {
+    let mut projects = projects();
+    let root = PathBuf::from(PENSIVE_ROOT);
+    let mut changes = Changes::clone(projects.changes(&root).expect("the samples are read"));
+    changes.merging = merging.then(|| Merging {
+        from: "master".into(),
+        message: "Merge branch 'master'".into(),
+    });
+    projects.insert_changes(PENSIVE_DETACHED.into(), Load::Ready(changes));
     projects
 }
 
@@ -202,27 +216,29 @@ pub fn as_of() -> SystemTime {
 /// The sample repositories in `ProjectId` order, each with when it was last opened.
 fn repositories() -> Vec<(Repository, SystemTime)> {
     let ago = |seconds: u64| as_of() - Duration::from_secs(seconds);
-    let worktree = |path: &str, branch: &str, changed| Worktree {
+    let detached = |path: &str, changed| Worktree {
         path: path.into(),
-        branch: Some(branch.to_string().into()),
+        branch: None,
         last_change: ago(changed),
+    };
+    let worktree = |path: &str, branch: &str, changed| Worktree {
+        branch: Some(branch.to_string().into()),
+        ..detached(path, changed)
     };
     let branch = |name: &str, committed| Branch {
         name: name.to_string().into(),
         last_commit: ago(committed),
     };
-    let repository = |root: &str, worktrees, branches, remote_branches: Vec<Branch>, opened| {
-        let mut remotes: Vec<SharedString> = remote_branches
-            .iter()
-            .filter_map(|branch| Some(branch.name.split_once('/')?.0.to_owned().into()))
-            .collect();
-        remotes.dedup();
+    let remote = |remote: &str, branches: &[(&str, u64)]| -> Vec<RemoteBranch> {
+        let branch = |&(name, committed)| RemoteBranch::new(remote, name, ago(committed));
+        branches.iter().map(branch).collect()
+    };
+    let repository = |root: &str, worktrees, branches, remote_branches, opened| {
         let repository = Repository {
             root: root.into(),
             worktrees,
             branches,
             remote_branches,
-            remotes,
             identity: Identity {
                 first_commits: vec![format!("first commit of {root}")],
                 ..Identity::default()
@@ -251,16 +267,20 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                     "fix/gutter-icons",
                     2 * DAY,
                 ),
+                detached(PENSIVE_DETACHED, 35 * MINUTE),
             ],
             vec![
                 branch("feat/command-palette", 3 * HOUR),
                 branch("master", 2 * WEEK),
             ],
-            vec![
-                branch("origin/master", 40 * MINUTE),
-                branch("origin/feat/command-palette", 3 * HOUR),
-                branch("origin/morgan/devtools-panel", 6 * DAY),
-            ],
+            remote(
+                "origin",
+                &[
+                    ("master", 40 * MINUTE),
+                    ("feat/command-palette", 3 * HOUR),
+                    ("morgan/devtools-panel", 6 * DAY),
+                ],
+            ),
             2 * MINUTE,
         ),
         repository(
@@ -286,13 +306,22 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                 branch("hotfix/1.8.2", 2 * WEEK),
                 branch("master", 2 * WEEK),
             ],
-            vec![
-                branch("origin/master", 40 * MINUTE),
-                branch("origin/morgan/ui-scaling", 26 * MINUTE),
-                branch("origin/release/1.9", 2 * DAY),
-                branch("fork/master", 3 * WEEK),
-                branch("fork/release/1.9", 3 * WEEK),
-            ],
+            [
+                remote(
+                    "origin",
+                    &[
+                        ("master", 40 * MINUTE),
+                        ("morgan/ui-scaling", 26 * MINUTE),
+                        ("release/1.9", 2 * DAY),
+                    ],
+                ),
+                remote("fork", &[("master", 3 * WEEK), ("release/1.9", 3 * WEEK)]),
+                remote(
+                    "team/mirror",
+                    &[("release/1.9", 4 * WEEK), ("feat/offline-sync", 5 * DAY)],
+                ),
+            ]
+            .concat(),
             26 * MINUTE,
         ),
         repository(
