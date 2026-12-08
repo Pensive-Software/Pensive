@@ -2,6 +2,7 @@
 
 mod commands;
 mod items;
+mod keyword;
 mod merges;
 mod options;
 mod results;
@@ -9,7 +10,7 @@ mod worktrees;
 
 use std::path::PathBuf;
 
-use components::{CommandPalette, IconButton, IconName, PaletteChip, PaletteSection};
+use components::{CommandPalette, IconButton, IconName, PaletteSection};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription,
     Window, actions, div, prelude::*,
@@ -28,6 +29,7 @@ use crate::{
     text_input::{Changed, TextInput},
     view_callback, view_callback_with,
 };
+pub use keyword::Keyword;
 pub(crate) use options::{CATEGORY, OPEN_ON, declare as declare_settings, scrim};
 use results::{Item, Query, Results, SettingRow, results};
 
@@ -86,27 +88,6 @@ impl Tab {
     }
 }
 
-/// A keyword narrowing the results. While one is set, no tab is selected.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Keyword {
-    /// One project's branches and worktrees, or the project list until one is picked.
-    Project(Option<ProjectId>),
-    /// Branches and worktrees in every project.
-    Branch,
-    /// Every setting, each with its control.
-    Setting,
-    /// Branches to check out in a new worktree of this window's project.
-    Worktree,
-    /// Local and remote branches to merge into the branch this window shows.
-    Merge,
-    /// The repository's stashes, this branch's first.
-    Stash,
-    /// A repository to clone, from the URL typed after it.
-    Clone,
-    /// A new repository, named by what's typed after it.
-    New,
-}
-
 /// A keyword typed at the start of the query, which becomes a chip or switches tab.
 #[derive(Debug, PartialEq, Eq)]
 enum Typed {
@@ -117,20 +98,16 @@ enum Typed {
 impl Typed {
     /// The keyword `text` starts with, and the query after it.
     fn parse(text: &str) -> Option<(Typed, &str)> {
-        [
-            ("project:", Typed::Keyword(Keyword::Project(None))),
-            ("branch:", Typed::Keyword(Keyword::Branch)),
-            ("setting:", Typed::Keyword(Keyword::Setting)),
-            ("worktree:", Typed::Keyword(Keyword::Worktree)),
-            ("merge:", Typed::Keyword(Keyword::Merge)),
-            ("stash:", Typed::Keyword(Keyword::Stash)),
-            ("clone:", Typed::Keyword(Keyword::Clone)),
-            ("new:", Typed::Keyword(Keyword::New)),
+        let keywords = Keyword::TYPED
+            .into_iter()
+            .map(|keyword| (keyword.prefix(), Typed::Keyword(keyword)));
+        let tabs = [
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
-        ]
-        .into_iter()
-        .find_map(|(prefix, typed)| Some((typed, text.strip_prefix(prefix)?.trim_start())))
+        ];
+        keywords
+            .chain(tabs)
+            .find_map(|(prefix, typed)| Some((typed, text.strip_prefix(prefix)?.trim_start())))
     }
 }
 
@@ -345,15 +322,7 @@ impl PaletteView {
 
     fn update_placeholder(&mut self, cx: &mut Context<Self>) {
         let placeholder = match &self.keyword {
-            Some(Keyword::Project(Some(_))) => "Filter branches and worktrees",
-            Some(Keyword::Project(None)) => "Search projects",
-            Some(Keyword::Branch) => "Search branches and worktrees",
-            Some(Keyword::Setting) => "Search settings",
-            Some(Keyword::Worktree) => "Branch name",
-            Some(Keyword::Merge) => "Search branches to merge in",
-            Some(Keyword::Stash) => "Search stashes",
-            Some(Keyword::Clone) => "Paste a clone URL",
-            Some(Keyword::New) => "Name the repository",
+            Some(keyword) => keyword.placeholder(),
             None => self.tab.placeholder(),
         };
         self.input
@@ -507,10 +476,9 @@ impl PaletteView {
                 new_window,
             }),
             Action::Narrow(keyword) => {
+                let keeps_query = keyword.keeps_query();
                 self.set_keyword(Some(keyword), cx);
-                if self.keyword != Some(Keyword::Project(None))
-                    && self.keyword != Some(Keyword::Branch)
-                {
+                if !keeps_query {
                     self.set_query("", cx);
                 }
             }
@@ -657,25 +625,8 @@ impl Render for PaletteView {
             .map(|s| s.items.len())
             .sum::<usize>();
         let selected = self.selected.min(count.saturating_sub(1));
-        let chip = self.keyword.as_ref().map(|keyword| match keyword {
-            Keyword::Project(Some(id)) => {
-                let name = self
-                    .projects
-                    .read(cx)
-                    .project(*id)
-                    .map(|project| project.name.clone())
-                    .unwrap_or_default();
-                PaletteChip::new("project:").value(name).removable()
-            }
-            Keyword::Project(None) => PaletteChip::new("project:").removable(),
-            Keyword::Branch => PaletteChip::new("branch:").removable(),
-            Keyword::Setting => PaletteChip::new("setting:").removable(),
-            Keyword::Worktree => PaletteChip::new("worktree:").removable(),
-            Keyword::Merge => PaletteChip::new("merge:").removable(),
-            Keyword::Stash => PaletteChip::new("stash:").removable(),
-            Keyword::Clone => PaletteChip::new("clone:").removable(),
-            Keyword::New => PaletteChip::new("new:").removable(),
-        });
+        let projects = self.projects.read(cx);
+        let chip = self.keyword.as_ref().map(|keyword| keyword.chip(projects));
         let tab = self.keyword.is_none().then(|| self.tab.index());
         let on_tab = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {
             palette.set_tab(Tab::ALL[index], cx)
@@ -942,5 +893,17 @@ mod tests {
             Some((Typed::Keyword(Keyword::Stash), "row"))
         );
         assert_eq!(Typed::parse("projects"), None);
+    }
+
+    #[test]
+    fn every_keyword_parses_from_its_own_prefix() {
+        for keyword in Keyword::TYPED {
+            let prefix = keyword.prefix();
+            assert_eq!(
+                Typed::parse(prefix),
+                Some((Typed::Keyword(keyword), "")),
+                "{prefix}"
+            );
+        }
     }
 }
