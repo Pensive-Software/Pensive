@@ -56,13 +56,19 @@ pub(crate) fn list_branches_unless_listed(projects: Entity<Projects>, cx: &mut A
     }
 }
 
-/// Automatic, then each of the project's branches, each set in the project.
-fn choices(scope: Scope, cx: &App) -> Vec<Choice<Option<SharedString>>> {
+/// The projects open, and the one `scope` is for, if any.
+pub(super) fn project_of(scope: Scope, cx: &App) -> (Option<&Projects>, Option<&Project>) {
     let projects = cx.try_global::<OpenProjects>().map(|open| open.0.read(cx));
     let project = match scope {
         Scope::Project(id) => projects.and_then(|projects| projects.project(ProjectId(id))),
         Scope::Everywhere => None,
     };
+    (projects, project)
+}
+
+/// Automatic, then each of the project's branches, each set in the project.
+fn choices(scope: Scope, cx: &App) -> Vec<Choice<Option<SharedString>>> {
+    let (projects, project) = project_of(scope, cx);
     let automatic = Choice::new(None, "Automatic");
     let note = projects
         .zip(project)

@@ -118,7 +118,7 @@ mod tests {
         default: None,
         control: Control::Folder {
             pick: Some,
-            unset: |_| "The user's cache".into(),
+            unset: |_, _| "The user's cache".into(),
         },
     };
 

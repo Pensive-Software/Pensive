@@ -6,6 +6,7 @@ mod command;
 mod commit;
 mod files;
 mod find;
+mod merge;
 mod parse;
 mod remote;
 mod repo_config;
@@ -21,8 +22,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, Restore,
-    Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, Repository,
+    Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -85,9 +86,13 @@ impl GitBackend for GitCli {
             .filter(|worktree| worktree.checked_out && worktree.path.is_dir())
             .collect();
         let git = self.at(&root, trust)?;
+        let remotes = git.git(&["remote"])?;
+        let remotes = String::from_utf8_lossy(&remotes);
         Ok(Repository {
             worktrees: worktrees(&git, listed)?,
-            branches: branches(&git)?,
+            branches: branches(&git, parse::BRANCHES)?,
+            remote_branches: branches(&git, parse::REMOTE_BRANCHES)?,
+            remotes: remotes.lines().map(|name| name.to_owned().into()).collect(),
             identity: identity(&git),
             root,
         })
@@ -165,6 +170,24 @@ impl GitBackend for GitCli {
         checkout::check_out(&self.writing(worktree, trust)?, checkout)
     }
 
+    fn add_worktree(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        folder: &Path,
+        checkout: &Checkout,
+    ) -> Result<PathBuf> {
+        checkout::add_worktree(&self.writing(worktree, trust)?, folder, checkout)
+    }
+
+    fn merge(&self, worktree: &Path, trust: Trust, branch: &str) -> Result<Merged> {
+        merge::merge(&self.writing(worktree, trust)?, branch)
+    }
+
+    fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        merge::abort(&self.writing(worktree, trust)?)
+    }
+
     fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
         stash::stash(&self.writing(worktree, trust)?, message)
     }
@@ -215,8 +238,10 @@ fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktr
         .collect())
 }
 
-fn branches(git: &Runner<'_>) -> Result<Vec<Branch>> {
-    Ok(parse::named_times(&git.git(parse::BRANCHES)?)
+/// The branches `list` gives. A remote's `HEAD` only points at one of them.
+fn branches(git: &Runner<'_>, list: &[&str]) -> Result<Vec<Branch>> {
+    Ok(parse::named_times(&git.git(list)?)
+        .filter(|(name, _)| !name.ends_with("/HEAD"))
         .map(|(name, last_commit)| Branch {
             name: name.into(),
             last_commit,
@@ -413,6 +438,150 @@ mod tests {
                 ("main".to_string(), at(1_100_000_000)),
                 ("old".to_string(), at(1_000_000_000))
             ]
+        );
+    }
+
+    #[test]
+    fn a_worktree_from_a_remote_branch_doesnt_track_it() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        repo.run(&["config", "remote.origin.url", "../remote.git"]);
+        repo.run(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]);
+        repo.run(&["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+        repo.run(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/feat",
+        ]);
+        let remote: Vec<_> = repo
+            .read()
+            .remote_branches
+            .into_iter()
+            .map(|it| it.name)
+            .collect();
+        assert_eq!(remote, ["origin/feat"]);
+
+        let checkout = Checkout::NewFrom {
+            branch: "feat".into(),
+            start: "origin/feat".into(),
+        };
+        let folder = repo.dir.path().join("feat");
+        GitCli::from_env()
+            .add_worktree(&repo.path(), Trust::Trusted, &folder, &checkout)
+            .unwrap();
+        let upstream = repo
+            .command()
+            .args(["rev-parse", "feat@{upstream}"])
+            .output();
+        assert!(
+            !upstream.unwrap().status.success(),
+            "feat tracks origin/feat"
+        );
+    }
+
+    /// Windows needs a privilege to make a symlink.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_added_through_a_symlink_is_where_git_lists_it() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        let real = repo.dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, repo.dir.path().join("link")).unwrap();
+        let folder = repo.dir.path().join("link/feat");
+        let added = GitCli::from_env()
+            .add_worktree(
+                &repo.path(),
+                Trust::Trusted,
+                &folder,
+                &Checkout::New("feat".into()),
+            )
+            .unwrap();
+        assert_eq!(repo.read().checked_out("feat"), Some(added.as_path()));
+    }
+
+    #[test]
+    fn a_full_folder_is_refused_before_git_makes_the_branch() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        let folder = repo.dir.path().join("full");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("left-behind"), "").unwrap();
+        let new = Checkout::New("feat".into());
+        let added = GitCli::from_env().add_worktree(&repo.path(), Trust::Trusted, &folder, &new);
+        assert!(added.is_err());
+        assert!(
+            repo.read()
+                .branches
+                .iter()
+                .all(|branch| branch.name != "feat")
+        );
+    }
+
+    #[test]
+    fn a_merge_stopped_on_a_conflict_is_aborted_or_finished_by_a_commit() {
+        let repo = Repo::new();
+        repo.write("a.rs", "a\n");
+        repo.commit_all("first");
+        repo.run(&["checkout", "-q", "-b", "side"]);
+        repo.write("a.rs", "side\n");
+        repo.commit_all("on side");
+        repo.run(&["checkout", "-q", "main"]);
+        repo.write("a.rs", "main\n");
+        repo.commit_all("on main");
+        let (cli, path) = (GitCli::from_env(), repo.path());
+        let merge = || cli.merge(&path, Trust::Trusted, "side").unwrap();
+
+        assert_eq!(merge(), Merged::Conflicted);
+        let changes = repo.changes();
+        let merging = changes.merging.as_ref().unwrap();
+        assert_eq!(merging.from, "side");
+        assert_eq!(merging.message, "Merge branch 'side'");
+        assert_eq!(changes.conflicted_count(), 1);
+        assert!(
+            cli.merge(&path, Trust::Trusted, "side").is_err(),
+            "merged again with a merge left to finish"
+        );
+        cli.abort_merge(&path, Trust::Trusted).unwrap();
+        assert_eq!(repo.changes().merging, None);
+        assert_eq!(fs::read_to_string(path.join("a.rs")).unwrap(), "main\n");
+
+        assert_eq!(merge(), Merged::Conflicted);
+        repo.write("a.rs", "both\n");
+        repo.set_staged(&[PathBuf::from("a.rs")], true).unwrap();
+        cli.commit(&path, Trust::Trusted, "Merge branch 'side'")
+            .unwrap();
+        assert_eq!(repo.changes().merging, None);
+        assert_eq!(repo.rev_parse("HEAD^2"), repo.rev_parse("side"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_a_hook_refuses_fails_with_what_the_hook_said() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let repo = Repo::new();
+        repo.write("a.rs", "a\n");
+        repo.commit_all("first");
+        repo.run(&["checkout", "-q", "-b", "side"]);
+        repo.write("b.rs", "b\n");
+        repo.commit_all("on side");
+        repo.run(&["checkout", "-q", "main"]);
+        repo.write("c.rs", "c\n");
+        repo.commit_all("on main");
+        let hook = repo.path().join(".git/hooks/pre-merge-commit");
+        fs::write(&hook, "#!/bin/sh\necho refused by the hook >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let error = GitCli::from_env()
+            .merge(&repo.path(), Trust::Trusted, "side")
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("refused by the hook"),
+            "{error:#}"
         );
     }
 

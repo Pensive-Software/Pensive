@@ -602,6 +602,25 @@ impl Pensive {
                 project,
                 ref checkout,
             } => self.check_out(project, checkout.clone(), window, cx),
+            PaletteEvent::AddWorktree {
+                project,
+                ref folder,
+                ref checkout,
+                new_window,
+            } => {
+                let (folder, checkout) = (folder.clone(), checkout.clone());
+                self.add_worktree(project, folder, checkout, new_window, window, cx)
+            }
+            PaletteEvent::Merge {
+                project,
+                ref branch,
+            } => {
+                let branch = branch.clone();
+                self.in_worktree_shown(project, window, cx, |view, _, cx| view.merge(branch, cx))
+            }
+            PaletteEvent::AbortMerge => {
+                self.close_palette_for(window, cx, |view, _, cx| view.abort_merge(cx))
+            }
             PaletteEvent::Commit => {
                 self.close_palette_for(window, cx, ProjectView::focus_commit_message)
             }
@@ -626,6 +645,20 @@ impl Pensive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.in_worktree_shown(project, window, cx, |view, _, cx| {
+            view.check_out(checkout, cx)
+        });
+    }
+
+    /// Closes the palette and runs `change` on the worktree shown, or on `project`'s main worktree,
+    /// which it shows, when another project is shown.
+    fn in_worktree_shown(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ProjectView, &mut Window, &mut Context<ProjectView>),
+    ) {
         match self.shown_worktree(cx) {
             Some((shown, worktree)) if shown == project => {
                 let worktree = worktree.to_path_buf();
@@ -633,7 +666,55 @@ impl Pensive {
             }
             _ => self.show_project(project, window, cx),
         }
-        self.close_palette_for(window, cx, |view, _, cx| view.check_out(checkout, cx));
+        self.close_palette_for(window, cx, change);
+    }
+
+    /// Checks out a branch in a new worktree of `project` at `folder`, a new branch starting where
+    /// the worktree shown is, then shows it here or in a new window. An untrusted repository asks
+    /// for trust first, since Git runs its hooks.
+    fn add_worktree(
+        &mut self,
+        project: ProjectId,
+        folder: PathBuf,
+        checkout: Checkout,
+        new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_palette(window, cx);
+        let projects = self.projects.read(cx);
+        if projects.trusts(project) != Some(true) {
+            self.ask_trust(window, cx);
+            return;
+        }
+        let from = match self.shown_worktree(cx) {
+            Some((shown, worktree)) if shown == project => worktree.to_path_buf(),
+            _ => match projects.project(project) {
+                Some(project) => project.repository.root.clone(),
+                None => return,
+            },
+        };
+        let added = self.projects.update(cx, |projects, cx| {
+            projects.add_worktree(project, &from, folder, checkout, cx)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(added) = added.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| match new_window {
+                true => open_beside(
+                    window,
+                    this.projects.clone(),
+                    Some(project),
+                    Some(added),
+                    false,
+                    cx,
+                ),
+                false => this.show_worktree(project, added, window, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Whether this is the window's own view rather than one inside a mock.

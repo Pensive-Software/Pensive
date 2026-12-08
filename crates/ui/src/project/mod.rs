@@ -13,6 +13,7 @@ mod mocks;
 mod side_panel;
 mod stash;
 mod tree;
+pub(crate) mod worktree_folder;
 
 use std::{
     collections::HashMap,
@@ -27,8 +28,8 @@ use gpui::{
     Subscription, Task, Window, actions, deferred, div, prelude::*,
 };
 use model::{
-    Changes, Checkout, FileChange, FileKey, Load, Notice, Origin, ProjectId, Projects, Source,
-    Staging, WorktreeFiles,
+    Changes, Checkout, FileChange, FileKey, Load, Merged, Notice, Notices, Origin, ProjectId,
+    Projects, Severity, Source, Staging, WorktreeFiles,
 };
 use settings::Scope;
 use strum::VariantArray;
@@ -622,15 +623,24 @@ impl ProjectView {
         if self.is_running(Control::Commit) {
             return;
         }
-        if self.changes(cx).staged_count() == 0 {
-            return self.show_notice(Control::Commit, Notice::hint("Stage a file to commit"), cx);
+        let changes = self.changes(cx);
+        if !changes.can_commit() {
+            let hint = match changes.conflicted_count() {
+                0 => "Stage a file to commit",
+                _ => "Resolve the conflicts first",
+            };
+            return self.show_notice(Control::Commit, Notice::hint(hint), cx);
         }
-        let message = self.message.read(cx).text().to_string();
-        if message.trim().is_empty() {
-            window.focus(&self.message.focus_handle(cx), cx);
-            let notice = Notice::hint("Write a commit message first");
-            return self.show_notice(Control::Commit, notice, cx);
-        }
+        let typed = self.message.read(cx).text().to_string();
+        let message = match &changes.merging {
+            _ if !typed.trim().is_empty() => typed,
+            Some(merging) => merging.message.to_string(),
+            None => {
+                window.focus(&self.message.focus_handle(cx), cx);
+                let notice = Notice::hint("Write a commit message first");
+                return self.show_notice(Control::Commit, notice, cx);
+            }
+        };
         self.run_git(
             Control::Commit,
             |projects, worktree, cx| projects.commit(worktree, message, cx),
@@ -739,6 +749,77 @@ impl ProjectView {
                 })
                 .ok();
             }
+        })
+        .detach();
+    }
+
+    /// Merges `branch` into the worktree's. Stopping on conflicts leaves them to resolve, with
+    /// Git's message for the merge in place of an empty commit message.
+    pub(crate) fn merge(&mut self, branch: SharedString, cx: &mut Context<Self>) {
+        if !self.trusted_or_ask(cx) {
+            return;
+        }
+        let worktree = self.worktree.clone();
+        let merge = self
+            .projects
+            .update(cx, |projects, cx| projects.merge(&worktree, branch, cx));
+        cx.spawn(async move |this, cx| {
+            if merge.await.ok() != Some(Merged::Conflicted) {
+                return;
+            }
+            this.update(cx, |this, cx| this.merge_stopped(cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Says how many conflicts the merge stopped on, and offers Git's message to commit it with.
+    pub(crate) fn merge_stopped(&mut self, cx: &mut Context<Self>) {
+        let changes = self.changes(cx);
+        let Some(merging) = changes.merging.clone() else {
+            return;
+        };
+        let conflicts = changes.conflicted_count();
+        Notices::post(
+            Notice {
+                severity: Severity::Warning,
+                origin: Origin::Git,
+                title: match conflicts {
+                    1 => "Merge stopped on 1 conflict".into(),
+                    conflicts => format!("Merge stopped on {conflicts} conflicts").into(),
+                },
+                detail: Some("Fix the conflicted files, then commit".into()),
+            },
+            cx,
+        );
+        self.message.update(cx, |message, cx| {
+            if message.text().is_empty() {
+                message.set_text(merging.message.to_string(), cx);
+            }
+        });
+    }
+
+    /// Puts the worktree back as it was before the merge left to finish.
+    pub(crate) fn abort_merge(&mut self, cx: &mut Context<Self>) {
+        if !self.trusted_or_ask(cx) {
+            return;
+        }
+        let worktree = self.worktree.clone();
+        let merge_message = self.changes(cx).merging.clone().map(|it| it.message);
+        let abort = self
+            .projects
+            .update(cx, |projects, cx| projects.abort_merge(&worktree, cx));
+        cx.spawn(async move |this, cx| {
+            if abort.await.is_err() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.message.update(cx, |message, cx| {
+                    if Some(message.text()) == merge_message.as_ref() {
+                        message.set_text("", cx);
+                    }
+                })
+            })
+            .ok();
         })
         .detach();
     }

@@ -1,10 +1,10 @@
 //! One setting: its key in the file, what the palette and settings window show for it, and how
 //! its value is read and changed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, SharedString, UpdateGlobal, Window};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned, de::Error as _};
 
 use crate::{Scope, Settings};
 
@@ -78,12 +78,39 @@ pub enum Control<T: 'static> {
     /// Ordered choices stepped through one at a time, stopping at either end.
     Stepper(fn(Scope, &App) -> Vec<Choice<T>>),
     /// A folder, picked with the system's folder dialog. `pick` makes the value for the folder
-    /// picked, and `unset` names what the default stands for, such as the folder it falls back
-    /// to. The file can hold any value of the setting's type.
+    /// picked, and `unset` names what the default stands for in a scope, such as the folder it
+    /// falls back to. The file can hold any value of the setting's type.
     Folder {
         pick: fn(PathBuf) -> T,
-        unset: fn(&App) -> SharedString,
+        unset: fn(Scope, &App) -> SharedString,
     },
+}
+
+/// The value of a [`Control::Folder`] setting: an absolute path, since a relative one would depend
+/// on where Pensive was started.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Folder(PathBuf);
+
+impl Folder {
+    /// For [`Control::Folder`]'s `pick`, which the system's dialog gives an absolute path.
+    pub fn picked(path: PathBuf) -> Option<Self> {
+        Some(Self(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Folder {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let path = PathBuf::deserialize(deserializer)?;
+        if !path.is_absolute() {
+            return Err(D::Error::custom("it must be an absolute path"));
+        }
+        Ok(Self(path))
+    }
 }
 
 impl Control<bool> {
@@ -257,7 +284,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
         if let Control::Folder { unset, .. } = self.control
             && *value == self.default
         {
-            return unset(cx);
+            return unset(scope, cx);
         }
         match self
             .choices(scope, cx)
@@ -752,7 +779,7 @@ mod tests {
         default: None,
         control: Control::Folder {
             pick: Some,
-            unset: |_| "The user's cache".into(),
+            unset: |_, _| "The user's cache".into(),
         },
     };
 
