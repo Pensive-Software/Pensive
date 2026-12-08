@@ -211,8 +211,8 @@ mod tests {
         Repository {
             root: root.into(),
             worktrees: Vec::new(),
-            branches: Vec::new(),
             identity,
+            ..Repository::default()
         }
     }
 

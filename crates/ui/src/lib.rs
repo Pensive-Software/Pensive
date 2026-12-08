@@ -45,8 +45,9 @@ pub use root::{Pensive, open_window};
 /// uses one width, so switching between them reads as a change of view rather than a new place.
 const PANEL: Dp = dp(280.);
 
-/// Where Git's settings are listed: a project's base branch, and where new repositories go.
-pub(crate) static GIT: Category = Category::new("Git", "Branches and repositories");
+/// Where Git's settings are listed: a project's base branch and worktrees, and where new
+/// repositories go.
+pub(crate) static GIT: Category = Category::new("Git", "Branches, worktrees and repositories");
 
 /// Binds every view's keys and declares the views' settings.
 pub fn init(cx: &mut App) {
@@ -74,6 +75,7 @@ fn declare_settings(cx: &mut App) {
     editor::declare_settings(cx);
     project::files_options::declare_settings(cx);
     project::base_branch::declare_settings(cx);
+    project::worktree_folder::declare_settings(cx);
     projects_folder::declare_settings(cx);
     smooth_scroll::declare_settings(cx);
 }

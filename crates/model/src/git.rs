@@ -99,6 +99,55 @@ pub trait GitBackend: Send + Sync + Debug {
     /// Makes an empty repository at `path`, making the folders above it. Refuses a `path` that
     /// already has files in it, so it never takes over a folder that's in use.
     fn init(&self, path: &Path) -> Result<()>;
+
+    /// Adds a worktree at `folder` with a branch checked out, as [`Self::check_out`] would in
+    /// `worktree`, and returns its path as the repository lists it, which resolves any symlink in
+    /// `folder`. It's refused, creating no branch, when `folder` has files in it, and when the
+    /// branch is checked out in another worktree.
+    fn add_worktree(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        folder: &Path,
+        checkout: &Checkout,
+    ) -> Result<PathBuf>;
+
+    /// Merges the local or remote branch `branch` into the worktree's, committing the merge with
+    /// Git's message unless it stops on conflicts, which it leaves to resolve. Git refuses when
+    /// uncommitted changes would be overwritten, and while a merge is left to finish.
+    fn merge(&self, worktree: &Path, trust: Trust, branch: &str) -> Result<Merged>;
+
+    /// Puts the worktree back as it was before the merge left to finish. Fails with none.
+    fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()>;
+
+    /// Sets aside every uncommitted change in the worktree, untracked files too but not ignored
+    /// ones, as a stash with `message`, and leaves nothing uncommitted. Fails when there's nothing
+    /// to stash, and while a conflict is left to resolve.
+    fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()>;
+
+    /// Brings back the stash at `sha`, with its staged files staged again when nothing is staged
+    /// and Git can do that. A conflict leaves its files to resolve and keeps the stash, even when
+    /// popping. Fails when there's no such stash, and when the stash would overwrite uncommitted
+    /// changes, which Git may refuse partway through.
+    fn restore_stash(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        sha: &str,
+        restore: Restore,
+    ) -> Result<Restored>;
+
+    /// Deletes the stash at `sha` without bringing it back.
+    fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()>;
+}
+
+/// How a merge went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Merged {
+    /// Committed, or there was nothing to merge.
+    Done,
+    /// Stopped on conflicts, with the merge left to finish.
+    Conflicted,
 }
 
 /// The branch to check out.
@@ -107,10 +156,41 @@ pub enum Checkout {
     Existing(SharedString),
     /// Starts where the worktree is.
     New(SharedString),
+    /// Starts at `start`, a local or remote branch, without tracking it.
+    NewFrom {
+        branch: SharedString,
+        start: SharedString,
+    },
+}
+
+impl Checkout {
+    /// The local branch checked out.
+    pub fn branch(&self) -> &SharedString {
+        match self {
+            Self::Existing(branch) | Self::New(branch) | Self::NewFrom { branch, .. } => branch,
+        }
+    }
+}
+
+/// What happens to a stash once it's brought back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restore {
+    /// Drops it.
+    Pop,
+    /// Keeps it.
+    Apply,
+}
+
+/// How a stash came back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restored {
+    Clean,
+    /// With files left to resolve, and the stash kept.
+    Conflicted,
 }
 
 /// A repository as Git reports it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Repository {
     /// The first folder `git worktree list` gives: the main worktree, or the repository itself
     /// when it's bare.
@@ -118,6 +198,10 @@ pub struct Repository {
     /// The worktrees that are checked out, the main one first.
     pub worktrees: Vec<Worktree>,
     pub branches: Vec<Branch>,
+    /// The branches fetched from remotes, each named `remote/branch`.
+    pub remote_branches: Vec<Branch>,
+    /// The remotes' names, such as `origin`.
+    pub remotes: Vec<SharedString>,
     pub identity: Identity,
 }
 
@@ -131,6 +215,54 @@ impl Repository {
             .filter(|worktree| path.starts_with(worktree))
             .max_by_key(|worktree| worktree.components().count())
             .unwrap_or(&self.root)
+    }
+
+    /// The worktree with the branch `name` checked out, if any.
+    pub fn checked_out(&self, name: &str) -> Option<&Path> {
+        let mut worktrees = self.worktrees.iter();
+        let holding = worktrees.find(|worktree| worktree.branch.as_deref() == Some(name));
+        holding.map(|worktree| worktree.path.as_path())
+    }
+
+    /// The local branch the remote branch `remote_branch` copies: its name after the remote's.
+    /// A remote's name can have a `/` in it, so the longest that fits wins.
+    pub fn local_name<'a>(&self, remote_branch: &'a str) -> Option<&'a str> {
+        let remotes = self.remotes.iter();
+        let local = remotes.filter_map(|remote| {
+            let rest = remote_branch.strip_prefix(remote.as_ref())?;
+            rest.strip_prefix('/')
+        });
+        local.min_by_key(|local| local.len())
+    }
+
+    /// Where new work from the base branch `name` starts: the newest of the local branch and its
+    /// copies on `remote`, the upstream's when there is one, and on `origin`, since any of them
+    /// may be ahead.
+    pub fn base_start(&self, name: &str, remote: Option<&str>) -> Option<SharedString> {
+        let remote = remote.unwrap_or("origin");
+        let copies = [format!("{remote}/{name}"), format!("origin/{name}")];
+        let local = self.branches.iter().filter(|branch| branch.name == name);
+        let remote = self.remote_branches.iter();
+        let copies = remote.filter(|branch| copies.contains(&branch.name.to_string()));
+        local
+            .chain(copies)
+            .max_by_key(|branch| branch.last_commit)
+            .map(|branch| branch.name.clone())
+    }
+
+    /// Where a new worktree for `branch` goes: in `parent`, or else in a folder beside the
+    /// repository named after it. A `/` in the branch's name would make a folder in a folder.
+    pub fn worktree_folder(&self, branch: &str, parent: Option<&Path>) -> PathBuf {
+        let parent = parent.map_or_else(
+            || {
+                let name = self.root.file_name().unwrap_or(self.root.as_os_str());
+                let mut name = name.to_os_string();
+                name.push("-worktrees");
+                self.root.with_file_name(name)
+            },
+            Path::to_path_buf,
+        );
+        parent.join(branch.replace('/', "-"))
     }
 }
 
@@ -199,8 +331,7 @@ mod tests {
                 worktree("/code/app/.worktrees/fix"),
                 worktree("/code/app-wt/feature"),
             ],
-            branches: Vec::new(),
-            identity: Identity::default(),
+            ..Repository::default()
         };
         for (picked, worktree) in [
             ("/code/app/src", "/code/app"),
@@ -211,5 +342,52 @@ mod tests {
             let found = repository.worktree_containing(Path::new(picked));
             assert_eq!(found, Path::new(worktree), "{picked}");
         }
+    }
+
+    #[test]
+    fn new_work_on_the_base_starts_from_its_newest_copy() {
+        let branch = |name: &str, seconds| Branch {
+            name: name.to_string().into(),
+            last_commit: std::time::SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_secs(seconds),
+        };
+        let repository = Repository {
+            branches: vec![branch("main", 20), branch("dev", 10)],
+            remote_branches: vec![branch("origin/main", 30), branch("fork/main", 40)],
+            ..Repository::default()
+        };
+        let start = |name, remote| repository.base_start(name, remote);
+        assert_eq!(start("main", None).as_deref(), Some("origin/main"));
+        assert_eq!(start("main", Some("fork")).as_deref(), Some("fork/main"));
+        assert_eq!(start("dev", None).as_deref(), Some("dev"));
+        assert_eq!(start("gone", None), None);
+    }
+
+    #[test]
+    fn a_remote_branch_copies_the_branch_named_after_its_remote() {
+        let repository = Repository {
+            remotes: vec!["origin".into(), "team".into(), "team/ui".into()],
+            ..Repository::default()
+        };
+        assert_eq!(repository.local_name("origin/fix/crash"), Some("fix/crash"));
+        assert_eq!(repository.local_name("team/ui/fix"), Some("fix"));
+        assert_eq!(repository.local_name("team/fix"), Some("fix"));
+        assert_eq!(repository.local_name("gone/fix"), None);
+    }
+
+    #[test]
+    fn a_new_worktree_goes_beside_the_repository_unless_told_where() {
+        let repository = Repository {
+            root: "/code/app".into(),
+            ..Repository::default()
+        };
+        assert_eq!(
+            repository.worktree_folder("fix/crash", None),
+            Path::new("/code/app-worktrees/fix-crash")
+        );
+        assert_eq!(
+            repository.worktree_folder("fix/crash", Some(Path::new("/worktrees"))),
+            Path::new("/worktrees/fix-crash")
+        );
     }
 }
