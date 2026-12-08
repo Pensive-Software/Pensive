@@ -53,7 +53,7 @@ impl FreeBranch<'_> {
 }
 
 pub(super) fn results(query: &Query) -> Results {
-    let Some(project) = query.current.and_then(|id| query.projects.project(id)) else {
+    let Some(project) = query.current().and_then(|id| query.projects.project(id)) else {
         return Results {
             empty: Some((
                 "No project is open".into(),

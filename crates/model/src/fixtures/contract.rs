@@ -11,8 +11,8 @@ use text::{Rope, SourceId, SourceStamp, TextSnapshot};
 
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
-    FileVersions, GitBackend, LanguageServerBackend, RecentBackend, RecentProject, SessionFile,
-    Source, Staging, Started, TokenRole, TomlFile, Trust, Version,
+    FileVersions, GitBackend, LanguageServerBackend, RecentBackend, RecentProject, Restore,
+    Restored, SessionFile, Source, Staging, Started, TokenRole, TomlFile, Trust, Version,
 };
 use Trust::{Restricted, Trusted};
 
@@ -20,7 +20,8 @@ use Trust::{Restricted, Trusted};
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
 /// is one. Its repository needs a remote to push to. The checks write a file, change what's
-/// staged, commit, push, create and switch branches, and add worktrees beside the repository.
+/// staged, stash, commit, push, create and switch branches, and add worktrees beside the
+/// repository.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     every_worktree_reads_the_project_id(backend, worktree);
@@ -32,6 +33,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     a_restricted_repository_is_only_read(backend, worktree);
     staging_shows_in_the_changes(backend, worktree);
     files_are_what_is_on_disk(backend, worktree);
+    stashed_work_comes_back_as_it_was(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
@@ -367,6 +369,20 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
                 .add_worktree(worktree, Restricted, &before.2.join("restricted"), &branch)
                 .map(drop),
         ),
+        (
+            "stashing",
+            backend.stash(worktree, Restricted, "Restricted"),
+        ),
+        (
+            "restoring a stash",
+            backend
+                .restore_stash(worktree, Restricted, "HEAD", Restore::Apply)
+                .map(drop),
+        ),
+        (
+            "dropping a stash",
+            backend.drop_stash(worktree, Restricted, "HEAD"),
+        ),
     ];
     for (call, result) in refused {
         assert!(
@@ -403,6 +419,83 @@ fn staging_shows_in_the_changes(backend: &dyn GitBackend, worktree: &Path) {
     let first = uncommitted.first().expect("a file is uncommitted").clone();
     let uncommitted = set_staged(std::slice::from_ref(&first), true);
     assert_staged(&uncommitted, |file| file.path == first.path);
+}
+
+/// A stash leaves nothing uncommitted, every file as committed, and is listed first, on the
+/// worktree's branch. Applying it brings every file back as it was, staged or not, and keeps it,
+/// and applying it again over those files is refused, as is applying it once dropped. Popping
+/// drops it. Stashing nothing is refused, and so is stashing while a conflict is left to resolve.
+fn stashed_work_comes_back_as_it_was(backend: &dyn GitBackend, worktree: &Path) {
+    let read = || backend.changes(worktree, Trusted, 0, None).unwrap();
+    let files = |changes: &Changes| -> Vec<_> {
+        let files = changes.uncommitted.iter();
+        let file = |file: &FileChange| {
+            let text = backend.read_file(worktree, &file.path).unwrap();
+            (file.path.clone(), file.status(), file.staging(), text)
+        };
+        files.map(file).collect()
+    };
+    let before = read();
+    let committed: Vec<_> = before
+        .uncommitted
+        .iter()
+        .map(|file| {
+            let key = FileKey {
+                source: Source::Uncommitted,
+                path: file.path.clone(),
+            };
+            let versions = backend.versions(worktree, Trusted, &key, None).unwrap();
+            (file.path.clone(), versions.old)
+        })
+        .collect();
+    let conflicted = before
+        .uncommitted
+        .iter()
+        .any(|file| file.status() == FileStatus::Conflicted);
+    let stashed = backend.stash(worktree, Trusted, "Stashed by the contract");
+    if conflicted {
+        assert!(stashed.is_err(), "stashed with a conflict left");
+        assert_eq!(files(&read()), files(&before));
+        return;
+    }
+    stashed.unwrap();
+    let after = read();
+    assert_eq!(files(&after), [], "files left uncommitted");
+    let read_now = committed.iter().map(|(path, _)| {
+        let version = backend.read_file(worktree, path).unwrap();
+        (path.clone(), version)
+    });
+    assert_eq!(
+        read_now.collect::<Vec<_>>(),
+        committed,
+        "files left changed"
+    );
+    assert_eq!(after.stashes.len(), before.stashes.len() + 1);
+    let stash = after.stashes[0].clone();
+    assert_eq!(stash.message, "Stashed by the contract");
+    let repository = backend.repository(worktree, Trusted).unwrap();
+    assert_eq!(stash.branch, repository.worktrees[0].branch);
+    assert!(
+        backend.stash(worktree, Trusted, "Nothing").is_err(),
+        "stashed nothing"
+    );
+
+    let apply = |restore| backend.restore_stash(worktree, Trusted, &stash.sha, restore);
+    assert_eq!(apply(Restore::Apply).unwrap(), Restored::Clean);
+    assert_eq!(files(&read()), files(&before));
+    assert_eq!(read().stashes[0], stash, "applying dropped the stash");
+    assert!(apply(Restore::Pop).is_err(), "overwrote uncommitted files");
+    assert_eq!(files(&read()), files(&before));
+    backend.drop_stash(worktree, Trusted, &stash.sha).unwrap();
+    assert!(apply(Restore::Apply).is_err(), "applied a dropped stash");
+
+    backend.stash(worktree, Trusted, "Popped").unwrap();
+    let popped = read().stashes[0].sha.clone();
+    let pop = backend.restore_stash(worktree, Trusted, &popped, Restore::Pop);
+    assert_eq!(pop.unwrap(), Restored::Clean);
+    let after = read();
+    assert_eq!(files(&after), files(&before));
+    assert_eq!(after.stashes, before.stashes, "popping kept the stash");
 }
 
 /// A commit takes the staged file and leaves the others uncommitted. It's refused with nothing

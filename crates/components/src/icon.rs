@@ -11,6 +11,7 @@ use theme::{ActiveTheme, Dp, IconSize};
 #[strum(serialize_all = "kebab-case")]
 pub enum IconName {
     Archive,
+    ArchiveRestore,
     ArrowDown,
     ArrowDownToLine,
     ArrowUp,
@@ -67,6 +68,8 @@ pub enum IconName {
     Settings,
     ShieldOff,
     Square,
+    #[strum(serialize = "trash-2")]
+    Trash2,
     TriangleAlert,
     WindowClose,
     WindowMaximize,

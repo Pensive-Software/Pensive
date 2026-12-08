@@ -55,6 +55,7 @@ actions!(
         OpenSettings,
         OpenFolder,
         SwitchBranch,
+        ShowStashes,
         ZoomIn,
         ZoomOut,
         ResetZoom,
@@ -301,9 +302,8 @@ impl Pensive {
             }
         };
         let tab = tab.unwrap_or_else(|| OPEN_ON.get(cx));
-        let shown = self
-            .shown_worktree(cx)
-            .map(|(project, worktree)| (project, worktree.to_path_buf()));
+        let shown = self.shown_worktree(cx);
+        let shown = shown.map(|(project, worktree)| (project, worktree.to_path_buf()));
         self.palette
             .update(cx, |palette, cx| palette.reset(shown, tab, overlay, cx));
         window.focus(&self.palette.focus_handle(cx), cx);
@@ -519,6 +519,19 @@ impl Pensive {
         cx.notify();
     }
 
+    /// Closes the palette, then has the project shown do `act`.
+    fn close_palette_for(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut ProjectView, &mut Window, &mut Context<ProjectView>),
+    ) {
+        self.close_palette(window, cx);
+        if let Some(view) = self.project_view() {
+            view.update(cx, |view, cx| act(view, window, cx));
+        }
+    }
+
     /// Focuses what the window shows: Settings, the project, or the landing screen's palette.
     fn focus_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.asking_trust(cx).is_some() {
@@ -592,16 +605,15 @@ impl Pensive {
                 self.add_worktree(project, folder, checkout, new_window, window, cx)
             }
             PaletteEvent::Commit => {
-                self.close_palette(window, cx);
-                if let Some(view) = self.project_view() {
-                    view.update(cx, |view, cx| view.focus_commit_message(window, cx));
-                }
+                self.close_palette_for(window, cx, ProjectView::focus_commit_message)
             }
             PaletteEvent::Sync(control) => {
-                self.close_palette(window, cx);
-                if let Some(view) = self.project_view() {
-                    view.update(cx, |view, cx| view.sync(control, cx));
-                }
+                self.close_palette_for(window, cx, |view, _, cx| view.sync(control, cx))
+            }
+            PaletteEvent::Stash => self.close_palette_for(window, cx, |view, _, cx| view.stash(cx)),
+            PaletteEvent::Stashed(verb, ref sha) => {
+                let sha = sha.clone();
+                self.close_palette_for(window, cx, |view, _, cx| view.use_stash(verb, sha, cx))
             }
             PaletteEvent::Dismiss => self.close_palette(window, cx),
         }
@@ -623,10 +635,7 @@ impl Pensive {
             }
             _ => self.show_project(project, window, cx),
         }
-        self.close_palette(window, cx);
-        if let Some(view) = self.project_view() {
-            view.update(cx, |view, cx| view.check_out(checkout, cx));
-        }
+        self.close_palette_for(window, cx, |view, _, cx| view.check_out(checkout, cx));
     }
 
     /// Checks out a branch in a new worktree of `project` at `folder`, a new branch starting where
@@ -924,6 +933,9 @@ impl Render for Pensive {
             .on_action(
                 cx.listener(|pensive, _: &OpenFolder, window, cx| pensive.open_folder(window, cx)),
             )
+            .on_action(cx.listener(|pensive, _: &ShowStashes, window, cx| {
+                pensive.open_palette_scoped(Keyword::Stash, window, cx)
+            }))
             .on_action(cx.listener(|pensive, _: &SwitchBranch, window, cx| {
                 pensive.open_palette_scoped(Keyword::Branch, window, cx)
             }))

@@ -10,6 +10,7 @@ mod parse;
 mod remote;
 mod repo_config;
 mod staging;
+mod stash;
 
 use std::{
     collections::HashMap,
@@ -20,8 +21,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, TomlFile,
-    Trust, Version, Worktree, WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Repository, Restore,
+    Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -176,6 +177,24 @@ impl GitBackend for GitCli {
         checkout: &Checkout,
     ) -> Result<PathBuf> {
         checkout::add_worktree(&self.writing(worktree, trust)?, folder, checkout)
+    }
+
+    fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
+        stash::stash(&self.writing(worktree, trust)?, message)
+    }
+
+    fn restore_stash(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        sha: &str,
+        restore: Restore,
+    ) -> Result<Restored> {
+        stash::restore(&self.writing(worktree, trust)?, sha, restore)
+    }
+
+    fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()> {
+        stash::drop_stash(&self.writing(worktree, trust)?, sha)
     }
 }
 
@@ -1015,6 +1034,52 @@ mod tests {
         repo.run(&["mv", "renamed.rs", "moved.rs"]);
         repo.write("moved.rs", "four\nfive\nsix\nseven\n");
         model::fixtures::contract::git(&GitCli::from_env(), &repo.path());
+    }
+
+    #[test]
+    fn a_pop_that_conflicts_leaves_the_conflict_and_keeps_the_stash() {
+        let repo = Repo::new();
+        repo.write("file", "base\n");
+        repo.commit_all("base");
+        repo.write("file", "staged\n");
+        repo.run(&["add", "file"]);
+        let git = GitCli::from_env();
+        git.stash(&repo.path(), Trust::Trusted, "staged").unwrap();
+        repo.write("file", "committed\n");
+        repo.commit_all("committed");
+        let sha = repo.changes().stashes[0].sha.clone();
+
+        let popped = git.restore_stash(&repo.path(), Trust::Trusted, &sha, Restore::Pop);
+        assert_eq!(popped.unwrap(), Restored::Conflicted);
+        let changes = repo.changes();
+        assert_eq!(changes.uncommitted[0].status(), FileStatus::Conflicted);
+        assert_eq!(changes.stashes[0].sha, sha);
+    }
+
+    #[test]
+    fn a_pop_leaves_what_is_staged_staged() {
+        let repo = Repo::new();
+        repo.write("stashed", "base\n");
+        repo.write("staged", "base\n");
+        repo.commit_all("base");
+        repo.write("stashed", "stashed\n");
+        repo.run(&["add", "stashed"]);
+        let git = GitCli::from_env();
+        git.stash(&repo.path(), Trust::Trusted, "stashed").unwrap();
+        repo.write("staged", "staged\n");
+        repo.run(&["add", "staged"]);
+        let sha = repo.changes().stashes[0].sha.clone();
+
+        let popped = git.restore_stash(&repo.path(), Trust::Trusted, &sha, Restore::Pop);
+        assert_eq!(popped.unwrap(), Restored::Clean);
+        let changes = repo.changes();
+        let staging = |path: &str| {
+            let mut files = changes.uncommitted.iter();
+            let file = files.find(|file| file.path == Path::new(path)).unwrap();
+            file.staging()
+        };
+        assert_eq!(staging("staged"), Staging::Staged);
+        assert_eq!(staging("stashed"), Staging::Unstaged);
     }
 
     #[test]

@@ -138,6 +138,7 @@ impl WorktreeSamples {
             uncommitted: changes(self.uncommitted),
             commits: commits(self.commits),
             earlier: commits(self.earlier),
+            stashes: Vec::new(),
         }
     }
 }

@@ -115,7 +115,17 @@ pub(crate) fn commands(
                     "Stash changes",
                     None,
                     "Git",
-                    Action::NotWired("Stash"),
+                    Action::Stash,
+                ),
+            ),
+            (
+                Listed::Tab,
+                command(
+                    IconName::ArchiveRestore,
+                    "Restore stash…",
+                    None,
+                    "Git",
+                    Action::Narrow(Keyword::Stash),
                 ),
             ),
             (

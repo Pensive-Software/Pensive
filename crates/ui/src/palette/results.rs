@@ -21,10 +21,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Everything the results depend on.
 pub(crate) struct Query<'a> {
     pub projects: &'a Projects,
-    /// The project open in this window, if any.
-    pub current: Option<ProjectId>,
-    /// The worktree this window shows, if any.
-    pub worktree: Option<&'a Path>,
+    /// The project open in this window, and the worktree of it shown.
+    pub shown: Option<(ProjectId, &'a Path)>,
     /// The folder the current project's new worktrees go in, when one is picked.
     pub worktree_parent: Option<&'a Path>,
     /// For paths, written from the home folder.
@@ -40,28 +38,25 @@ pub(crate) struct Query<'a> {
 }
 
 impl Query<'_> {
+    /// The project open in this window, if any.
+    pub fn current(&self) -> Option<ProjectId> {
+        self.shown.map(|(project, _)| project)
+    }
+
     /// The keys bound to `action`, or none when nothing binds it.
     pub fn keys(&self, action: &dyn gpui::Action) -> Option<SharedString> {
         crate::shortcut::shortcut_in(self.keymap, action)
     }
 
-    /// The worktree this window shows, or else the current project's root.
+    /// The worktree this window shows, if any.
     pub fn shown_worktree(&self) -> Option<&Path> {
-        let root = || {
-            Some(
-                self.projects
-                    .project(self.current?)?
-                    .repository
-                    .root
-                    .as_path(),
-            )
-        };
-        self.worktree.or_else(root)
+        self.shown.map(|(_, worktree)| worktree)
     }
 
     /// The branch checked out in the worktree this window shows.
     pub fn branch(&self) -> Option<&SharedString> {
-        self.projects.branch(self.current?, self.shown_worktree()?)
+        let (project, worktree) = self.shown?;
+        self.projects.branch(project, worktree)
     }
 
     /// A hint that the keys bound to `action` do `label`, unless nothing binds them.
@@ -125,6 +120,7 @@ pub(crate) fn results(query: &Query) -> Results {
         ),
         (Some(Keyword::Setting), _) => setting_results(query),
         (Some(Keyword::Worktree), _) => worktrees::results(query),
+        (Some(Keyword::Stash), _) => stash_results(query),
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -142,7 +138,7 @@ pub(crate) fn results(query: &Query) -> Results {
                 section(
                     "Commands",
                     query
-                        .current
+                        .current()
                         .and_then(|id| create_branch_row(query, id))
                         .into_iter()
                         .collect(),
@@ -185,7 +181,7 @@ fn all_empty(query: &Query) -> Results {
             .filter(move |(listed, _)| *listed == wanted)
             .map(|(_, command)| Candidate::Command(command))
     };
-    let sections = match query.current {
+    let sections = match query.current() {
         None => vec![
             section(
                 "Recent",
@@ -244,11 +240,15 @@ fn all_search(query: &Query) -> Results {
         secondary: Action::None,
         narrow: None,
     };
-    let narrow_to = vec![
+    let mut narrow_to = vec![
         narrow(Keyword::Branch, "branch:", "Branches and worktrees"),
         narrow(Keyword::Project(None), "project:", "Projects"),
         narrow(Keyword::Setting, "setting:", "Settings"),
     ];
+    // Stashes are the shown project's.
+    if query.shown.is_some() {
+        narrow_to.push(narrow(Keyword::Stash, "stash:", "Stashes"));
+    }
     Results {
         empty: best.is_empty().then(|| {
             (
@@ -352,6 +352,48 @@ fn setting_results(query: &Query) -> Results {
                 format!("No setting matches \"{}\"", query.text).into(),
                 "Searched every setting".into(),
             )
+        }),
+        sections,
+    }
+}
+
+/// The stashes made on the branch this window shows, then the other branches', each newest first.
+fn stash_results(query: &Query) -> Results {
+    let projects = query.projects;
+    let stashes = query
+        .shown_worktree()
+        .and_then(|worktree| projects.changes(worktree));
+    let stashes = stashes.map_or(&[][..], |changes| &changes.stashes);
+    let branch = query.branch();
+    let (here, elsewhere): (Vec<_>, Vec<_>) = stashes
+        .iter()
+        .partition(|stash| branch.is_some() && stash.branch.as_ref() == branch);
+    let here_count = here.len();
+    let here = rank(query, here.into_iter().map(Candidate::StashHere));
+    let elsewhere = rank(query, elsewhere.into_iter().map(Candidate::StashElsewhere));
+    let mut sections: Vec<Section> = [
+        section(&format!("On {}", branch.cloned().unwrap_or_default()), here),
+        section("Other branches", elsewhere),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(first) = sections.first_mut().filter(|_| query.text.is_empty()) {
+        first.aside = (here_count > 0).then(|| here_count.to_string().into());
+    }
+    Results {
+        empty: sections.is_empty().then(|| {
+            if query.text.is_empty() {
+                (
+                    "No stashes".into(),
+                    "Stash changes saves your uncommitted work here".into(),
+                )
+            } else {
+                (
+                    format!("No stash matches \"{}\"", query.text).into(),
+                    "Searched every stash".into(),
+                )
+            }
         }),
         sections,
     }
@@ -483,7 +525,7 @@ fn clone(query: &Query, repo: Repo) -> Results {
 fn available_commands(query: &Query) -> Vec<(Listed, Command)> {
     commands(
         query
-            .current
+            .current()
             .and_then(|current| query.projects.current_branch(current)),
         query.keymap,
     )
@@ -529,7 +571,10 @@ mod tests {
     use model::fixtures::{self, HARBOR, PENSIVE};
 
     use super::*;
-    use crate::palette::options::{ACTIVE_DAYS, SCRIM, SHOW_TABS};
+    use crate::{
+        palette::options::{ACTIVE_DAYS, SCRIM, SHOW_TABS},
+        project::StashVerb,
+    };
 
     fn labels(results: Results) -> Vec<String> {
         results
@@ -547,8 +592,7 @@ mod tests {
     ) -> Query<'a> {
         Query {
             projects,
-            current: Some(PENSIVE),
-            worktree: None,
+            shown: Some((PENSIVE, Path::new(fixtures::PENSIVE_ROOT))),
             worktree_parent: None,
             desktop: Box::leak(Box::default()),
             tab,
@@ -597,6 +641,19 @@ mod tests {
         assert_eq!(labels(results(&search("scrim"))), ["Command palette (1)"]);
         let first = results(&search("scrim")).into_items().next().unwrap();
         assert_eq!(first.action, Action::Step("palette.scrim"));
+    }
+
+    #[test]
+    fn a_stash_is_found_by_the_branch_it_shows() {
+        let projects = fixtures::stashed_projects(|_| {});
+        let keyword = Keyword::Stash;
+        let found = results(&query(&projects, Tab::All, Some(&keyword), "gutter-icons"));
+        let actions: Vec<_> = found.into_items().map(|item| item.action).collect();
+        let stash = &fixtures::stashes()[2];
+        assert_eq!(
+            actions,
+            [Action::Stashed(StashVerb::Pop, stash.sha.clone())]
+        );
     }
 
     #[test]
@@ -716,7 +773,7 @@ mod tests {
         let projects = fixtures::projects();
         let keyword = Keyword::Worktree;
         let harbor = Query {
-            current: Some(HARBOR),
+            shown: Some((HARBOR, Path::new("~/code/harbor"))),
             ..query(&projects, Tab::All, Some(&keyword), "release")
         };
         let starts: Vec<_> = results(&harbor)
@@ -744,6 +801,30 @@ mod tests {
             title,
             "feat/palette-scopes is checked out at ~/Projects/pensive-wt/palette-scopes"
         );
+    }
+
+    #[test]
+    fn only_worktrees_open_in_a_new_window() {
+        let projects = fixtures::projects();
+        let items: Vec<Item> = results(&query(&projects, Tab::Active, None, ""))
+            .into_items()
+            .collect();
+        let branch = items
+            .iter()
+            .find(|item| matches!(item.action, Action::CheckOut { .. }))
+            .expect("a branch that isn't checked out anywhere");
+        assert_eq!(branch.secondary, Action::None);
+        let worktree = items
+            .iter()
+            .find(|item| matches!(item.action, Action::Open { .. }))
+            .expect("a worktree");
+        assert!(matches!(
+            worktree.secondary,
+            Action::Open {
+                new_window: true,
+                ..
+            }
+        ));
     }
 
     #[test]
