@@ -82,6 +82,9 @@ pub struct FakeGit {
     merge_ended: Mutex<HashSet<PathBuf>>,
     /// Project ids kept in each repository's Git config, by its root.
     project_ids: Mutex<HashMap<PathBuf, String>>,
+    /// Trust keys kept in each repository's Git config over the sample's, by its root. `None` is a
+    /// config with none, as another repository put at the same path has.
+    trust_keys: Mutex<HashMap<PathBuf, Option<String>>>,
     /// The read that fails, as Git does in a broken repository, if any.
     failing: Mutex<Option<FailingRead>>,
     /// The trust each worktree's changes, and each file's versions by its path, were last read
@@ -133,6 +136,7 @@ impl Default for FakeGit {
             pulled: Mutex::default(),
             merge_ended: Mutex::default(),
             project_ids: Mutex::default(),
+            trust_keys: Mutex::default(),
             failing: Mutex::default(),
             read_with: Mutex::default(),
         }
@@ -159,6 +163,15 @@ impl FakeGit {
     /// Fails `read` from now on, or no read with `None`.
     pub fn fail(&self, read: Option<FailingRead>) {
         *self.failing.lock().expect("not poisoned") = read;
+    }
+
+    /// Puts another repository at `root`, as cloning into a folder the sample was deleted from
+    /// does: same path and history, but a Git config without the sample's trust key.
+    pub fn replace(&self, root: &Path) {
+        self.trust_keys
+            .lock()
+            .expect("not poisoned")
+            .insert(root.to_path_buf(), None);
     }
 
     /// The trust the changes in `worktree` were last read with, or the versions of `file`.
@@ -222,6 +235,9 @@ impl FakeGit {
             .unwrap()
             .get(&repository.root)
             .cloned();
+        if let Some(key) = self.trust_keys.lock().unwrap().get(&repository.root) {
+            repository.identity.trust_key = key.clone();
+        }
         Ok(repository)
     }
 
@@ -389,6 +405,19 @@ impl GitBackend for FakeGit {
         let root = self.sample(path)?.root;
         self.project_ids.lock().unwrap().insert(root, id.into());
         Ok(())
+    }
+
+    fn trust_key(&self, path: &Path, _trust: Trust) -> Result<String> {
+        let repository = self.sample(path)?;
+        if let Some(key) = repository.identity.trust_key {
+            return Ok(key);
+        }
+        let key = format!("trust key made for {}", repository.root.display());
+        self.trust_keys
+            .lock()
+            .unwrap()
+            .insert(repository.root, Some(key.clone()));
+        Ok(key)
     }
 
     /// The sample changes in a main worktree, as committed, staged, pushed and pulled since, and

@@ -25,6 +25,7 @@ use Trust::{Restricted, Trusted};
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     every_worktree_reads_the_project_id(backend, worktree);
+    a_trust_key_is_made_once_and_kept(backend, worktree);
     a_written_file_reads_back(backend, worktree);
     uncommitted_versions_match_the_files(backend, worktree);
     commit_versions_match_the_changes(backend, worktree);
@@ -225,6 +226,22 @@ fn every_worktree_reads_the_project_id(backend: &dyn GitBackend, worktree: &Path
     for path in [worktree, linked] {
         let id = backend.repository(path, Trusted).unwrap().identity.id;
         assert_eq!(id.as_deref(), Some("7f3a9c2e"), "from {}", path.display());
+    }
+}
+
+fn a_trust_key_is_made_once_and_kept(backend: &dyn GitBackend, worktree: &Path) {
+    let linked = backend.repository(worktree, Trusted).unwrap().worktrees[1]
+        .path
+        .clone();
+    let key = backend.trust_key(linked.as_path(), Restricted).unwrap();
+    assert_eq!(backend.trust_key(worktree, Restricted).unwrap(), key);
+    for path in [worktree, &linked] {
+        let kept = backend
+            .repository(path, Trusted)
+            .unwrap()
+            .identity
+            .trust_key;
+        assert_eq!(kept.as_ref(), Some(&key), "from {}", path.display());
     }
 }
 

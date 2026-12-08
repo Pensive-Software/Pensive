@@ -17,6 +17,7 @@ mod stash;
 use std::{
     collections::HashMap,
     fs,
+    hash::{BuildHasher, RandomState},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -31,6 +32,8 @@ pub use crate::find::Git;
 
 /// The key in a repository's Git config that holds its project id.
 const PROJECT_ID: &str = "pensive.project";
+/// The key in a repository's Git config that holds the key Pensive trusts it by.
+const TRUST_KEY: &str = "pensive.trust";
 
 /// What tells the repository at `root` apart. Each part Git can't give is left out: a missing id,
 /// no commits yet, or no remotes.
@@ -40,9 +43,6 @@ fn identity(git: &Runner<'_>) -> Identity {
             .ok()
             .map(|output| String::from_utf8_lossy(&output).into_owned())
     };
-    let id = text(&["config", "--local", "--get", PROJECT_ID])
-        .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty());
     let shallow = text(&["rev-parse", "--is-shallow-repository"])
         .is_some_and(|shallow| shallow.trim() == "true");
     let first_commits = match shallow {
@@ -61,11 +61,26 @@ fn identity(git: &Runner<'_>) -> Identity {
         })
         .unwrap_or_default();
     Identity {
-        id,
+        id: local_config(git, PROJECT_ID),
         first_commits,
         remotes,
+        trust_key: local_config(git, TRUST_KEY),
     }
 }
+
+/// The value the repository's own Git config gives `key`, unless it's unset or empty.
+fn local_config(git: &Runner<'_>, key: &str) -> Option<String> {
+    let value = git.git(&["config", "--local", "--get", key]).ok()?;
+    let value = String::from_utf8_lossy(&value).trim().to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+/// 128 random bits as hex, from keys the standard library seeds from the system's randomness.
+fn new_trust_key() -> String {
+    let half = || RandomState::new().hash_one(TRUST_KEY);
+    format!("{:016x}{:016x}", half(), half())
+}
+
 use crate::{command::Runner, find::Finder, parse::ListedWorktree};
 
 /// Runs the `git` command line, with the Git it finds on first use.
@@ -103,6 +118,16 @@ impl GitBackend for GitCli {
         self.at(path, trust)?
             .git(&["config", "--local", PROJECT_ID, id])?;
         Ok(())
+    }
+
+    fn trust_key(&self, path: &Path, trust: Trust) -> Result<String> {
+        let git = self.at(path, trust)?;
+        if let Some(key) = local_config(&git, TRUST_KEY) {
+            return Ok(key);
+        }
+        let key = new_trust_key();
+        git.git(&["config", "--local", TRUST_KEY, &key])?;
+        Ok(key)
     }
 
     fn changes(

@@ -168,25 +168,30 @@ pub fn failing_projects(read: FailingRead) -> Projects {
 
 /// Every sample repository, which the sample projects trust so their servers start.
 pub fn trusted() -> TrustedRepositories {
-    TrustedRepositories::new(
-        repositories()
-            .into_iter()
-            .map(|(repository, _)| repository.root),
-    )
+    TrustedRepositories::new(repositories().into_iter().map(|(repository, _)| {
+        let key = trust_key(&repository.root.to_string_lossy());
+        (repository.root, key)
+    }))
 }
 
-/// No projects yet, reading through `git`, with every sample repository trusted.
+/// The trust key the sample repository at `root` keeps in its Git config.
+pub fn trust_key(root: &str) -> String {
+    format!("trust key of {root}")
+}
+
+/// The sample projects, reading through `git`, with every sample repository trusted. Trust needs
+/// the key a project's repository keeps, so a worktree no project holds is never trusted.
 pub fn trusting(git: Arc<FakeGit>) -> Projects {
     let mut projects = Projects::new(git);
     projects.insert_trusted(trusted());
+    for (repository, opened) in repositories() {
+        projects.add(repository, opened);
+    }
     projects
 }
 
 fn projects_on(git: FakeGit) -> Projects {
     let mut projects = trusting(Arc::new(git));
-    for (repository, opened) in repositories() {
-        projects.add(repository, opened);
-    }
     projects.as_of = Some(as_of());
     projects
 }
@@ -223,6 +228,7 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
             remotes,
             identity: Identity {
                 first_commits: vec![format!("first commit of {root}")],
+                trust_key: Some(trust_key(root)),
                 ..Identity::default()
             },
         };

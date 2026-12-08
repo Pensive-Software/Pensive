@@ -180,7 +180,7 @@ impl Projects {
             let repository = read.await?;
             this.update(cx, |this, cx| {
                 let (root, opened) = (repository.root.clone(), clock::now());
-                let id = this.add(repository, opened);
+                let id = this.change_trust(|this| this.add(repository, opened), cx);
                 let worktree = this.worktree_for(id, &path);
                 this.remember(
                     RecentProject {
@@ -239,8 +239,8 @@ impl Projects {
         self.read_files(worktree, cx).detach();
     }
 
-    /// Reads the project's worktrees and branches again. Unlike [`Self::open`], this leaves when
-    /// it was last opened alone.
+    /// Reads the project's worktrees, branches and identity again, so a repository put where it
+    /// was stops being trusted. Unlike [`Self::open`], this leaves when it was last opened alone.
     fn read_repository(&mut self, project: ProjectId, cx: &mut Context<Self>) -> Task<Result<()>> {
         let Some(root) = self.project(project).map(|it| it.repository.root.clone()) else {
             return Task::ready(Ok(()));
@@ -255,10 +255,15 @@ impl Projects {
         cx.spawn(async move |this, cx| {
             let repository = read.await?;
             this.update(cx, |this, cx| {
-                if let Some(known) = this.projects.iter_mut().find(|it| it.id == project) {
-                    known.repository = repository;
-                    cx.notify();
-                }
+                this.change_trust(
+                    |this| {
+                        if let Some(known) = this.projects.iter_mut().find(|it| it.id == project) {
+                            known.repository = repository;
+                        }
+                    },
+                    cx,
+                );
+                cx.notify();
             })
         })
     }

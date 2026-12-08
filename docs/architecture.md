@@ -57,7 +57,10 @@ A language server analyzes the uncommitted files open in one worktree. `Projects
 server the semantic provider for its languages in the registry, and starts it for a worktree
 the first time a document there selects it, if its repository is trusted. `trusted.toml` in
 the config folder lists trusted repositories by the path of their root, never by the identity
-project settings follow, since a fork or a copied folder can match that. A server that fails
+project settings follow, since a fork or a copied folder can match that. Each entry also holds a
+hash of a key Pensive keeps in that repository's own Git config when the user trusts it. A clone
+never copies Git config, so another repository later put at the same path has no key and is asked
+about again. A server that fails
 to start or stops isn't tried again until Pensive restarts. `Document` opens its new side in the session while the file is
 on disk, sends each revision as the server's copy, and keeps what comes back: diagnostics,
 each viewport's inlay hints and semantic tokens, and hovers. Every result is stamped with the

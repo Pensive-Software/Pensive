@@ -57,7 +57,8 @@ impl Projects {
             let result = async {
                 made.await?;
                 let project = this.update(cx, |this, cx| this.open(path, cx))?.await?;
-                this.update(cx, |this, cx| this.set_trust(project, trusted, cx))?;
+                this.update(cx, |this, cx| this.set_trust(project, trusted, cx))?
+                    .await?;
                 Ok(project)
             };
             done.send(result.await).ok();
@@ -121,7 +122,7 @@ mod tests {
         let path = PathBuf::from("~/Projects/pensive-copy");
         let projects = cx.new(|_| {
             let mut projects = Projects::new(Arc::new(FakeGit::default()));
-            projects.insert_trusted(TrustedRepositories::new([path.clone()]));
+            projects.insert_trusted(TrustedRepositories::new([(path.clone(), "the old key")]));
             projects
         });
         let clone = projects.update(cx, |projects, cx| {
