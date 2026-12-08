@@ -3,7 +3,7 @@
 
 use components::{ButtonStyle, Icon, IconName, TimelineNode, TimelineRow};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*};
-use model::{Changes, Notice, Notices, Origin, Restore, Restored, Severity};
+use model::{Changes, Notice, Restore};
 use theme::{ActiveTheme, IconSize, Typeset, dp};
 
 use super::{Control, Panel, ProjectView};
@@ -47,7 +47,7 @@ impl ProjectView {
     }
 
     /// Pops, applies or drops the stash with `sha`. A stash that comes back with conflicts says
-    /// so on the Stashed row.
+    /// so on the Stashed row, as Projects tells it.
     pub(crate) fn use_stash(&mut self, verb: StashVerb, sha: SharedString, cx: &mut Context<Self>) {
         let control = Control::Stashed(verb);
         let restore = match verb {
@@ -65,12 +65,7 @@ impl ProjectView {
         self.run_git(
             control,
             move |projects, worktree, cx| projects.restore_stash(worktree, sha, restore, cx),
-            move |this, restored, cx| {
-                if restored == Restored::Conflicted {
-                    let notice = conflicted(verb);
-                    Notices::post(notice.clone(), cx);
-                    this.show_notice(control, notice, cx);
-                }
+            |this, _, cx| {
                 if this.selected.is_none() {
                     this.select_first(cx);
                     this.show_selected(cx);
@@ -98,7 +93,7 @@ impl ProjectView {
         };
         let busy = [StashVerb::Pop, StashVerb::Apply, StashVerb::Drop]
             .into_iter()
-            .any(|verb| self.is_running(Control::Stashed(verb)));
+            .any(|verb| self.is_running(Control::Stashed(verb), cx));
         TimelineRow::new()
             .items_center()
             .h(density.row_height + dp(4.))
@@ -167,24 +162,10 @@ impl ProjectView {
         shown.then(|| {
             let button = components::IconButton::new("stash", IconName::Archive)
                 .tooltip("Stash changes")
-                .busy(self.is_running(Control::Stash))
+                .busy(self.is_running(Control::Stash, cx))
                 .outcome(self.notice.tone(Control::Stash))
                 .on_click(view_callback(cx, |this: &mut Self, _, cx| this.stash(cx)));
             self.with_notice(Control::Stash, button)
         })
-    }
-}
-
-/// The warning that a stash came back with conflicts to resolve, and was kept.
-pub(super) fn conflicted(verb: StashVerb) -> Notice {
-    let title = match verb {
-        StashVerb::Pop => "Popped with conflicts",
-        _ => "Applied with conflicts",
-    };
-    Notice {
-        severity: Severity::Warning,
-        origin: Origin::Git,
-        title: title.into(),
-        detail: Some("Resolve them, then drop the stash. It was kept.".into()),
     }
 }

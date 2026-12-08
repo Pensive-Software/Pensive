@@ -9,8 +9,11 @@ use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{Context, SharedString, Task};
 
-use super::{ProjectId, Projects, Trust, WorktreeState};
-use crate::{Checkout, Failure, FileChange, GitBackend, Load, Merged, Restore, Restored};
+use super::{GitWork, Operation, ProjectId, Projects, Trust, WorktreeState};
+use crate::{
+    Checkout, Failure, FileChange, GitBackend, Load, Merged, Notice, Origin, Restore, Restored,
+    Severity,
+};
 
 impl WorktreeState {
     /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
@@ -93,16 +96,17 @@ impl Projects {
     }
 
     /// Commits what's staged in `worktree` with `message`. A failure, such as nothing staged, is
-    /// reported and returned.
+    /// reported and returned. A second commit while one runs is refused, so its message is never
+    /// taken for the first's.
     pub fn commit(
         &mut self,
         worktree: &Path,
         message: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        self.write(
+        self.write_work(
             worktree,
-            Failure::shown("Couldn't commit"),
+            GitWork::Commit,
             cx,
             move |git, worktree, trust| git.commit(worktree, trust, &message),
         )
@@ -110,32 +114,23 @@ impl Projects {
 
     /// Downloads what `worktree`'s remotes have, so its changes say how far behind it is.
     pub fn fetch(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(
-            worktree,
-            Failure::shown("Couldn't fetch"),
-            cx,
-            |git, worktree, trust| git.fetch(worktree, trust),
-        )
+        self.write_work(worktree, GitWork::Fetch, cx, |git, worktree, trust| {
+            git.fetch(worktree, trust)
+        })
     }
 
     /// Moves `worktree`'s branch up to its upstream, refusing to merge or rebase.
     pub fn pull(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(
-            worktree,
-            Failure::shown("Couldn't pull"),
-            cx,
-            |git, worktree, trust| git.pull(worktree, trust),
-        )
+        self.write_work(worktree, GitWork::Pull, cx, |git, worktree, trust| {
+            git.pull(worktree, trust)
+        })
     }
 
     /// Sends `worktree`'s commits to its upstream, setting one up when there's none.
     pub fn push(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(
-            worktree,
-            Failure::shown("Couldn't push"),
-            cx,
-            |git, worktree, trust| git.push(worktree, trust),
-        )
+        self.write_work(worktree, GitWork::Push, cx, |git, worktree, trust| {
+            git.push(worktree, trust)
+        })
     }
 
     /// Checks out a branch in `worktree`, then reads the project's branches and themes and the
@@ -225,22 +220,17 @@ impl Projects {
         let offered = changes.is_none_or(|changes| changes.offers_stash());
         let files = changes.map(|changes| &changes.uncommitted[..]);
         let message = stash_message(files.unwrap_or_default());
-        self.write(
-            worktree,
-            Failure::shown("Couldn't stash"),
-            cx,
-            move |git, worktree, trust| {
-                // Git would stash a merge whose conflicts are resolved, and drop the merge.
-                if !offered {
-                    anyhow::bail!("Finish or abort the merge first");
-                }
-                git.stash(worktree, trust, &message)
-            },
-        )
+        self.write_work(worktree, GitWork::Stash, cx, move |git, worktree, trust| {
+            // Git would stash a merge whose conflicts are resolved, and drop the merge.
+            if !offered {
+                anyhow::bail!("Finish or abort the merge first");
+            }
+            git.stash(worktree, trust, &message)
+        })
     }
 
     /// Brings back the stash at `sha` into `worktree`, dropping it once it's back unless
-    /// `restore` keeps it or it conflicts.
+    /// `restore` keeps it or it conflicts, which is posted as a warning.
     pub fn restore_stash(
         &mut self,
         worktree: &Path,
@@ -248,15 +238,19 @@ impl Projects {
         restore: Restore,
         cx: &mut Context<Self>,
     ) -> Task<Result<Restored>> {
-        let title = match restore {
-            Restore::Pop => "Couldn't pop stash",
-            Restore::Apply => "Couldn't apply stash",
+        let work = match restore {
+            Restore::Pop => GitWork::PopStash,
+            Restore::Apply => GitWork::ApplyStash,
         };
-        self.write(
-            worktree,
-            Failure::shown(title),
+        self.run(
+            Operation::git(worktree, work),
+            |this, failure, cx| {
+                this.write(worktree, failure, cx, move |git, worktree, trust| {
+                    git.restore_stash(worktree, trust, &sha, restore)
+                })
+            },
+            move |restored| (*restored == Restored::Conflicted).then(|| stash_conflicted(restore)),
             cx,
-            move |git, worktree, trust| git.restore_stash(worktree, trust, &sha, restore),
         )
     }
 
@@ -267,11 +261,28 @@ impl Projects {
         sha: SharedString,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        self.write(
+        self.write_work(
             worktree,
-            Failure::shown("Couldn't drop stash"),
+            GitWork::DropStash,
             cx,
             move |git, worktree, trust| git.drop_stash(worktree, trust, &sha),
+        )
+    }
+
+    /// [`Self::write`] as `work`, which runs once at a time in `worktree` and reports how it
+    /// went to every view.
+    fn write_work<T: Send + 'static>(
+        &mut self,
+        worktree: &Path,
+        work: GitWork,
+        cx: &mut Context<Self>,
+        git_work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
+    ) -> Task<Result<T>> {
+        self.run(
+            Operation::git(worktree, work),
+            |this, failure, cx| this.write(worktree, failure, cx, git_work),
+            |_| None,
+            cx,
         )
     }
 
@@ -304,6 +315,20 @@ impl Projects {
         );
         cx.background_executor()
             .spawn(async move { written.await? })
+    }
+}
+
+/// The warning that a stash came back with conflicts to resolve, and was kept.
+pub fn stash_conflicted(restore: Restore) -> Notice {
+    let title = match restore {
+        Restore::Pop => "Popped with conflicts",
+        Restore::Apply => "Applied with conflicts",
+    };
+    Notice {
+        severity: Severity::Warning,
+        origin: Origin::Git,
+        title: title.into(),
+        detail: Some("Resolve them, then drop the stash. It was kept.".into()),
     }
 }
 

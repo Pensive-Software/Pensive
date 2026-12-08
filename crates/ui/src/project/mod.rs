@@ -18,7 +18,6 @@ mod tree_menu;
 pub(crate) mod worktree_folder;
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -30,8 +29,8 @@ use gpui::{
     Subscription, Task, Window, actions, deferred, div, prelude::*,
 };
 use model::{
-    Changes, Checkout, FileChange, FileKey, Load, Merged, Notice, Notices, Origin, ProjectId,
-    Projects, Severity, Source, Staging, WorktreeFiles,
+    Changes, Checkout, FileChange, FileKey, Finished, GitWork, Load, Merged, Notice, Notices,
+    Operation, Origin, ProjectId, Projects, Severity, Source, Staging, WorktreeFiles,
 };
 use settings::Scope;
 use strum::VariantArray;
@@ -162,23 +161,32 @@ impl Control {
         }
     }
 
-    /// What its notice says when Git refused it, such as "Couldn't push".
-    fn failed(self) -> String {
-        format!("Couldn't {}", self.name().to_lowercase())
+    /// The Git work it starts, for a control that runs Git.
+    fn work(self) -> Option<GitWork> {
+        match self {
+            Control::Fetch => Some(GitWork::Fetch),
+            Control::Pull => Some(GitWork::Pull),
+            Control::Push => Some(GitWork::Push),
+            Control::Commit => Some(GitWork::Commit),
+            Control::Stash => Some(GitWork::Stash),
+            Control::Stashed(StashVerb::Pop) => Some(GitWork::PopStash),
+            Control::Stashed(StashVerb::Apply) => Some(GitWork::ApplyStash),
+            Control::Stashed(StashVerb::Drop) => Some(GitWork::DropStash),
+            Control::NewFile | Control::Panel(_) => None,
+        }
     }
 
-    /// What it says once Git did what it asked, such as "Pushed", for a control that runs Git.
-    fn done(self) -> Option<&'static str> {
-        match self {
-            Control::Fetch => Some("Fetched"),
-            Control::Pull => Some("Pulled"),
-            Control::Push => Some("Pushed"),
-            Control::Commit => Some("Committed"),
-            Control::Stash => Some("Stashed"),
-            Control::Stashed(StashVerb::Pop) => Some("Popped"),
-            Control::Stashed(StashVerb::Apply) => Some("Applied"),
-            Control::Stashed(StashVerb::Drop) => Some("Dropped"),
-            Control::NewFile | Control::Panel(_) => None,
+    /// The control that starts `work`.
+    fn starting(work: GitWork) -> Self {
+        match work {
+            GitWork::Fetch => Control::Fetch,
+            GitWork::Pull => Control::Pull,
+            GitWork::Push => Control::Push,
+            GitWork::Commit => Control::Commit,
+            GitWork::Stash => Control::Stash,
+            GitWork::PopStash => Control::Stashed(StashVerb::Pop),
+            GitWork::ApplyStash => Control::Stashed(StashVerb::Apply),
+            GitWork::DropStash => Control::Stashed(StashVerb::Drop),
         }
     }
 }
@@ -199,8 +207,8 @@ pub struct ProjectView {
     /// Set after Ctrl Shift C, until the tooltip goes back to the path.
     copied: Option<Task<()>>,
     notice: ControlNotice<Control>,
-    /// The backend calls running, such as Git commands, by the control that started each.
-    running: HashMap<Control, Task<()>>,
+    /// The file being created, while the backend makes it.
+    creating_file: Option<Task<()>>,
     /// What the panel beside the rail shows.
     panel: Panel,
     /// How wide its edge was dragged, before it's kept within the window.
@@ -211,7 +219,7 @@ pub struct ProjectView {
     /// Shows the selected file.
     editor: Entity<Editor>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl ProjectView {
@@ -252,6 +260,7 @@ impl ProjectView {
             this.show_selected(cx);
             cx.notify()
         });
+        let finished = cx.subscribe(&projects, Self::finished);
         if projects.read(cx).files(&worktree).is_none() {
             projects
                 .update(cx, |projects, cx| projects.read_files(worktree.clone(), cx))
@@ -285,7 +294,7 @@ impl ProjectView {
             tooltip_delay: None,
             copied: None,
             notice: ControlNotice::default(),
-            running: HashMap::new(),
+            creating_file: None,
             panel: Panel::Changes,
             panel_width: PANEL,
             rail_hovered: None,
@@ -293,7 +302,7 @@ impl ProjectView {
             message,
             editor,
             focus_handle: cx.focus_handle(),
-            _subscriptions: [subscription, editing, definition, refocused],
+            _subscriptions: [subscription, editing, definition, refocused, finished],
         };
         view.select_first(cx);
         view
@@ -395,14 +404,15 @@ impl ProjectView {
     #[cfg(feature = "mocks")]
     pub fn show_failure(&mut self, control: Control, error: &str, cx: &mut Context<Self>) {
         let error = anyhow::anyhow!(error.to_owned());
-        let notice = Notice::failed(control.failed(), Origin::Git, &error);
+        let failed = control.work().expect("the control runs Git").failed();
+        let notice = Notice::failed(failed, Origin::Git, &error);
         self.show_lasting(control, notice, cx);
     }
 
     /// Shows that Git did what `control` asked, as if it had just answered.
     #[cfg(feature = "mocks")]
     pub fn show_done(&mut self, control: Control, cx: &mut Context<Self>) {
-        let done = control.done().expect("the control runs Git");
+        let done = control.work().expect("the control runs Git").done();
         self.show_lasting(control, Notice::done(done, Origin::Git), cx);
     }
 
@@ -416,7 +426,10 @@ impl ProjectView {
     /// Shows the Git command `control` starts running, as if it had just been used.
     #[cfg(feature = "mocks")]
     pub fn show_running(&mut self, control: Control, cx: &mut Context<Self>) {
-        self.running.insert(control, Task::ready(()));
+        let work = control.work().expect("the control runs Git");
+        let operation = Operation::git(&self.worktree, work);
+        self.projects
+            .update(cx, |projects, _| projects.show_running(operation));
         cx.notify();
     }
 
@@ -621,9 +634,10 @@ impl ProjectView {
         control: Control,
         rest: impl Into<SharedString>,
     ) -> Button {
-        let label: SharedString = match self.notice.on(control).map(|notice| notice.severity) {
-            Some(Severity::Success) => control.done().unwrap_or_default().into(),
-            Some(Severity::Error) => control.failed().into(),
+        let severity = self.notice.on(control).map(|notice| notice.severity);
+        let label: SharedString = match (severity, control.work()) {
+            (Some(Severity::Success), Some(work)) => work.done().into(),
+            (Some(Severity::Error), Some(work)) => work.failed().into(),
             _ => rest.into(),
         };
         Button::new(id, label).outcome(self.notice.tone(control))
@@ -659,7 +673,7 @@ impl ProjectView {
     /// Commits what's staged with the message typed, then clears the message. With nothing
     /// staged or no message, the button says so instead.
     fn commit_staged(&mut self, _: &CommitStaged, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_running(Control::Commit) {
+        if self.is_running(Control::Commit, cx) {
             return;
         }
         let changes = self.changes(cx);
@@ -699,13 +713,17 @@ impl ProjectView {
         self.run_git(control, sync, |_, (), _| {}, cx);
     }
 
-    fn is_running(&self, control: Control) -> bool {
-        self.running.contains_key(&control)
+    /// Whether the Git work `control` starts is running in this worktree, from any window.
+    fn is_running(&self, control: Control, cx: &App) -> bool {
+        control.work().is_some_and(|work| {
+            let operation = Operation::git(&self.worktree, work);
+            self.projects.read(cx).running(&operation)
+        })
     }
 
-    /// Runs the Git command `start` begins for `control`, unless it's already running. The
-    /// control shows busy until it's done, then `done` runs, or the control shows why Git
-    /// refused.
+    /// Starts the Git work `start` begins for `control`, unless it's already running. Projects
+    /// runs it to the end, and the control shows busy until then. If this view is still here
+    /// once Git did it, `done` runs. How it went shows through [`Self::finished`].
     fn run_git<T: 'static>(
         &mut self,
         control: Control,
@@ -713,38 +731,31 @@ impl ProjectView {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if self.is_running(control) || !self.trusted_or_ask(cx) {
+        if self.is_running(control, cx) || !self.trusted_or_ask(cx) {
             return;
         }
+        self.clear_notice(control);
         let worktree = self.worktree.clone();
         let run = self
             .projects
             .update(cx, |projects, cx| start(projects, &worktree, cx));
-        self.clear_notice(control);
-        let task = cx.spawn(async move |this, cx| {
-            let result = run.await;
-            this.update(cx, |this, cx| {
-                this.running.remove(&control);
-                match result {
-                    Ok(value) => {
-                        // First, so `done` can say something else, such as a stash that came
-                        // back with conflicts.
-                        if let Some(said) = control.done() {
-                            this.show_notice(control, Notice::done(said, Origin::Git), cx);
-                        }
-                        done(this, value, cx);
-                    }
-                    Err(error) => {
-                        let notice = Notice::failed(control.failed(), Origin::Git, &error);
-                        this.show_notice(control, notice, cx);
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-        self.running.insert(control, task);
-        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if let Ok(value) = run.await {
+                this.update(cx, |this, cx| done(this, value, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Shows how Git work in this worktree went on the control that starts it, whichever window
+    /// started it.
+    fn finished(&mut self, _: Entity<Projects>, finished: &Finished, cx: &mut Context<Self>) {
+        let Operation::Git { worktree, work } = &finished.operation else {
+            return;
+        };
+        if *worktree == self.worktree {
+            self.show_notice(Control::starting(*work), finished.notice.clone(), cx);
+        }
     }
 
     /// Clears the message, and moves off a selected file the commit took.
@@ -1106,7 +1117,7 @@ mod tests {
         assert_eq!(after.commits[0].files.len(), staged);
         view.read_with(cx, |view, cx| {
             assert!(view.message.read(cx).text().is_empty());
-            assert!(!view.is_running(Control::Commit));
+            assert!(!view.is_running(Control::Commit, cx));
             assert_eq!(view.notice.on(Control::Commit).unwrap().title, "Committed");
         });
     }
@@ -1161,12 +1172,51 @@ mod tests {
 
         view.update(cx, |view, cx| {
             view.sync(Control::Push, cx);
-            assert!(view.is_running(Control::Push));
+            assert!(view.is_running(Control::Push, cx));
         });
         cx.run_until_parked();
         assert_eq!(changes(&projects, cx).ahead_of_upstream(), 0);
-        view.read_with(cx, |view, _| {
-            assert!(!view.is_running(Control::Push));
+        view.read_with(cx, |view, cx| {
+            assert!(!view.is_running(Control::Push, cx));
+            assert_eq!(view.notice.on(Control::Push).unwrap().title, "Pushed");
+        });
+    }
+
+    #[test]
+    fn each_git_work_is_started_by_the_control_that_shows_it() {
+        let every = [
+            GitWork::Fetch,
+            GitWork::Pull,
+            GitWork::Push,
+            GitWork::Commit,
+            GitWork::Stash,
+            GitWork::PopStash,
+            GitWork::ApplyStash,
+            GitWork::DropStash,
+        ];
+        for work in every {
+            assert_eq!(Control::starting(work).work(), Some(work));
+        }
+    }
+
+    #[gpui::test]
+    async fn a_push_outlives_the_view_that_started_it(cx: &mut TestAppContext) {
+        let (view, projects, _, cx) = project_window(cx).await;
+        let project = view.read_with(cx, |view, _| view.project);
+        // Another view on the same worktree, as a window switching worktree drops.
+        let starter = cx.update(|window, cx| {
+            cx.new(|cx| {
+                ProjectView::new(projects.clone(), project, PENSIVE_ROOT.into(), window, cx)
+            })
+        });
+        starter.update(cx, |starter, cx| starter.sync(Control::Push, cx));
+        drop(starter);
+        view.read_with(cx, |view, cx| assert!(view.is_running(Control::Push, cx)));
+
+        cx.run_until_parked();
+        assert_eq!(changes(&projects, cx).ahead_of_upstream(), 0);
+        view.read_with(cx, |view, cx| {
+            assert!(!view.is_running(Control::Push, cx));
             assert_eq!(view.notice.on(Control::Push).unwrap().title, "Pushed");
         });
     }
@@ -1438,10 +1488,10 @@ mod tests {
 
         view.update(cx, |view, cx| view.sync(Control::Pull, cx));
         cx.run_until_parked();
-        view.read_with(cx, |view, _| {
+        view.read_with(cx, |view, cx| {
             let notice = view.notice.on(Control::Pull).unwrap();
             assert_eq!(notice.title, "Couldn't pull");
-            assert!(!view.is_running(Control::Pull));
+            assert!(!view.is_running(Control::Pull, cx));
         });
         // The button already says why, so the failure goes to the badge without a toast.
         let notices = cx.update(|_, cx| model::Notices::global(cx));

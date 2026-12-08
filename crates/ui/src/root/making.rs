@@ -1,22 +1,17 @@
 //! Making a repository from the palette, a clone or a new one: asks where to when the row says
-//! to, shows a clone running in the title bar's activity and then how it went, and opens what it
-//! made. A new repository is made at once, so its activity only shows if Git refuses.
+//! to, shows a clone running in every window's title bar activity and then how it went, and opens
+//! what it made in the window that asked. A new repository is made at once, so its activity only
+//! shows if Git refuses.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use anyhow::Result;
 use components::Activity;
-use gpui::{Context, SharedString, Task, Window, prelude::*};
-use model::{Notice, Origin, Severity};
+use gpui::{App, Context, Entity, SharedString, Task, Window, prelude::*};
+use model::{Finished, Notice, Operation, ProjectId, Projects, Severity};
 
 use super::Pensive;
 use crate::{control_notice::NOTICE_FOR, palette::NewRepository};
-
-/// A clone Git is making.
-pub(super) struct Cloning {
-    /// The repository's name, such as zed.
-    name: SharedString,
-    _task: Task<()>,
-}
 
 /// What the title bar's activity is about, as the control its notice is on.
 #[derive(Clone, Copy, PartialEq)]
@@ -84,7 +79,7 @@ impl Pensive {
         let NewRepository { url, name, .. } = request;
         let path = folder.join(&name);
         match url {
-            Some(url) => self.start_clone(url, path, name, window, cx),
+            Some(url) => self.start_clone(url, path, window, cx),
             None => self.create(path, window, cx),
         }
     }
@@ -95,58 +90,68 @@ impl Pensive {
         &mut self,
         url: String,
         path: PathBuf,
-        name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(cloning) = &self.cloning {
-            let notice = Notice::hint(format!("Already cloning {}", cloning.name));
+        if let Some(name) = self.projects.read(cx).cloning() {
+            let notice = Notice::hint(format!("Already cloning {name}"));
             return self.show_made(Made::Clone, notice, cx);
         }
-        let started_on = self.project_id();
-        let clone = self.projects.update(cx, |projects, cx| {
-            projects.clone_repository(url.clone(), path, cx)
-        });
-        let name: SharedString = name.into();
-        let task = cx.spawn_in(window, {
-            let name = name.clone();
-            async move |this, cx| {
-                let cloned = clone.await;
-                this.update_in(cx, |this, window, cx| {
-                    this.cloning = None;
-                    let notice = match cloned {
-                        Ok(project) => {
-                            if this.project_id() == started_on {
-                                this.show_project(project, window, cx);
-                            }
-                            cloned_notice(&name)
-                        }
-                        Err(error) => clone_failed_notice(&url, &error),
-                    };
-                    this.show_made(Made::Clone, notice, cx);
-                })
-                .ok();
-            }
-        });
-        self.cloning = Some(Cloning { name, _task: task });
-        cx.notify();
+        let clone = self
+            .projects
+            .update(cx, |projects, cx| projects.clone_repository(url, path, cx));
+        self.show_when_made(clone, None, window, cx);
     }
 
-    /// Makes an empty repository at `path` and shows it, or says on the activity why Git
-    /// refused.
+    /// Makes an empty repository at `path` and shows it, or says on this window's activity why
+    /// Git refused. Other windows don't show it, since it's done before the user looks away.
     fn create(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let operation = Operation::Create { path: path.clone() };
         let create = self
             .projects
-            .update(cx, |projects, cx| projects.create(path.clone(), cx));
+            .update(cx, |projects, cx| projects.create(path, cx));
+        self.show_when_made(create, Some(operation), window, cx);
+    }
+
+    /// Shows the project `made` makes, unless the window moved on to another project meanwhile.
+    /// A failure shows here as `failed_here` says, if it's given.
+    fn show_when_made(
+        &mut self,
+        made: Task<Result<ProjectId>>,
+        failed_here: Option<Operation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let started_on = self.project_id();
         cx.spawn_in(window, async move |this, cx| {
-            let created = create.await;
-            this.update_in(cx, |this, window, cx| match created {
-                Ok(project) => this.show_project(project, window, cx),
-                Err(error) => this.show_made(Made::New, create_failed_notice(&path, &error), cx),
+            let made = made.await;
+            this.update_in(cx, |this, window, cx| match made {
+                Ok(project) if this.project_id() == started_on => {
+                    this.show_project(project, window, cx)
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    if let Some(operation) = failed_here {
+                        this.show_made(Made::New, operation.failed(&error), cx);
+                    }
+                }
             })
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Shows how a clone went, whichever window asked for it.
+    pub(super) fn made(
+        &mut self,
+        _: Entity<Projects>,
+        finished: &Finished,
+        cx: &mut Context<Self>,
+    ) {
+        if let Operation::Clone { .. } = finished.operation {
+            self.show_made(Made::Clone, finished.notice.clone(), cx);
+        }
     }
 
     fn show_made(&mut self, made: Made, notice: Notice, cx: &mut Context<Self>) {
@@ -158,16 +163,16 @@ impl Pensive {
     /// The clone running, with a hint when another was asked for, or how the last repository made
     /// went, for the title bar. A refused create shows over a clone still running, as the newer
     /// news.
-    pub(super) fn made_activity(&self) -> Option<Activity> {
+    pub(super) fn made_activity(&self, cx: &App) -> Option<Activity> {
         let activity = Activity::unknown("made");
         let shown = self.made_notice.shown();
-        if let Some(cloning) = &self.cloning
+        if let Some(cloning) = self.projects.read(cx).cloning()
             && !matches!(shown, Some((Made::New, _)))
         {
             let tooltip = self.made_notice.tooltip(Made::Clone);
             return Some(
                 activity
-                    .label(format!("Cloning {}", cloning.name))
+                    .label(format!("Cloning {cloning}"))
                     .outcome(self.made_notice.tone(Made::Clone))
                     .notice(tooltip.map(IntoElement::into_any_element)),
             );
@@ -189,17 +194,16 @@ impl Pensive {
 
     /// Shows `name` cloning, as if a clone had just started.
     #[cfg(feature = "mocks")]
-    pub(super) fn show_cloning(&mut self, name: &str) {
-        self.cloning = Some(Cloning {
-            name: name.to_string().into(),
-            _task: Task::ready(()),
-        });
+    pub(super) fn show_cloning(&mut self, name: &str, cx: &mut App) {
+        let operation = clone_of(name);
+        self.projects
+            .update(cx, |projects, _| projects.show_running(operation));
     }
 
     /// Shows `name` cloning when another clone was just asked for.
     #[cfg(feature = "mocks")]
-    pub(super) fn show_cloning_asked_again(&mut self, name: &str) {
-        self.show_cloning(name);
+    pub(super) fn show_cloning_asked_again(&mut self, name: &str, cx: &mut App) {
+        self.show_cloning(name, cx);
         let notice = Notice::hint(format!("Already cloning {name}"));
         self.made_notice = crate::control_notice::ControlNotice::lasting(Made::Clone, notice);
     }
@@ -207,36 +211,36 @@ impl Pensive {
     /// Shows `name` cloned, as if the clone had just finished.
     #[cfg(feature = "mocks")]
     pub(super) fn show_cloned(&mut self, name: &str) {
-        let notice = cloned_notice(name);
+        let notice = clone_of(name).done();
         self.made_notice = crate::control_notice::ControlNotice::lasting(Made::Clone, notice);
     }
 
     /// Shows Git refusing to clone `url` with `error`, as if it just had.
     #[cfg(feature = "mocks")]
     pub(super) fn show_clone_failed(&mut self, url: &str, error: &str) {
-        let notice = clone_failed_notice(url, &anyhow::anyhow!(error.to_owned()));
+        // Only the URL shows in the notice.
+        let operation = Operation::Clone {
+            url: url.into(),
+            path: PathBuf::new(),
+        };
+        let notice = operation.failed(&anyhow::anyhow!(error.to_owned()));
         self.made_notice = crate::control_notice::ControlNotice::lasting(Made::Clone, notice);
     }
 
     /// Shows Git refusing to make a repository at `path` with `error`, as if it just had.
     #[cfg(feature = "mocks")]
-    pub(super) fn show_create_failed(&mut self, path: &Path, error: &str) {
-        let notice = create_failed_notice(path, &anyhow::anyhow!(error.to_owned()));
+    pub(super) fn show_create_failed(&mut self, path: &std::path::Path, error: &str) {
+        let operation = Operation::Create { path: path.into() };
+        let notice = operation.failed(&anyhow::anyhow!(error.to_owned()));
         self.made_notice = crate::control_notice::ControlNotice::lasting(Made::New, notice);
     }
 }
 
-fn cloned_notice(name: &str) -> Notice {
-    Notice::done(format!("Cloned {name}"), Origin::Git)
-}
-
-/// Titled as `Projects` holds the failure, so the badge's row and the activity's tooltip match.
-fn clone_failed_notice(url: &str, error: &anyhow::Error) -> Notice {
-    Notice::failed(format!("Couldn't clone {url}"), Origin::Git, error)
-}
-
-/// Titled as `Projects` holds the failure, as a clone's is.
-fn create_failed_notice(path: &Path, error: &anyhow::Error) -> Notice {
-    let title = format!("Couldn't create {}", path.display());
-    Notice::failed(title, Origin::Git, error)
+/// A clone of zed-industries' `name` into ~/Projects.
+#[cfg(feature = "mocks")]
+fn clone_of(name: &str) -> Operation {
+    Operation::Clone {
+        url: format!("https://github.com/zed-industries/{name}.git"),
+        path: PathBuf::from("~/Projects").join(name),
+    }
 }

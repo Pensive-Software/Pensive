@@ -778,11 +778,11 @@ fn a_clone_opens_in_the_window_that_started_it_and_says_so(cx: &mut TestAppConte
     let (view, cx) = making_window(cx);
     view.update_in(cx, |pensive, window, cx| {
         pensive.make_repository(clone_request("pensive-copy"), window, cx);
-        assert!(pensive.cloning.is_some());
+        assert!(pensive.projects.read(cx).cloning().is_some());
     });
     cx.run_until_parked();
     view.read_with(cx, |pensive, cx| {
-        assert!(pensive.cloning.is_none());
+        assert!(pensive.projects.read(cx).cloning().is_none());
         let shown = pensive.project_id().unwrap();
         let root = &pensive
             .projects
@@ -814,6 +814,33 @@ fn a_clone_leaves_a_window_that_moved_on_where_it_is(cx: &mut TestAppContext) {
     });
 }
 
+/// A second window on `view`'s projects, showing the landing screen.
+fn second_window(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> Entity<Pensive> {
+    let projects = view.read_with(cx, |pensive, _| pensive.projects.clone());
+    cx.update(|window, cx| cx.new(|cx| Pensive::new(projects, None, window, cx)))
+}
+
+#[gpui::test]
+fn every_window_shows_a_clone_running_and_how_it_went(cx: &mut TestAppContext) {
+    let (view, cx) = making_window(cx);
+    let other = second_window(&view, cx);
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.make_repository(clone_request("pensive-copy"), window, cx)
+    });
+    other.read_with(cx, |other, cx| {
+        // With no notice shown, the activity is the clone running.
+        assert!(other.made_notice.shown().is_none());
+        assert!(other.made_activity(cx).is_some());
+    });
+    cx.run_until_parked();
+    other.read_with(cx, |other, _| {
+        let notice = other.made_notice.on(Made::Clone).unwrap();
+        assert_eq!(notice.title, "Cloned pensive-copy");
+        // Only the window that asked opens it.
+        assert_eq!(other.project_id(), None);
+    });
+}
+
 #[gpui::test]
 fn a_second_clone_while_one_runs_says_so(cx: &mut TestAppContext) {
     let (view, cx) = making_window(cx);
@@ -828,6 +855,7 @@ fn a_second_clone_while_one_runs_says_so(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContext) {
     let (view, cx) = making_window(cx);
+    let other = second_window(&view, cx);
     let request = || crate::palette::NewRepository {
         url: None,
         name: "lantern-docs".into(),
@@ -855,6 +883,8 @@ fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContex
         let notice = pensive.made_notice.on(Made::New).unwrap();
         assert_eq!(notice.title, "Couldn't create ~/Projects/lantern-docs");
     });
+    // Only the window that asked says so.
+    other.read_with(cx, |other, _| assert!(other.made_notice.shown().is_none()));
 }
 
 /// Stash, Pull and Pop show while nothing is conflicted, and leave once a conflict is, as after a
