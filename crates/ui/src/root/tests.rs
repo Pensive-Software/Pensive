@@ -905,7 +905,11 @@ fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContex
     cx.run_until_parked();
     view.read_with(cx, |pensive, _| {
         let notice = pensive.made_notice.on(Made::New).unwrap();
-        assert_eq!(notice.title, "Couldn't create ~/Projects/lantern-docs");
+        let folder = Path::new("~/Projects").join("lantern-docs");
+        assert_eq!(
+            notice.title,
+            format!("Couldn't create {}", folder.display())
+        );
     });
     // Only the window that asked says so.
     other.read_with(cx, |other, _| assert!(other.made_notice.shown().is_none()));
