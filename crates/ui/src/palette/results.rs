@@ -1084,6 +1084,28 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_with_a_slash_in_its_name_is_matched_and_merged_by_its_full_name() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Merge;
+        let harbor = Query {
+            shown: Some((HARBOR, Path::new("~/code/harbor"))),
+            ..query(&projects, Tab::All, Some(&keyword), "mirror")
+        };
+        let mut merged: Vec<_> = results(&harbor)
+            .into_items()
+            .map(|item| match item.action {
+                Action::Merge { branch, .. } => branch.to_string(),
+                action => panic!("{action:?} isn't a merge"),
+            })
+            .collect();
+        merged.sort();
+        assert_eq!(
+            merged,
+            ["team/mirror/feat/offline-sync", "team/mirror/release/1.9"]
+        );
+    }
+
+    #[test]
     fn a_branch_checked_out_elsewhere_says_where() {
         let projects = fixtures::projects();
         let keyword = Keyword::Worktree;
