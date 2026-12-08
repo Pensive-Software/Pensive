@@ -37,7 +37,7 @@ use theme::{Dp, dp};
 pub use demo_window::open_demo_window;
 #[cfg(feature = "mocks")]
 pub use mock_browser::MockThumbnails;
-pub use palette::{CloneRequest, Keyword, PaletteEvent, PaletteView, Tab};
+pub use palette::{Keyword, NewRepository, PaletteEvent, PaletteView, Tab};
 pub use project::base_branch::follow_base_branches;
 pub use root::{Pensive, open_window};
 

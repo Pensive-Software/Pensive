@@ -204,7 +204,7 @@ pub(crate) fn commands(
                 "New repository…",
                 None,
                 "Projects",
-                Action::NotWired("New repository"),
+                Action::Narrow(Keyword::New),
             ),
         ),
         (

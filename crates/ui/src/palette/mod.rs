@@ -14,7 +14,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription,
     Window, actions, div, prelude::*,
 };
-use model::{Checkout, Desktop, Notice, Notices, ProjectId, Projects};
+use model::{Checkout, Desktop, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
 use settings::{AnySetting, ControlState, Scope, Settings};
 
@@ -103,6 +103,8 @@ pub enum Keyword {
     Stash,
     /// A repository to clone, from the URL typed after it.
     Clone,
+    /// A new repository, named by what's typed after it.
+    New,
 }
 
 /// A keyword typed at the start of the query, which becomes a chip or switches tab.
@@ -123,6 +125,7 @@ impl Typed {
             ("merge:", Typed::Keyword(Keyword::Merge)),
             ("stash:", Typed::Keyword(Keyword::Stash)),
             ("clone:", Typed::Keyword(Keyword::Clone)),
+            ("new:", Typed::Keyword(Keyword::New)),
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
         ]
@@ -178,18 +181,17 @@ pub(crate) enum Action {
     Stash,
     /// Pops, applies or drops the stash with this sha.
     Stashed(StashVerb, SharedString),
-    Clone(CloneRequest),
-    /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
-    NotWired(&'static str),
+    /// Clones a repository or makes a new one.
+    MakeRepository(NewRepository),
     /// Nothing, for a row with no second action.
     None,
 }
 
-/// A repository to clone, and where to.
+/// A repository to make, and where: a clone of the one at `url`, or an empty one without.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CloneRequest {
-    pub url: String,
-    /// The folder the clone makes, named after the repository.
+pub struct NewRepository {
+    pub url: Option<String>,
+    /// The folder it makes, which names the repository.
     pub name: String,
     /// The folder to make it in, or `None` to ask for one.
     pub into: Option<PathBuf>,
@@ -237,8 +239,8 @@ pub enum PaletteEvent {
     Stash,
     /// Closes the palette and pops, applies or drops the stash with this sha.
     Stashed(StashVerb, SharedString),
-    /// Closes the palette and clones a repository.
-    Clone(CloneRequest),
+    /// Closes the palette and clones a repository or makes a new one.
+    MakeRepository(NewRepository),
     Dismiss,
 }
 
@@ -346,6 +348,7 @@ impl PaletteView {
             Some(Keyword::Merge) => "Search branches to merge in",
             Some(Keyword::Stash) => "Search stashes",
             Some(Keyword::Clone) => "Paste a clone URL",
+            Some(Keyword::New) => "Name the repository",
             None => self.tab.placeholder(),
         };
         self.input
@@ -537,12 +540,7 @@ impl PaletteView {
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             Action::Stash => cx.emit(PaletteEvent::Stash),
             Action::Stashed(verb, sha) => cx.emit(PaletteEvent::Stashed(verb, sha)),
-            Action::Clone(request) => cx.emit(PaletteEvent::Clone(request)),
-            // The palette's scrim would cover the toast, so it closes.
-            Action::NotWired(what) => {
-                Notices::post(Notice::not_wired(what), cx);
-                cx.emit(PaletteEvent::Dismiss);
-            }
+            Action::MakeRepository(request) => cx.emit(PaletteEvent::MakeRepository(request)),
             Action::None => {}
         }
     }
@@ -673,6 +671,7 @@ impl Render for PaletteView {
             Keyword::Merge => PaletteChip::new("merge:").removable(),
             Keyword::Stash => PaletteChip::new("stash:").removable(),
             Keyword::Clone => PaletteChip::new("clone:").removable(),
+            Keyword::New => PaletteChip::new("new:").removable(),
         });
         let tab = self.keyword.is_none().then(|| self.tab.index());
         let on_tab = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {
