@@ -847,10 +847,6 @@ fn column(
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The rows show the scope picked above the list. What draws after them goes back to the
-        // window's.
-        let window_scope = Scope::reading(cx);
-        self.scope.read(cx);
         let outline = outline(self.scope, cx);
         self.track(window, cx);
         self.show_pending(window, cx);
@@ -876,7 +872,6 @@ impl Render for SettingsView {
         let search_field = self.search_field(window, cx);
         let scope_switch = self.scope_switch(cx);
         let page = self.page_column(blocks, &outline, browsing, cx);
-        window_scope.read(cx);
         let colors = &cx.theme().colors;
         div()
             .id("settings")
@@ -949,7 +944,7 @@ mod tests {
         let drawn = |cx: &mut VisualTestContext| {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
-            cx.update(|_, cx| Scope::reading(cx))
+            cx.update(|window, cx| Scope::of(window, cx))
         };
         assert_eq!(view.read_with(cx, |view, _| view.scope), Scope::Everywhere);
         assert_eq!(drawn(cx), project);

@@ -22,7 +22,7 @@ pub(crate) static OPEN_ON: Setting<Tab> = Setting {
     name: "Starting tab",
     description: "The tab the palette opens on",
     default: Tab::All,
-    control: Control::Segmented(|_| {
+    control: Control::Segmented(|_, _| {
         Tab::ALL
             .into_iter()
             .zip(Tab::LABELS)
@@ -36,7 +36,7 @@ pub(crate) static ACTIVE_DAYS: Setting<u32> = Setting {
     name: "Active looks back",
     description: "How old work can be and still show in Active",
     default: 7,
-    control: Control::Stepper(|_| {
+    control: Control::Stepper(|_, _| {
         [1, 3, 7, 14, 30]
             .map(|days| Choice::new(days, days_label(days)))
             .into()
@@ -48,7 +48,7 @@ pub(crate) static OPACITY: Setting<u32> = Setting {
     name: "Opacity",
     description: "How solid the palette's background is over a window",
     default: 100,
-    control: Control::Stepper(|_| percents([70, 80, 90, 100])),
+    control: Control::Stepper(|_, _| percents([70, 80, 90, 100])),
 };
 
 pub(crate) static SCRIM: Setting<u32> = Setting {
@@ -56,7 +56,7 @@ pub(crate) static SCRIM: Setting<u32> = Setting {
     name: "Scrim",
     description: "How much the window behind the palette dims",
     default: 50,
-    control: Control::Segmented(|_| {
+    control: Control::Segmented(|_, _| {
         let mut choices = percents([0, 25, 50, 70]);
         choices[0].label = "None".into();
         choices

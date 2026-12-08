@@ -61,21 +61,22 @@ pub struct Setting<T: 'static> {
     pub control: Control<T>,
 }
 
-/// How a setting is changed, and which values the file can give it.
+/// How a setting is changed, and which values the file can give it. Its choices are listed for a
+/// scope, so a project can offer its own, such as the themes it shares.
 ///
 /// Every control except [`Control::Select`] and [`Control::Folder`] only accepts its choices. `Settings::load` reads those
 /// lists while other settings still read as their defaults, so the values a list accepts can't
 /// depend on another setting. Its labels and order can.
 pub enum Control<T: 'static> {
     /// Two values to flip between, off first. [`Control::Toggle`] is this for a `bool`.
-    Switch(fn(&App) -> [Choice<T>; 2]),
+    Switch(fn(Scope, &App) -> [Choice<T>; 2]),
     /// Two to four short choices side by side.
-    Segmented(fn(&App) -> Vec<Choice<T>>),
+    Segmented(fn(Scope, &App) -> Vec<Choice<T>>),
     /// A longer list of choices, or one only known at runtime. The file can hold a value that
     /// isn't listed, such as an installed font, and the control shows it as written.
-    Select(fn(&App) -> Vec<Choice<T>>),
+    Select(fn(Scope, &App) -> Vec<Choice<T>>),
     /// Ordered choices stepped through one at a time, stopping at either end.
-    Stepper(fn(&App) -> Vec<Choice<T>>),
+    Stepper(fn(Scope, &App) -> Vec<Choice<T>>),
     /// A folder, picked with the system's folder dialog. `pick` makes the value for the folder
     /// picked, and `unset` names what the default stands for, such as the folder it falls back
     /// to. The file can hold any value of the setting's type.
@@ -101,7 +102,8 @@ impl Control<bool> {
         non_upper_case_globals,
         reason = "declarations name it the way they name the other controls"
     )]
-    pub const Toggle: Self = Self::Switch(|_| [Choice::new(false, "Off"), Choice::new(true, "On")]);
+    pub const Toggle: Self =
+        Self::Switch(|_, _| [Choice::new(false, "Off"), Choice::new(true, "On")]);
 }
 
 pub struct Choice<T> {
@@ -250,15 +252,15 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
         Settings::update_global(cx, |settings, _| settings.edit(scope, self.key, value));
     }
 
-    /// What a control shows for `value`: a choice's label, or the value as written.
-    fn label(&self, value: &T, cx: &App) -> SharedString {
+    /// What a control shows for `value` in `scope`: a choice's label, or the value as written.
+    fn label(&self, value: &T, scope: Scope, cx: &App) -> SharedString {
         if let Control::Folder { unset, .. } = self.control
             && *value == self.default
         {
             return unset(cx);
         }
         match self
-            .choices(cx)
+            .choices(scope, cx)
             .into_iter()
             .find(|choice| choice.holds(value))
         {
@@ -271,23 +273,23 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
         }
     }
 
-    fn choices(&self, cx: &App) -> Vec<Choice<T>> {
+    fn choices(&self, scope: Scope, cx: &App) -> Vec<Choice<T>> {
         match self.control {
-            Control::Switch(choices) => choices(cx).into(),
+            Control::Switch(choices) => choices(scope, cx).into(),
             Control::Segmented(choices) | Control::Select(choices) | Control::Stepper(choices) => {
-                choices(cx)
+                choices(scope, cx)
             }
             Control::Folder { .. } => Vec::new(),
         }
     }
 
-    /// Moves `step` choices over from the value where edits go, around the ends when `wrap` is
-    /// set. It passes over choices that only make sense in another scope, so stepping never moves
-    /// where the setting is set.
-    fn move_by(&self, step: isize, wrap: bool, cx: &mut App) {
+    /// Moves `step` choices over from the value where edits go, among the choices its control
+    /// shows in `scope`, around the ends when `wrap` is set. It passes over choices that only make
+    /// sense in another scope, so stepping never moves where the setting is set.
+    fn move_by(&self, step: isize, wrap: bool, scope: Scope, cx: &mut App) {
         let editing = cx.default_global::<Settings>().editing();
         let value = self.get_in(editing, cx);
-        let mut choices = self.choices(cx);
+        let mut choices = self.choices(scope, cx);
         choices.retain(|choice| choice.only_in.is_none_or(|scope| scope == editing));
         if choices.is_empty() {
             return;
@@ -323,28 +325,28 @@ pub trait AnySetting: Sync {
     fn key(&self) -> &'static str;
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
-    fn state(&self, cx: &App) -> ControlState;
-    /// Flips a toggle, or moves `step` choices over. A stepper stops at either end, and the others
-    /// wrap around.
-    fn step(&self, step: isize, cx: &mut App);
+    /// What its control shows in `scope`.
+    fn state(&self, scope: Scope, cx: &App) -> ControlState;
+    /// Flips a toggle, or moves `step` of the choices its control shows in `scope` over, where
+    /// edits go. A stepper stops at either end, and the others wrap around.
+    fn step(&self, step: isize, scope: Scope, cx: &mut App);
     /// Like [`AnySetting::step`], but every control stops at the first and last choice.
-    fn step_clamped(&self, step: isize, cx: &mut App);
-    /// Picks the choice at `index`.
-    fn choose(&self, index: usize, cx: &mut App);
+    fn step_clamped(&self, step: isize, scope: Scope, cx: &mut App);
+    /// Picks the choice at `index` of those its control shows in `scope`.
+    fn choose(&self, index: usize, scope: Scope, cx: &mut App);
     /// Sets a folder control to `folder`. Other controls ignore it.
     fn pick_folder(&self, folder: PathBuf, cx: &mut App);
-    /// What the value falls back to in the scope reads go through, as a label, when that scope's
-    /// own file changes it.
-    fn changed_from(&self, cx: &App) -> Option<SharedString>;
-    /// The note of the choice the setting holds, if it has one.
-    fn note(&self, cx: &App) -> Option<Note>;
-    /// Runs the action at `index` at the foot of a select's menu.
-    fn run_action(&self, index: usize, cx: &mut App);
+    /// What the value falls back to in `scope`, as a label, when that scope's own file changes it.
+    fn changed_from(&self, scope: Scope, cx: &App) -> Option<SharedString>;
+    /// The note of the choice the setting holds in `scope`, if it has one.
+    fn note(&self, scope: Scope, cx: &App) -> Option<Note>;
+    /// Runs the action at `index` at the foot of a select's menu, as its control shows in `scope`.
+    fn run_action(&self, index: usize, scope: Scope, cx: &mut App);
     /// Goes back to what the value falls back to where edits go, which removes the key from that
     /// file.
     fn reset(&self, cx: &mut App);
-    /// Whether the file can give this setting `value`, and why not.
-    fn check(&self, value: &toml::Value, cx: &App) -> Result<(), String>;
+    /// Whether `scope`'s file can give this setting `value`, and why not.
+    fn check(&self, value: &toml::Value, scope: Scope, cx: &App) -> Result<(), String>;
 }
 
 impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for Setting<T> {
@@ -360,9 +362,9 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
         self.description
     }
 
-    fn state(&self, cx: &App) -> ControlState {
-        let value = self.get_in(Scope::reading(cx), cx);
-        let choices = self.choices(cx);
+    fn state(&self, scope: Scope, cx: &App) -> ControlState {
+        let value = self.get_in(scope, cx);
+        let choices = self.choices(scope, cx);
         let selected = choices.iter().position(|choice| choice.holds(&value));
         match self.control {
             Control::Switch(_) => ControlState::Toggle(selected == Some(1)),
@@ -371,7 +373,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
                 selected,
             },
             Control::Select(_) => ControlState::Select {
-                label: self.label(&value, cx),
+                label: self.label(&value, scope, cx),
                 sections: sections(&choices),
                 options: choices.into_iter().map(|choice| choice.label).collect(),
                 selected,
@@ -380,31 +382,31 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
                     .map(|settings| settings.actions(self.key))
                     .unwrap_or_default()
                     .iter()
-                    .map(|action| (action.icon, (action.label)(cx)))
+                    .map(|action| (action.icon, (action.label)(scope, cx)))
                     .collect(),
             },
             Control::Stepper(_) => ControlState::Stepper {
-                label: self.label(&value, cx),
+                label: self.label(&value, scope, cx),
                 can_decrease: selected.is_some_and(|index| index > 0),
                 can_increase: selected.is_some_and(|index| index + 1 < choices.len()),
             },
             Control::Folder { .. } => ControlState::Folder {
-                label: self.label(&value, cx),
+                label: self.label(&value, scope, cx),
             },
         }
     }
 
-    fn step(&self, step: isize, cx: &mut App) {
+    fn step(&self, step: isize, scope: Scope, cx: &mut App) {
         let wrap = !matches!(self.control, Control::Stepper(_));
-        self.move_by(step, wrap, cx);
+        self.move_by(step, wrap, scope, cx);
     }
 
-    fn step_clamped(&self, step: isize, cx: &mut App) {
-        self.move_by(step, false, cx);
+    fn step_clamped(&self, step: isize, scope: Scope, cx: &mut App) {
+        self.move_by(step, false, scope, cx);
     }
 
-    fn choose(&self, index: usize, cx: &mut App) {
-        let Some(choice) = self.choices(cx).into_iter().nth(index) else {
+    fn choose(&self, index: usize, scope: Scope, cx: &mut App) {
+        let Some(choice) = self.choices(scope, cx).into_iter().nth(index) else {
             return;
         };
         match choice.only_in {
@@ -419,31 +421,30 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
         }
     }
 
-    fn changed_from(&self, cx: &App) -> Option<SharedString> {
-        let scope = Scope::reading(cx);
+    fn changed_from(&self, scope: Scope, cx: &App) -> Option<SharedString> {
         let underneath = self.underneath(scope, cx);
         let changed = match scope {
             Scope::Everywhere => self.get_in(scope, cx) != underneath,
             Scope::Project(_) => cx.global::<Settings>().own_value(scope, self.key).is_some(),
         };
-        changed.then(|| self.label(&underneath, cx))
+        changed.then(|| self.label(&underneath, scope, cx))
     }
 
-    fn note(&self, cx: &App) -> Option<Note> {
-        let value = self.get_in(Scope::reading(cx), cx);
-        self.choices(cx)
+    fn note(&self, scope: Scope, cx: &App) -> Option<Note> {
+        let value = self.get_in(scope, cx);
+        self.choices(scope, cx)
             .into_iter()
             .find(|choice| choice.holds(&value))
             .and_then(|choice| choice.note)
     }
 
-    fn run_action(&self, index: usize, cx: &mut App) {
+    fn run_action(&self, index: usize, scope: Scope, cx: &mut App) {
         let run = cx
             .try_global::<Settings>()
             .and_then(|settings| settings.actions(self.key).get(index))
             .map(|action| action.run.clone());
         if let Some(run) = run {
-            run(cx);
+            run(scope, cx);
         }
     }
 
@@ -452,7 +453,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
         self.set(self.underneath(scope, cx), cx);
     }
 
-    fn check(&self, value: &toml::Value, cx: &App) -> Result<(), String> {
+    fn check(&self, value: &toml::Value, scope: Scope, cx: &App) -> Result<(), String> {
         let value: T = value
             .clone()
             .try_into()
@@ -460,7 +461,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
         if matches!(self.control, Control::Select(_) | Control::Folder { .. }) {
             return Ok(());
         }
-        let choices = self.choices(cx);
+        let choices = self.choices(scope, cx);
         if choices.iter().any(|choice| choice.holds(&value)) {
             return Ok(());
         }
@@ -488,7 +489,7 @@ mod tests {
         name: "Steps",
         description: "",
         default: 2,
-        control: Control::Stepper(|_| {
+        control: Control::Stepper(|_, _| {
             (1..=3)
                 .map(|step| Choice::new(step, step.to_string()))
                 .collect()
@@ -500,7 +501,7 @@ mod tests {
         name: "Font",
         description: "",
         default: None,
-        control: Control::Select(|_| vec![Choice::new(None, "From the theme")]),
+        control: Control::Select(|_, _| vec![Choice::new(None, "From the theme")]),
     };
 
     #[gpui::test]
@@ -508,7 +509,7 @@ mod tests {
         cx.update(|cx| {
             FONT.set(Some("Fira Code".into()), cx);
             assert_eq!(
-                FONT.state(cx),
+                FONT.state(Scope::Everywhere, cx),
                 ControlState::Select {
                     label: "Fira Code".into(),
                     options: vec!["From the theme".into()],
@@ -525,7 +526,7 @@ mod tests {
         name: "Local",
         description: "",
         default: 1,
-        control: Control::Select(|_| {
+        control: Control::Select(|_, _| {
             vec![
                 Choice::new(1, "One"),
                 Choice::new(2, "Two").only_in(Scope::Project(3)),
@@ -538,14 +539,14 @@ mod tests {
     fn stepping_passes_over_choices_for_another_scope(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let project = Scope::Project(3);
-            LOCAL.step(1, cx);
+            LOCAL.step(1, Scope::Everywhere, cx);
             assert_eq!(LOCAL.get_in(Scope::Everywhere, cx), 3);
             assert_eq!(
                 cx.global::<Settings>().owner(project, "local"),
                 Scope::Everywhere
             );
-            LOCAL.step(-1, cx);
-            Settings::edit_in(project, cx, |cx| LOCAL.step(1, cx));
+            LOCAL.step(-1, Scope::Everywhere, cx);
+            Settings::edit_in(project, cx, |cx| LOCAL.step(1, project, cx));
             assert_eq!(LOCAL.get_in(project, cx), 2);
             assert_eq!(LOCAL.get_in(Scope::Everywhere, cx), 1);
         });
@@ -556,7 +557,7 @@ mod tests {
         name: "Swatch",
         description: "",
         default: 1,
-        control: Control::Select(|_| {
+        control: Control::Select(|_, _| {
             vec![
                 Choice::new(1, "Ink"),
                 Choice::new(2, "Moss").section("Faint"),
@@ -571,13 +572,16 @@ mod tests {
     #[gpui::test]
     fn a_select_groups_its_sections_and_warns_about_the_held_choice(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let ControlState::Select { sections, .. } = SWATCH.state(cx) else {
+            let ControlState::Select { sections, .. } = SWATCH.state(Scope::Everywhere, cx) else {
                 panic!("a select's state");
             };
             assert_eq!(sections, [(1, "Faint".into()), (3, "Bright".into())]);
-            assert_eq!(SWATCH.note(cx), None);
+            assert_eq!(SWATCH.note(Scope::Everywhere, cx), None);
             SWATCH.set(3, cx);
-            assert_eq!(SWATCH.note(cx), Some(Note::Warning("Hard to read".into())));
+            assert_eq!(
+                SWATCH.note(Scope::Everywhere, cx),
+                Some(Note::Warning("Hard to read".into()))
+            );
         });
     }
 
@@ -587,18 +591,18 @@ mod tests {
             let ran = Rc::new(Cell::new(false));
             let action = SelectAction {
                 icon: "copy",
-                label: |_| "Copy".into(),
+                label: |_, _| "Copy".into(),
                 run: Rc::new({
                     let ran = ran.clone();
-                    move |_| ran.set(true)
+                    move |_, _| ran.set(true)
                 }),
             };
             Settings::add_action(FONT.key, action, cx);
-            let ControlState::Select { actions, .. } = FONT.state(cx) else {
+            let ControlState::Select { actions, .. } = FONT.state(Scope::Everywhere, cx) else {
                 panic!("a select's state");
             };
             assert_eq!(actions, [("copy", "Copy".into())]);
-            FONT.run_action(0, cx);
+            FONT.run_action(0, Scope::Everywhere, cx);
             assert!(ran.get());
         });
     }
@@ -618,17 +622,16 @@ mod tests {
     fn an_edit_in_a_project_keeps_only_what_differs_from_the_users(cx: &mut TestAppContext) {
         cx.update(|cx| {
             STEPS.set(1, cx);
-            Scope::Project(7).read(cx);
             Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.set(3, cx));
             let settings = cx.global::<Settings>();
             assert_eq!(settings.project_source(7), Some("steps = 3\n"));
             assert_eq!(settings.source(), "steps = 1\n");
-            assert_eq!(STEPS.changed_from(cx), Some("1".into()));
+            assert_eq!(STEPS.changed_from(Scope::Project(7), cx), Some("1".into()));
 
             Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.reset(cx));
             assert_eq!(STEPS.get_in(Scope::Project(7), cx), 1);
             assert_eq!(cx.global::<Settings>().editing(), Scope::Everywhere);
-            assert_eq!(STEPS.changed_from(cx), None);
+            assert_eq!(STEPS.changed_from(Scope::Project(7), cx), None);
             assert_eq!(cx.global::<Settings>().project_source(7), Some(""));
         });
     }
@@ -644,11 +647,17 @@ mod tests {
     #[gpui::test]
     fn a_toggle_flips_between_its_two_choices(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            assert_eq!(SHOWN.state(cx), ControlState::Toggle(true));
-            SHOWN.step(1, cx);
-            assert_eq!(SHOWN.state(cx), ControlState::Toggle(false));
-            assert_eq!(SHOWN.changed_from(cx), Some("On".into()));
-            SHOWN.step(-1, cx);
+            assert_eq!(
+                SHOWN.state(Scope::Everywhere, cx),
+                ControlState::Toggle(true)
+            );
+            SHOWN.step(1, Scope::Everywhere, cx);
+            assert_eq!(
+                SHOWN.state(Scope::Everywhere, cx),
+                ControlState::Toggle(false)
+            );
+            assert_eq!(SHOWN.changed_from(Scope::Everywhere, cx), Some("On".into()));
+            SHOWN.step(-1, Scope::Everywhere, cx);
             assert!(SHOWN.get_in(Scope::Everywhere, cx));
         });
     }
@@ -658,17 +667,23 @@ mod tests {
         name: "Level",
         description: "",
         default: 5,
-        control: Control::Switch(|_| [Choice::new(1, "Low"), Choice::new(2, "High")]),
+        control: Control::Switch(|_, _| [Choice::new(1, "Low"), Choice::new(2, "High")]),
     };
 
     #[gpui::test]
     fn a_switch_over_numbers_starts_from_off_when_its_default_isnt_listed(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            assert_eq!(LEVEL.state(cx), ControlState::Toggle(false));
-            LEVEL.step(1, cx);
+            assert_eq!(
+                LEVEL.state(Scope::Everywhere, cx),
+                ControlState::Toggle(false)
+            );
+            LEVEL.step(1, Scope::Everywhere, cx);
             assert_eq!(LEVEL.get_in(Scope::Everywhere, cx), 1);
-            LEVEL.step(1, cx);
-            assert_eq!(LEVEL.state(cx), ControlState::Toggle(true));
+            LEVEL.step(1, Scope::Everywhere, cx);
+            assert_eq!(
+                LEVEL.state(Scope::Everywhere, cx),
+                ControlState::Toggle(true)
+            );
         });
     }
 
@@ -677,7 +692,9 @@ mod tests {
         name: "Limit",
         description: "",
         default: Some(3),
-        control: Control::Stepper(|_| vec![Choice::new(None, "None"), Choice::new(Some(3), "3")]),
+        control: Control::Stepper(|_, _| {
+            vec![Choice::new(None, "None"), Choice::new(Some(3), "3")]
+        }),
     };
 
     #[gpui::test]
@@ -695,7 +712,7 @@ mod tests {
         name: "Size",
         description: "",
         default: None,
-        control: Control::Stepper(|_| {
+        control: Control::Stepper(|_, _| {
             vec![
                 Choice::new(Some(1), "1 px"),
                 Choice::new(None, "2 px").also(Some(2)),
@@ -709,20 +726,20 @@ mod tests {
         cx.update(|cx| {
             SIZE.set(Some(2), cx);
             assert_eq!(
-                SIZE.state(cx),
+                SIZE.state(Scope::Everywhere, cx),
                 ControlState::Stepper {
                     label: "2 px".into(),
                     can_decrease: true,
                     can_increase: true,
                 }
             );
-            SIZE.step(1, cx);
+            SIZE.step(1, Scope::Everywhere, cx);
             assert_eq!(SIZE.get_in(Scope::Everywhere, cx), Some(3));
-            SIZE.step(-1, cx);
+            SIZE.step(-1, Scope::Everywhere, cx);
             assert_eq!(SIZE.get_in(Scope::Everywhere, cx), None);
-            assert!(SIZE.check(&2.into(), cx).is_ok());
+            assert!(SIZE.check(&2.into(), Scope::Everywhere, cx).is_ok());
             assert_eq!(
-                SIZE.check(&4.into(), cx),
+                SIZE.check(&4.into(), Scope::Everywhere, cx),
                 Err("expected one of 1, 2, 3".to_string())
             );
         });
@@ -745,42 +762,49 @@ mod tests {
             let unset = ControlState::Folder {
                 label: "The user's cache".into(),
             };
-            assert_eq!(CACHE.state(cx), unset);
-            CACHE.step(1, cx);
+            assert_eq!(CACHE.state(Scope::Everywhere, cx), unset);
+            CACHE.step(1, Scope::Everywhere, cx);
             assert_eq!(CACHE.get_in(Scope::Everywhere, cx), None);
 
             let folder = PathBuf::from("cache");
             CACHE.pick_folder(folder.clone(), cx);
             assert_eq!(CACHE.get_in(Scope::Everywhere, cx), Some(folder));
             assert_eq!(
-                CACHE.state(cx),
+                CACHE.state(Scope::Everywhere, cx),
                 ControlState::Folder {
                     label: "cache".into(),
                 }
             );
-            assert_eq!(CACHE.changed_from(cx), Some("The user's cache".into()));
-            assert!(CACHE.check(&"elsewhere".into(), cx).is_ok());
+            assert_eq!(
+                CACHE.changed_from(Scope::Everywhere, cx),
+                Some("The user's cache".into())
+            );
+            assert!(
+                CACHE
+                    .check(&"elsewhere".into(), Scope::Everywhere, cx)
+                    .is_ok()
+            );
             CACHE.reset(cx);
-            assert_eq!(CACHE.state(cx), unset);
+            assert_eq!(CACHE.state(Scope::Everywhere, cx), unset);
         });
     }
 
     #[gpui::test]
     fn a_stepper_stops_at_either_end(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            STEPS.step(1, cx);
+            STEPS.step(1, Scope::Everywhere, cx);
             assert_eq!(STEPS.get_in(Scope::Everywhere, cx), 3);
             assert_eq!(
-                STEPS.state(cx),
+                STEPS.state(Scope::Everywhere, cx),
                 ControlState::Stepper {
                     label: "3".into(),
                     can_decrease: true,
                     can_increase: false,
                 }
             );
-            STEPS.step(1, cx);
+            STEPS.step(1, Scope::Everywhere, cx);
             assert_eq!(STEPS.get_in(Scope::Everywhere, cx), 3);
-            STEPS.step(-5, cx);
+            STEPS.step(-5, Scope::Everywhere, cx);
             assert_eq!(STEPS.get_in(Scope::Everywhere, cx), 1);
         });
     }

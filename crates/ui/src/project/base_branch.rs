@@ -57,8 +57,7 @@ pub(crate) fn list_branches_unless_listed(projects: Entity<Projects>, cx: &mut A
 }
 
 /// Automatic, then each of the project's branches, each set in the project.
-fn choices(cx: &App) -> Vec<Choice<Option<SharedString>>> {
-    let scope = Scope::reading(cx);
+fn choices(scope: Scope, cx: &App) -> Vec<Choice<Option<SharedString>>> {
     let projects = cx.try_global::<OpenProjects>().map(|open| open.0.read(cx));
     let project = match scope {
         Scope::Project(id) => projects.and_then(|projects| projects.project(ProjectId(id))),
@@ -123,12 +122,10 @@ mod tests {
         let project = Scope::Project(PENSIVE.0);
         let pick = |branch: Option<&str>, cx: &mut TestAppContext| {
             cx.update(|cx| {
-                project.while_reading(cx, |cx| {
-                    let choices = choices(cx);
-                    let wanted = branch.map(SharedString::from);
-                    let index = choices.iter().position(|it| it.value == wanted).unwrap();
-                    BASE_BRANCH.choose(index, cx);
-                })
+                let choices = choices(project, cx);
+                let wanted = branch.map(SharedString::from);
+                let index = choices.iter().position(|it| it.value == wanted).unwrap();
+                BASE_BRANCH.choose(index, project, cx);
             });
         };
         // Checked out in the root, so it has no base of its own.

@@ -28,7 +28,7 @@ pub(crate) static SAVE: Setting<SaveMode> = Setting {
     description: "Auto saves a second after you stop typing and when you leave the file. Manual \
                   saves only when you ask",
     default: SaveMode::Auto,
-    control: Control::Segmented(|_| {
+    control: Control::Segmented(|_, _| {
         vec![
             Choice::new(SaveMode::Auto, "Auto"),
             Choice::new(SaveMode::Manual, "Manual"),
