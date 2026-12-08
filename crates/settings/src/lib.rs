@@ -9,5 +9,7 @@ mod setting;
 mod store;
 
 pub use scope::Scope;
-pub use setting::{AnySetting, Category, Choice, Control, ControlState, Note, Page, Setting};
+pub use setting::{
+    AnySetting, Category, Choice, Control, ControlState, Folder, Note, Page, Setting,
+};
 pub use store::{PROJECT_TABLE, SelectAction, Settings, bad_value};

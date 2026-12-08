@@ -2,23 +2,25 @@
 
 mod commands;
 mod items;
+mod merges;
 mod options;
 mod results;
+mod worktrees;
 
 use std::path::PathBuf;
 
-use components::{CommandPalette, PaletteChip, PaletteSection};
+use components::{CommandPalette, IconButton, IconName, PaletteChip, PaletteSection};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Subscription, Window,
-    actions, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription,
+    Window, actions, div, prelude::*,
 };
-use model::{Checkout, Notice, Notices, ProjectId, Projects};
+use model::{Checkout, Desktop, Notice, Notices, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
 use settings::{AnySetting, ControlState, Scope, Settings};
 
 use crate::{
     key_binding,
-    project::Control,
+    project::{Control, StashVerb, worktree_folder::worktree_parent},
     settings::Place,
     smooth_scroll::SmoothScroll,
     text_editing,
@@ -26,7 +28,7 @@ use crate::{
     view_callback, view_callback_with,
 };
 pub(crate) use options::{CATEGORY, OPEN_ON, declare as declare_settings, scrim};
-use results::{Query, Results, SettingRow, results};
+use results::{Item, Query, Results, SettingRow, results};
 
 actions!(
     command_palette,
@@ -92,6 +94,12 @@ pub enum Keyword {
     Branch,
     /// Every setting, each with its control.
     Setting,
+    /// Branches to check out in a new worktree of this window's project.
+    Worktree,
+    /// Local and remote branches to merge into the branch this window shows.
+    Merge,
+    /// The repository's stashes, this branch's first.
+    Stash,
 }
 
 /// A keyword typed at the start of the query, which becomes a chip or switches tab.
@@ -108,6 +116,9 @@ impl Typed {
             ("project:", Typed::Keyword(Keyword::Project(None))),
             ("branch:", Typed::Keyword(Keyword::Branch)),
             ("setting:", Typed::Keyword(Keyword::Setting)),
+            ("worktree:", Typed::Keyword(Keyword::Worktree)),
+            ("merge:", Typed::Keyword(Keyword::Merge)),
+            ("stash:", Typed::Keyword(Keyword::Stash)),
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
         ]
@@ -139,10 +150,28 @@ pub(crate) enum Action {
         project: ProjectId,
         checkout: Checkout,
     },
+    /// Checks out a branch in a new worktree at `folder`, then shows it.
+    AddWorktree {
+        project: ProjectId,
+        folder: PathBuf,
+        checkout: Checkout,
+        new_window: bool,
+    },
+    /// Merges `branch` into the branch the window shows.
+    Merge {
+        project: ProjectId,
+        branch: SharedString,
+    },
+    /// Ends the merge left to finish in the worktree the window shows.
+    AbortMerge,
     /// Goes to the commit message.
     Commit,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
     Sync(Control),
+    /// Stashes the uncommitted changes.
+    Stash,
+    /// Pops, applies or drops the stash with this sha.
+    Stashed(StashVerb, SharedString),
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
     NotWired(&'static str),
     /// Nothing, for a row with no second action.
@@ -166,16 +195,36 @@ pub enum PaletteEvent {
         project: ProjectId,
         checkout: Checkout,
     },
+    /// Checks out the branch in a new worktree at `folder`, then shows it, in a new window when
+    /// `new_window` says so. A new branch starts where the worktree shown is.
+    AddWorktree {
+        project: ProjectId,
+        folder: PathBuf,
+        checkout: Checkout,
+        new_window: bool,
+    },
+    /// Merges `branch` into the branch of the project's worktree already shown.
+    Merge {
+        project: ProjectId,
+        branch: SharedString,
+    },
+    /// Closes the palette and aborts the shown worktree's merge.
+    AbortMerge,
     /// Closes the palette on the project's commit message.
     Commit,
     /// Closes the palette and fetches, pulls or pushes the project.
     Sync(Control),
+    /// Closes the palette and stashes the uncommitted changes.
+    Stash,
+    /// Closes the palette and pops, applies or drops the stash with this sha.
+    Stashed(StashVerb, SharedString),
     Dismiss,
 }
 
 pub struct PaletteView {
     projects: Entity<Projects>,
-    current: Option<ProjectId>,
+    /// The project open in this window, and the worktree of it shown.
+    shown: Option<(ProjectId, PathBuf)>,
     input: Entity<TextInput>,
     tab: Tab,
     keyword: Option<Keyword>,
@@ -195,7 +244,7 @@ impl PaletteView {
         });
         let mut palette = Self {
             projects,
-            current: None,
+            shown: None,
             input,
             tab: Tab::All,
             keyword: None,
@@ -208,16 +257,16 @@ impl PaletteView {
         palette
     }
 
-    /// Starts over on `tab`, for the project open in this window. `overlay` adds the shadow the
-    /// palette casts over a window.
+    /// Starts over on `tab`, for the project and worktree open in this window. `overlay` adds the
+    /// shadow the palette casts over a window.
     pub fn reset(
         &mut self,
-        current: Option<ProjectId>,
+        shown: Option<(ProjectId, PathBuf)>,
         tab: Tab,
         overlay: bool,
         cx: &mut Context<Self>,
     ) {
-        self.current = current;
+        self.shown = shown;
         self.tab = tab;
         self.keyword = None;
         self.selected = 0;
@@ -272,6 +321,9 @@ impl PaletteView {
             Some(Keyword::Project(None)) => "Search projects",
             Some(Keyword::Branch) => "Search branches and worktrees",
             Some(Keyword::Setting) => "Search settings",
+            Some(Keyword::Worktree) => "Branch name",
+            Some(Keyword::Merge) => "Search branches to merge in",
+            Some(Keyword::Stash) => "Search stashes",
             None => self.tab.placeholder(),
         };
         self.input
@@ -280,8 +332,9 @@ impl PaletteView {
 
     /// The scope of this window's project.
     fn scope(&self) -> Scope {
-        self.current
-            .map_or(Scope::Everywhere, |project| Scope::Project(project.0))
+        self.shown
+            .as_ref()
+            .map_or(Scope::Everywhere, |(project, _)| Scope::Project(project.0))
     }
 
     fn results(&self, cx: &App) -> Results {
@@ -305,16 +358,25 @@ impl PaletteView {
             .collect();
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
+        let worktree_parent =
+            (self.shown.as_ref()).and_then(|(project, _)| worktree_parent(*project, cx));
         results(&Query {
             keymap: &keymap,
             projects: self.projects.read(cx),
-            current: self.current,
+            shown: (self.shown.as_ref()).map(|(project, worktree)| (*project, worktree.as_path())),
+            worktree_parent: worktree_parent.as_deref(),
+            desktop: &Desktop::global(cx),
             tab: self.tab,
             keyword: self.keyword.as_ref(),
             text,
             settings: &setting_rows,
             active_days: options::ACTIVE_DAYS.get(cx).max(1),
         })
+    }
+
+    /// The result at `index`, counting down through every section.
+    fn item(&self, index: usize, cx: &App) -> Option<Item> {
+        self.results(cx).into_items().nth(index)
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
@@ -374,17 +436,15 @@ impl PaletteView {
         self.activate(self.selected, true, cx);
     }
 
-    /// Ctrl N: the row that creates a branch from the query, wherever it is in the results.
+    /// Ctrl N: the row that creates a branch from the query where this window is, wherever it is
+    /// in the results.
     fn confirm_create(&mut self, _: &CreateBranch, _: &mut Window, cx: &mut Context<Self>) {
         let mut items = self.results(cx).into_items();
-        let create = items.position(|item| {
-            matches!(
-                item.action,
-                Action::CheckOut {
-                    checkout: Checkout::New(_),
-                    ..
-                }
-            )
+        let create = items.position(|item| match item.action {
+            Action::CheckOut { checkout, .. } | Action::AddWorktree { checkout, .. } => {
+                matches!(checkout, Checkout::New(_))
+            }
+            _ => false,
         });
         if let Some(index) = create {
             self.activate(index, false, cx);
@@ -396,7 +456,7 @@ impl PaletteView {
     }
 
     fn activate(&mut self, index: usize, secondary: bool, cx: &mut Context<Self>) {
-        let Some(item) = self.results(cx).into_items().nth(index) else {
+        let Some(item) = self.item(index, cx) else {
             return;
         };
         let action = if secondary {
@@ -435,8 +495,23 @@ impl PaletteView {
             Action::CheckOut { project, checkout } => {
                 cx.emit(PaletteEvent::CheckOut { project, checkout })
             }
+            Action::AddWorktree {
+                project,
+                folder,
+                checkout,
+                new_window,
+            } => cx.emit(PaletteEvent::AddWorktree {
+                project,
+                folder,
+                checkout,
+                new_window,
+            }),
+            Action::Merge { project, branch } => cx.emit(PaletteEvent::Merge { project, branch }),
+            Action::AbortMerge => cx.emit(PaletteEvent::AbortMerge),
             Action::Commit => cx.emit(PaletteEvent::Commit),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
+            Action::Stash => cx.emit(PaletteEvent::Stash),
+            Action::Stashed(verb, sha) => cx.emit(PaletteEvent::Stashed(verb, sha)),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {
                 Notices::post(Notice::not_wired(what), cx);
@@ -469,7 +544,7 @@ impl PaletteView {
         if !self.input.read(cx).text().is_empty() {
             return false;
         }
-        let selected = self.results(cx).into_items().nth(self.selected);
+        let selected = self.item(self.selected, cx);
         let Some(Action::Step(key)) = selected.map(|item| item.action) else {
             return false;
         };
@@ -494,7 +569,7 @@ impl PaletteView {
         }
         let at_end = self.input.read(cx).cursor_at_end();
         let narrow = at_end
-            .then(|| self.results(cx).into_items().nth(self.selected))
+            .then(|| self.item(self.selected, cx))
             .flatten()
             .and_then(|item| item.narrow);
         match narrow {
@@ -531,6 +606,15 @@ fn find_setting(key: &str, cx: &App) -> Option<&'static dyn AnySetting> {
     cx.try_global::<Settings>()?.find(key)
 }
 
+/// Drops the stash with `sha`, from its row.
+fn drop_button(sha: SharedString, cx: &mut Context<PaletteView>) -> IconButton {
+    IconButton::new("drop", IconName::Trash2)
+        .tooltip("Drop stash")
+        .on_click(view_callback(cx, move |_: &mut PaletteView, _, cx| {
+            cx.emit(PaletteEvent::Stashed(StashVerb::Drop, sha.clone()))
+        }))
+}
+
 impl Focusable for PaletteView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.input.focus_handle(cx)
@@ -559,6 +643,9 @@ impl Render for PaletteView {
             Keyword::Project(None) => PaletteChip::new("project:").removable(),
             Keyword::Branch => PaletteChip::new("branch:").removable(),
             Keyword::Setting => PaletteChip::new("setting:").removable(),
+            Keyword::Worktree => PaletteChip::new("worktree:").removable(),
+            Keyword::Merge => PaletteChip::new("merge:").removable(),
+            Keyword::Stash => PaletteChip::new("stash:").removable(),
         });
         let tab = self.keyword.is_none().then(|| self.tab.index());
         let on_tab = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {
@@ -595,7 +682,10 @@ impl Render for PaletteView {
         for section in results.sections {
             let mut palette_section = PaletteSection::new(
                 section.label,
-                section.items.into_iter().map(|item| item.entry),
+                section.items.into_iter().map(|item| match item.action {
+                    Action::Stashed(_, sha) => item.entry.hover_control(drop_button(sha, cx)),
+                    _ => item.entry,
+                }),
             );
             if let Some(aside) = section.aside {
                 palette_section = palette_section.aside(aside);
@@ -661,7 +751,7 @@ mod tests {
             Settings::load_project(project.0, "density = \"dense\"\n", cx);
         });
         view.update(cx, |view, cx| {
-            view.current = Some(project);
+            view.shown = Some((project, PathBuf::from(fixtures::PENSIVE_ROOT)));
             view.step_setting("density", 1, cx);
             view.step_setting("palette.show_tabs", 1, cx);
         });
@@ -793,6 +883,10 @@ mod tests {
         assert_eq!(
             Typed::parse("setting:scrim"),
             Some((Typed::Keyword(Keyword::Setting), "scrim"))
+        );
+        assert_eq!(
+            Typed::parse("stash: row"),
+            Some((Typed::Keyword(Keyword::Stash), "row"))
         );
         assert_eq!(Typed::parse("projects"), None);
     }

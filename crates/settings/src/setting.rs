@@ -1,10 +1,10 @@
 //! One setting: its key in the file, what the palette and settings window show for it, and how
 //! its value is read and changed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, SharedString, UpdateGlobal};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned, de::Error as _};
 
 use crate::{Scope, Settings};
 
@@ -83,6 +83,33 @@ pub enum Control<T: 'static> {
         pick: fn(PathBuf) -> T,
         unset: fn(&App) -> SharedString,
     },
+}
+
+/// The value of a [`Control::Folder`] setting: an absolute path, since a relative one would depend
+/// on where Pensive was started.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Folder(PathBuf);
+
+impl Folder {
+    /// For [`Control::Folder`]'s `pick`, which the system's dialog gives an absolute path.
+    pub fn picked(path: PathBuf) -> Option<Self> {
+        Some(Self(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Folder {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let path = PathBuf::deserialize(deserializer)?;
+        if !path.is_absolute() {
+            return Err(D::Error::custom("it must be an absolute path"));
+        }
+        Ok(Self(path))
+    }
 }
 
 impl Control<bool> {
