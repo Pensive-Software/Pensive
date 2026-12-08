@@ -21,7 +21,7 @@ use gpui::{Context, EventEmitter, SharedString, Task};
 pub use trust::{Trust, TrustedRepositories};
 
 use crate::{
-    Backend, Changes, FileKey, GitBackend, Load, Notice, Notices, Origin, PROJECT_FILE,
+    Backend, Changes, Failure, FileKey, GitBackend, Load, Notice, Notices, Origin, PROJECT_FILE,
     ProjectFile, RecentProject, Repository, RunConfig, TomlFile, Version, WorktreeFiles, clock,
     generation::Generation, queue::Queue,
 };
@@ -281,6 +281,37 @@ impl Projects {
                 this.insert_files(worktree, files);
                 cx.notify();
             })
+        })
+    }
+
+    /// Creates an empty file at `path` in `worktree` off the UI thread, then lists the files and
+    /// reads the changes again, so it shows as untracked. Fails, leaving the file alone, when
+    /// something is already there. A read that fails after the file is created reports itself,
+    /// and doesn't make the creation fail.
+    pub fn create_file(
+        &mut self,
+        worktree: PathBuf,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        // The new file's row shows why, so the failure doesn't also toast.
+        let created = self.git.call(
+            Failure::shown("Couldn't create file"),
+            {
+                let worktree = worktree.clone();
+                move |git| git.create_file(&worktree, &path)
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            created.await?;
+            let (files, changes) = this.update(cx, |this, cx| {
+                let files = this.read_files(worktree.clone(), cx);
+                (files, this.read_changes(worktree, cx))
+            })?;
+            files.await.ok();
+            changes.await.ok();
+            Ok(())
         })
     }
 
