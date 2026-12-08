@@ -40,7 +40,7 @@ impl MergeFrom<'_> {
 }
 
 pub(super) fn results(query: &Query) -> Results {
-    let Some(project) = query.current.and_then(|id| query.projects.project(id)) else {
+    let Some(project) = query.current().and_then(|id| query.projects.project(id)) else {
         return Results::default();
     };
     let into = query.branch();

@@ -1,9 +1,11 @@
-//! A worktree's uncommitted files and its branch's commits, with how far it is from its upstream.
+//! A worktree's uncommitted files and its branch's commits, with how far it is from its upstream
+//! and the work its repository has stashed.
 
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use gpui::SharedString;
@@ -153,6 +155,19 @@ pub fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
+/// Uncommitted work set aside with `git stash`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stash {
+    pub sha: SharedString,
+    /// The branch it was made on, or none when no branch was checked out or Git didn't say, as
+    /// for an autostash.
+    pub branch: Option<SharedString>,
+    /// The message it was made with, or else the commit it was made on, or for a stash Git made
+    /// itself, such as an autostash, what Git called it.
+    pub message: SharedString,
+    pub made: SystemTime,
+}
+
 /// The branch this one started from.
 #[derive(Clone, Debug)]
 pub struct Base {
@@ -194,6 +209,8 @@ pub struct Changes {
     pub earlier: Vec<Commit>,
     /// The merge left to finish, if any.
     pub merging: Option<Merging>,
+    /// Every stash in the repository, newest first, since its worktrees share them.
+    pub stashes: Vec<Stash>,
 }
 
 impl Changes {
@@ -286,6 +303,12 @@ impl Changes {
         for file in &mut self.uncommitted {
             file.set_staged(staged);
         }
+    }
+
+    /// The stashes made on `branch`, newest first.
+    pub fn stashes_on<'a>(&'a self, branch: &'a str) -> impl Iterator<Item = &'a Stash> {
+        let on = move |stash: &&Stash| stash.branch.as_deref() == Some(branch);
+        self.stashes.iter().filter(on)
     }
 
     pub fn commit(&self, sha: &str) -> Option<&Commit> {

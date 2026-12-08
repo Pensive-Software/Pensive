@@ -16,7 +16,7 @@ pub(super) const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 pub enum SaveMode {
     /// A second after typing stops, and on leaving the file or the window.
     Auto,
-    /// Only on Ctrl S.
+    /// Only when asked to save.
     Manual,
 }
 
@@ -26,7 +26,7 @@ pub(crate) static SAVE: Setting<SaveMode> = Setting {
     key: "editor.save",
     name: "Save",
     description: "Auto saves a second after you stop typing and when you leave the file. Manual \
-                  saves on Ctrl S",
+                  saves only when you ask",
     default: SaveMode::Auto,
     control: Control::Segmented(|_| {
         vec![

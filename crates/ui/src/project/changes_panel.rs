@@ -105,7 +105,13 @@ impl ChangesPanel {
 
     /// Lays out the timeline's rows again when what they show changed, and tells the list which
     /// ones to measure again.
-    fn update_timeline(&mut self, changes: &Arc<Changes>, window: &Window, cx: &App) {
+    fn update_timeline(
+        &mut self,
+        changes: &Arc<Changes>,
+        branch: Option<SharedString>,
+        window: &Window,
+        cx: &App,
+    ) {
         let metrics = RowMetrics::of(window, cx);
         if self
             .timeline
@@ -117,6 +123,7 @@ impl ChangesPanel {
         }
         let inputs = TimelineInputs {
             changes: changes.clone(),
+            branch,
             layout: self.layout,
             uncommitted_open: self.uncommitted_open,
             earlier_expanded: self.earlier_expanded,
@@ -126,17 +133,23 @@ impl ChangesPanel {
         if self.timeline.inputs.as_ref() == Some(&inputs) {
             return;
         }
-        let items = self.timeline_items(changes);
+        let items = self.timeline_items(changes, inputs.branch.as_deref());
         splice_keyed(&self.timeline.list, &self.timeline.items, &items);
         self.timeline.items = items;
         self.timeline.inputs = Some(inputs);
     }
 
-    /// The uncommitted work and its files, then HEAD, the branch's commits newest first with
-    /// origin where pushed work starts, then the base's from before the branch, as the line
-    /// fades out.
-    fn timeline_items(&self, changes: &Changes) -> Vec<Item> {
-        let mut items = vec![Item::Uncommitted];
+    /// The work stashed on `branch`, the uncommitted work and its files, then HEAD, the branch's
+    /// commits newest first with origin where pushed work starts, then the base's from before
+    /// the branch, as the line fades out.
+    fn timeline_items(&self, changes: &Changes, branch: Option<&str>) -> Vec<Item> {
+        let mut items = Vec::new();
+        if let Some(branch) = branch
+            && changes.stashes_on(branch).next().is_some()
+        {
+            items.push(Item::Stashed);
+        }
+        items.push(Item::Uncommitted);
         if self.uncommitted_open && !changes.uncommitted.is_empty() {
             items.extend(
                 file_rows(
@@ -212,6 +225,8 @@ impl ChangesPanel {
 /// only the rows that differ.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Item {
+    /// What's stashed on the branch, and Pop.
+    Stashed,
     /// The node that stages everything, the label that folds the files, and the layout switcher.
     Uncommitted,
     UncommittedFile(FileRow),
@@ -287,6 +302,8 @@ impl RowMetrics {
 /// a row looks.
 struct TimelineInputs {
     changes: Arc<Changes>,
+    /// The branch whose stashes show.
+    branch: Option<SharedString>,
     layout: FileLayout,
     uncommitted_open: bool,
     earlier_expanded: bool,
@@ -298,6 +315,7 @@ impl PartialEq for TimelineInputs {
     fn eq(&self, other: &Self) -> bool {
         // Changes are replaced, never changed in place, while anything else holds them.
         Arc::ptr_eq(&self.changes, &other.changes)
+            && self.branch == other.branch
             && self.layout == other.layout
             && self.uncommitted_open == other.uncommitted_open
             && self.earlier_expanded == other.earlier_expanded
@@ -361,7 +379,9 @@ impl ProjectView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        self.changes_panel.update_timeline(changes, window, cx);
+        let branch = self.branch(cx);
+        self.changes_panel
+            .update_timeline(changes, branch, window, cx);
         let colors = &cx.theme().colors;
         div()
             .flex()
@@ -440,6 +460,7 @@ impl ProjectView {
         };
         let changes = self.changes(cx);
         match item {
+            Item::Stashed => self.stashed(&changes, cx),
             Item::Uncommitted => self.uncommitted(&changes, cx).into_any_element(),
             Item::UncommittedFile(row) => file_line(
                 TimelineLine::Dashed,
@@ -517,12 +538,14 @@ impl ProjectView {
                     .flex_1()
                     .min_w_0()
                     .ml_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
                     .typeset(density.small)
                     .text_color(colors.text_faint)
                     .children(changes.base.as_ref().map(|base| {
-                        format!("{} ahead of {}", changes.ahead_of_base(), base.branch)
+                        FadeText::new(format!(
+                            "{} ahead of {}",
+                            changes.ahead_of_base(),
+                            base.branch
+                        ))
                     })),
             )
             .child(
@@ -644,6 +667,7 @@ impl ProjectView {
                         )
                     }),
             )
+            .child(self.stash_button(total > 0, cx))
             .child(
                 SegmentedControl::icons(
                     "file-layout",

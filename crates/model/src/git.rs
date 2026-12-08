@@ -110,6 +110,26 @@ pub trait GitBackend: Send + Sync + Debug {
 
     /// Puts the worktree back as it was before the merge left to finish. Fails with none.
     fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()>;
+
+    /// Sets aside every uncommitted change in the worktree, untracked files too but not ignored
+    /// ones, as a stash with `message`, and leaves nothing uncommitted. Fails when there's nothing
+    /// to stash, and while a conflict is left to resolve.
+    fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()>;
+
+    /// Brings back the stash at `sha`, with its staged files staged again when nothing is staged
+    /// and Git can do that. A conflict leaves its files to resolve and keeps the stash, even when
+    /// popping. Fails when there's no such stash, and when the stash would overwrite uncommitted
+    /// changes, which Git may refuse partway through.
+    fn restore_stash(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        sha: &str,
+        restore: Restore,
+    ) -> Result<Restored>;
+
+    /// Deletes the stash at `sha` without bringing it back.
+    fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()>;
 }
 
 /// How a merge went.
@@ -141,6 +161,23 @@ impl Checkout {
             Self::Existing(branch) | Self::New(branch) | Self::NewFrom { branch, .. } => branch,
         }
     }
+}
+
+/// What happens to a stash once it's brought back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restore {
+    /// Drops it.
+    Pop,
+    /// Keeps it.
+    Apply,
+}
+
+/// How a stash came back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restored {
+    Clean,
+    /// With files left to resolve, and the stash kept.
+    Conflicted,
 }
 
 /// A repository as Git reports it.

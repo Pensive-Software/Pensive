@@ -11,6 +11,7 @@ mod main_view;
 #[cfg(feature = "mocks")]
 mod mocks;
 mod side_panel;
+mod stash;
 mod tree;
 pub(crate) mod worktree_folder;
 
@@ -48,6 +49,8 @@ use crate::{
 pub(crate) use mocks::mocks;
 
 actions!(project, [CopyPath, CommitStaged, FilterFiles]);
+
+pub(crate) use stash::StashVerb;
 
 const CONTEXT: &str = "ProjectView";
 /// How long the pointer rests on a file before its path shows.
@@ -132,6 +135,9 @@ pub enum Control {
     Pull,
     Push,
     Commit,
+    Stash,
+    /// The Stashed row's Pop, where what's done to any stash reports.
+    Stashed(StashVerb),
     NewFile,
     /// A panel on the rail with nothing in it yet.
     Panel(Panel),
@@ -144,6 +150,8 @@ impl Control {
             Control::Pull => "Pull",
             Control::Push => "Push",
             Control::Commit => "Commit",
+            Control::Stash => "Stash",
+            Control::Stashed(verb) => verb.name(),
             Control::NewFile => "New file",
             Control::Panel(_) => "This panel",
         }
@@ -293,6 +301,12 @@ impl ProjectView {
             .detach();
     }
 
+    /// The branch checked out in the worktree, or none when its head is detached.
+    fn branch(&self, cx: &App) -> Option<SharedString> {
+        let projects = self.projects.read(cx);
+        projects.branch(self.project, &self.worktree).cloned()
+    }
+
     /// The worktree's changes as cached, or none until they've been read. Shared with the cache,
     /// so this copies no files.
     fn changes(&self, cx: &App) -> Arc<Changes> {
@@ -344,9 +358,7 @@ impl ProjectView {
     /// Shows that `control` isn't wired up yet, as if it had just been used.
     #[cfg(feature = "mocks")]
     pub fn show_not_wired(&mut self, control: Control, cx: &mut Context<Self>) {
-        let notice = Notice::not_wired(control.name());
-        self.notice = Some(ControlNotice::lasting(control, notice));
-        cx.notify();
+        self.show_lasting(control, Notice::not_wired(control.name()), cx);
     }
 
     /// Shows that `control` failed with Git's `error`, as if it had just been used.
@@ -354,6 +366,12 @@ impl ProjectView {
     pub fn show_failure(&mut self, control: Control, error: &str, cx: &mut Context<Self>) {
         let error = anyhow::anyhow!(error.to_owned());
         let notice = Notice::failed(control.failed(), Origin::Git, &error);
+        self.show_lasting(control, notice, cx);
+    }
+
+    /// Shows `notice` on `control`, as if it had just been used.
+    #[cfg(feature = "mocks")]
+    pub fn show_lasting(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
         self.notice = Some(ControlNotice::lasting(control, notice));
         cx.notify();
     }
@@ -615,7 +633,7 @@ impl ProjectView {
         self.run_git(
             Control::Commit,
             |projects, worktree, cx| projects.commit(worktree, message, cx),
-            Self::committed,
+            |this, (), cx| this.committed(cx),
             cx,
         );
     }
@@ -628,7 +646,7 @@ impl ProjectView {
             Control::Push => Projects::push,
             _ => return,
         };
-        self.run_git(control, sync, |_, _| {}, cx);
+        self.run_git(control, sync, |_, (), _| {}, cx);
     }
 
     fn is_running(&self, control: Control) -> bool {
@@ -638,11 +656,11 @@ impl ProjectView {
     /// Runs the Git command `start` begins for `control`, unless it's already running. The
     /// control shows busy until it's done, then `done` runs, or the control shows why Git
     /// refused.
-    fn run_git(
+    fn run_git<T: 'static>(
         &mut self,
         control: Control,
-        start: impl FnOnce(&mut Projects, &Path, &mut Context<Projects>) -> Task<anyhow::Result<()>>,
-        done: fn(&mut Self, &mut Context<Self>),
+        start: impl FnOnce(&mut Projects, &Path, &mut Context<Projects>) -> Task<anyhow::Result<T>>,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         if self.is_running(control) || !self.trusted_or_ask(cx) {
@@ -664,7 +682,7 @@ impl ProjectView {
             this.update(cx, |this, cx| {
                 this.running.remove(&control);
                 match result {
-                    Ok(()) => done(this, cx),
+                    Ok(value) => done(this, value, cx),
                     Err(error) => {
                         let notice = Notice::failed(control.failed(), Origin::Git, &error);
                         this.show_notice(control, notice, cx);
@@ -682,6 +700,11 @@ impl ProjectView {
     fn committed(&mut self, cx: &mut Context<Self>) {
         self.message
             .update(cx, |message, cx| message.set_text("", cx));
+        self.reselect_if_gone(cx);
+    }
+
+    /// Moves off a selected uncommitted file that's no longer uncommitted.
+    fn reselect_if_gone(&mut self, cx: &mut Context<Self>) {
         let changes = self.changes(cx);
         let gone = self
             .selected
@@ -1029,6 +1052,35 @@ mod tests {
             assert!(!view.is_running(Control::Commit));
             assert!(view.notice.is_none());
         });
+    }
+
+    #[gpui::test]
+    async fn a_stash_sets_every_file_aside_and_pop_brings_them_back(cx: &mut TestAppContext) {
+        let (view, projects, _, cx) = project_window(cx).await;
+        view.update(cx, |view, _| assert!(view.selected.is_some()));
+        let paths = |changes: &Changes| -> Vec<_> {
+            let files = changes.uncommitted.iter();
+            files.map(|file| file.path.clone()).collect()
+        };
+        let before = paths(&changes(&projects, cx));
+
+        view.update(cx, |view, cx| view.stash(cx));
+        cx.run_until_parked();
+        let stashed = changes(&projects, cx);
+        assert_eq!(paths(&stashed), Vec::<PathBuf>::new());
+        view.update(cx, |view, _| assert_eq!(view.selected, None));
+        let sha = stashed.stashes_on("feat/command-palette").next().unwrap();
+        let sha = sha.sha.clone();
+        view.update(cx, |view, cx| {
+            view.stash(cx);
+            let shown = view.notice.as_ref().unwrap();
+            assert_eq!(shown.notice.title, "Nothing to stash");
+            view.use_stash(StashVerb::Pop, sha, cx);
+        });
+        cx.run_until_parked();
+        let popped = changes(&projects, cx);
+        assert_eq!(paths(&popped), before);
+        assert_eq!(popped.stashes, []);
     }
 
     #[gpui::test]

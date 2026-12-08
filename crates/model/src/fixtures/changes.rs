@@ -150,6 +150,7 @@ impl WorktreeSamples {
             commits: commits(self.commits),
             earlier: commits(self.earlier),
             merging,
+            stashes: Vec::new(),
         }
     }
 }
