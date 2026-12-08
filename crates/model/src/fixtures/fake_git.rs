@@ -799,6 +799,13 @@ mod tests {
         contract::git(&FakeGit::default(), Path::new(PENSIVE_ROOT));
     }
 
+    /// The contract's reads on the sample the Merge mocks are drawn from: a conflicted file, a
+    /// staged rename and the rest, partway through a merge.
+    #[test]
+    fn keeps_the_git_contract_mid_merge() {
+        contract::git(&FakeGit::default(), Path::new(HARBOR_ROOT));
+    }
+
     #[test]
     fn keeps_the_table_of_states() {
         contract::states(&mut |state, check| {
