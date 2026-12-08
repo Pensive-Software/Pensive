@@ -18,7 +18,7 @@ use crate::{
 pub(crate) type Tree = BTreeMap<PathBuf, Version>;
 
 #[derive(Debug, Default)]
-pub(crate) struct WorktreeState {
+pub(crate) struct FakeWorktree {
     pub disk: Tree,
     /// What the next commit takes.
     pub index: Tree,
@@ -57,7 +57,7 @@ pub(crate) struct Described {
 /// A file a stash set aside: its path, and what the index and the disk had there.
 pub(crate) type SetAside = (PathBuf, Option<Version>, Option<Version>);
 
-impl WorktreeState {
+impl FakeWorktree {
     /// The changes, with the commits and up to `earlier` of the base's.
     pub fn changes(&self, earlier: usize) -> Changes {
         Changes {

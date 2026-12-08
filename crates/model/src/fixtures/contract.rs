@@ -206,7 +206,8 @@ fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
     }
 }
 
-/// Writing a file makes the folder it's in, where a worktree's own `.toml` files can't be listed.
+/// Uses a folder of its own, since a worktree's root can already hold `.toml` files, such as the
+/// pensive sample's `Cargo.toml`.
 fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, worktree: &Path) {
     let folder = Path::new("contract-toml");
     let listed = |folder: &Path| backend.toml_files(worktree, folder).unwrap();

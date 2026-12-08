@@ -22,7 +22,7 @@ use crate::{
     Merged, Repository, Restore, Restored, Source, Stash, TomlFile, Trust, Upstream, Version,
     Worktree, WorktreeFiles, clock,
 };
-pub(super) use worktree::{Described, Recorded, WorktreeState, set};
+pub(super) use worktree::{Described, FakeWorktree, Recorded, set};
 use worktree::{SetAside, git_order};
 
 /// The pensive sample's `.pensive/project.toml`. The other samples have none.
@@ -58,7 +58,7 @@ pub struct FakeGit {
     /// The samples, with the branches created and checked out since.
     repositories: Mutex<Vec<Repository>>,
     /// Each worktree's files, index and HEAD, by its path.
-    worktrees: Mutex<HashMap<PathBuf, WorktreeState>>,
+    worktrees: Mutex<HashMap<PathBuf, FakeWorktree>>,
     /// Each repository's stashes by its root, newest first, with the files each set aside.
     stashes: Mutex<HashMap<PathBuf, Vec<MadeStash>>>,
     /// How many shas commits and stashes have been given, so no two share one.
@@ -173,7 +173,7 @@ impl FakeGit {
     fn in_worktree<T>(
         &self,
         path: &Path,
-        run: impl FnOnce(&mut WorktreeState) -> Result<T>,
+        run: impl FnOnce(&mut FakeWorktree) -> Result<T>,
     ) -> Result<T> {
         let mut worktrees = self.worktrees.lock().expect("not poisoned");
         let state = worktrees.get_mut(path).ok_or_else(|| {
@@ -252,7 +252,7 @@ impl FakeGit {
     /// Keeps a worktree at `path` with no files and no commits.
     fn add_empty(&self, path: &Path) {
         let mut worktrees = self.worktrees.lock().expect("not poisoned");
-        worktrees.insert(path.to_path_buf(), WorktreeState::default());
+        worktrees.insert(path.to_path_buf(), FakeWorktree::default());
     }
 
     /// A sha no commit or stash has had, starting with `prefix`.
@@ -516,7 +516,7 @@ impl GitBackend for FakeGit {
 
     fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
-        self.in_worktree(worktree, WorktreeState::abort_merge)
+        self.in_worktree(worktree, FakeWorktree::abort_merge)
     }
 
     /// The new worktree has no files and no commits.

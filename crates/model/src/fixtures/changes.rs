@@ -18,8 +18,8 @@ use gpui::SharedString;
 use super::{
     DOTFILES, GLYPH_UI, HARBOR, LANTERN, PENSIVE, ZED,
     fake_git::{
-        Described, Recorded, SAMPLE_PROJECT_FILE, SAMPLE_PROJECT_THEME, SAMPLE_THEME_FILE,
-        WorktreeState, set,
+        Described, FakeWorktree, Recorded, SAMPLE_PROJECT_FILE, SAMPLE_PROJECT_THEME,
+        SAMPLE_THEME_FILE, set,
     },
 };
 use crate::{
@@ -35,7 +35,7 @@ pub fn changes() -> Changes {
 
 /// The main worktree at `worktree` as the samples leave it, or with `changed` false their files
 /// with nothing changed and no commits, if it's a sample project's.
-pub(crate) fn worktree(worktree: &Path, changed: bool) -> Option<WorktreeState> {
+pub(crate) fn worktree(worktree: &Path, changed: bool) -> Option<FakeWorktree> {
     let samples = samples_in(worktree)?;
     let listed = if worktree == Path::new(super::PENSIVE_ROOT) {
         super::worktree_files()
@@ -148,10 +148,10 @@ impl WorktreeSamples {
 
     /// The worktree with the `listed` files on disk, each as the newest sample of it leaves it,
     /// then with the uncommitted changes when `changed` says so.
-    fn state(self, listed: WorktreeFiles, changed: bool) -> WorktreeState {
-        let mut state = WorktreeState {
+    fn state(self, listed: WorktreeFiles, changed: bool) -> FakeWorktree {
+        let mut state = FakeWorktree {
             ignored_folders: listed.ignored_folders,
-            ..WorktreeState::default()
+            ..FakeWorktree::default()
         };
         for path in listed.files {
             let text = self.newest(&path);
@@ -239,7 +239,7 @@ impl Sample {
     }
 
     /// Leaves `state` with this uncommitted change, staged as it says.
-    fn apply(self, state: &mut WorktreeState) {
+    fn apply(self, state: &mut FakeWorktree) {
         let (old, new) = &self.versions;
         let (path, from) = (&self.change.path, self.old_path());
         let present = |version: &Version| (*version != Version::Missing).then(|| version.clone());
