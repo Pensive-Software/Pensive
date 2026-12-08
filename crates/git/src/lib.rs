@@ -4,6 +4,7 @@ mod changes;
 mod checkout;
 mod command;
 mod commit;
+mod conflicts;
 mod create;
 mod files;
 mod find;
@@ -588,7 +589,7 @@ mod tests {
 
         assert_eq!(merge(), Merged::Conflicted);
         let changes = repo.changes();
-        let merging = changes.merging.as_ref().unwrap();
+        let merging = changes.merging().unwrap();
         assert_eq!(merging.from, "side");
         assert_eq!(merging.message, "Merge branch 'side'");
         assert_eq!(changes.conflicted_count(), 1);
@@ -597,7 +598,7 @@ mod tests {
             "merged again with a merge left to finish"
         );
         cli.abort_merge(&path, Trust::Trusted).unwrap();
-        assert_eq!(repo.changes().merging, None);
+        assert_eq!(repo.changes().merging(), None);
         assert_eq!(fs::read_to_string(path.join("a.rs")).unwrap(), "main\n");
 
         assert_eq!(merge(), Merged::Conflicted);
@@ -605,8 +606,34 @@ mod tests {
         repo.set_staged(&[PathBuf::from("a.rs")], true).unwrap();
         cli.commit(&path, Trust::Trusted, "Merge branch 'side'")
             .unwrap();
-        assert_eq!(repo.changes().merging, None);
+        assert_eq!(repo.changes().merging(), None);
         assert_eq!(repo.rev_parse("HEAD^2"), repo.rev_parse("side"));
+    }
+
+    /// Git stashes a merge whose conflicts are all resolved and drops the merge, which is why
+    /// Pensive doesn't offer it. The backend does what Git does.
+    #[test]
+    fn a_stash_drops_a_merge_whose_conflicts_are_resolved() {
+        let repo = Repo::new();
+        repo.write("a.rs", "a\n");
+        repo.commit_all("first");
+        repo.run(&["checkout", "-q", "-b", "side"]);
+        repo.write("a.rs", "side\n");
+        repo.commit_all("on side");
+        repo.run(&["checkout", "-q", "main"]);
+        repo.write("a.rs", "main\n");
+        repo.commit_all("on main");
+        let (cli, path) = (GitCli::from_env(), repo.path());
+        assert_eq!(
+            cli.merge(&path, Trust::Trusted, "side").unwrap(),
+            Merged::Conflicted
+        );
+        repo.write("a.rs", "both\n");
+        repo.set_staged(&[PathBuf::from("a.rs")], true).unwrap();
+        let resolved = repo.changes();
+        assert!(resolved.can_stash() && !resolved.offers_stash());
+        cli.stash(&path, Trust::Trusted, "Stash").unwrap();
+        assert_eq!(repo.changes().merging(), None);
     }
 
     #[cfg(unix)]

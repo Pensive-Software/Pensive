@@ -21,8 +21,8 @@ use std::{
 };
 
 use crate::{
-    Branch, Changes, FileChange, GitBackend, Identity, Load, Merging, ProjectId, Projects,
-    RemoteBranch, Repository, Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
+    Branch, Changes, FileChange, GitBackend, Identity, InProgress, Load, Merging, ProjectId,
+    Projects, RemoteBranch, Repository, Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -121,9 +121,11 @@ pub fn detached_projects(merging: bool) -> Projects {
     let mut projects = projects();
     let root = PathBuf::from(PENSIVE_ROOT);
     let mut changes = Changes::clone(projects.changes(&root).expect("the samples are read"));
-    changes.merging = merging.then(|| Merging {
-        from: "master".into(),
-        message: "Merge branch 'master'".into(),
+    changes.in_progress = merging.then(|| {
+        InProgress::Merge(Merging {
+            from: "master".into(),
+            message: "Merge branch 'master'".into(),
+        })
     });
     projects.insert_changes(PENSIVE_DETACHED.into(), Load::Ready(changes));
     projects

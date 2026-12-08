@@ -130,34 +130,43 @@ impl ProjectView {
                             .child(format!("{count} on this branch")),
                     ),
             )
-            .child(
-                self.with_notice(
-                    control,
-                    self.result_button("pop", control, "Pop")
-                        .style(ButtonStyle::Outline)
-                        .small()
-                        .busy(busy)
-                        .on_click(view_callback(cx, move |this: &mut Self, _, cx| {
-                            this.use_stash(StashVerb::Pop, sha.clone(), cx)
-                        })),
-                    cx,
-                ),
+            .when(
+                changes.can_apply_stash() || self.notice.on(control).is_some(),
+                |row| {
+                    row.child(
+                        self.with_notice(
+                            control,
+                            self.result_button("pop", control, "Pop")
+                                .style(ButtonStyle::Outline)
+                                .small()
+                                .busy(busy)
+                                .on_click(view_callback(cx, move |this: &mut Self, _, cx| {
+                                    this.use_stash(StashVerb::Pop, sha.clone(), cx)
+                                })),
+                            cx,
+                        ),
+                    )
+                },
             )
             .into_any_element()
     }
 
     /// The Stash button on the Uncommitted row while there's something to stash, which shows
     /// the palette's notices about stashing too.
-    pub(super) fn stash_button(&self, has_files: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn stash_button(
+        &self,
+        offered: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         // It stays while its outcome shows, though the files are gone by then.
-        let shown = has_files || self.notice.on(Control::Stash).is_some();
-        let button = shown.then(|| {
-            components::IconButton::new("stash", IconName::Archive)
+        let shown = offered || self.notice.on(Control::Stash).is_some();
+        shown.then(|| {
+            let button = components::IconButton::new("stash", IconName::Archive)
                 .tooltip("Stash changes")
                 .busy(self.is_running(Control::Stash, cx))
                 .outcome(self.notice.tone(Control::Stash))
-                .on_click(view_callback(cx, |this: &mut Self, _, cx| this.stash(cx)))
-        });
-        div().children(button.map(|button| self.with_notice(Control::Stash, button, cx)))
+                .on_click(view_callback(cx, |this: &mut Self, _, cx| this.stash(cx)));
+            self.with_notice(Control::Stash, button, cx)
+        })
     }
 }

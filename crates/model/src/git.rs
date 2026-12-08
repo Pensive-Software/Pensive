@@ -127,7 +127,8 @@ pub trait GitBackend: Send + Sync + Debug {
 
     /// Sets aside every uncommitted change in the worktree, untracked files too but not ignored
     /// ones, as a stash with `message`, and leaves nothing uncommitted. Fails when there's nothing
-    /// to stash, and while a conflict is left to resolve.
+    /// to stash, and while a conflict is left to resolve. A merge in progress ends, as Git's stash
+    /// ends it.
     fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()>;
 
     /// Brings back the stash at `sha`, with its staged files staged again when nothing is staged

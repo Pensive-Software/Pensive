@@ -26,8 +26,8 @@ mod worktree_files;
 
 pub use backend::{Backend, Failure};
 pub use changes::{
-    Base, Changes, Commit, FileChange, FileKey, FileStatus, Merging, Source, Staging, Stash,
-    Symbol, SymbolKind, Upstream, short_sha,
+    Base, Changes, Commit, FileChange, FileKey, FileStatus, InProgress, Merging, Source, Staging,
+    Stash, Symbol, SymbolKind, Upstream, short_sha,
 };
 pub use claims::{Claim, Claims};
 pub use config::{ConfigBackend, ConfigEvent, ConfigFiles};

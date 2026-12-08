@@ -1,5 +1,6 @@
-//! Sample changes for each project's main worktree. Pensive's are the files and commits drawn on
-//! the app shell canvas, and the other projects have smaller sets.
+//! Sample changes for each project's main worktree, and the files, index and HEAD `FakeGit`
+//! starts each with. Pensive's are the files and commits drawn on the app shell canvas, and the
+//! other projects have smaller sets.
 //!
 //! Pensive's line counts match the canvas. Each file's versions are an excerpt, so a file can count
 //! more lines than its diff shows.
@@ -14,10 +15,16 @@ use std::{
 
 use gpui::SharedString;
 
-use super::{DOTFILES, GLYPH_UI, HARBOR, LANTERN, PENSIVE, ZED};
+use super::{
+    DOTFILES, GLYPH_UI, HARBOR, LANTERN, PENSIVE, ZED,
+    fake_git::{
+        Described, FakeWorktree, Recorded, SAMPLE_PROJECT_FILE, SAMPLE_PROJECT_THEME,
+        SAMPLE_THEME_FILE, set,
+    },
+};
 use crate::{
-    Base, Changes, Commit, FileChange, FileKey, FileOrigin, FileSource, FileStatus, FileVersions,
-    Merging, ProjectId, Source, Staging, Symbol, SymbolKind, Upstream, Version,
+    Base, Changes, Commit, FileChange, FileStatus, InProgress, Merging, PROJECT_FILE, ProjectId,
+    Staging, Symbol, SymbolKind, Upstream, Version, WorktreeFiles,
 };
 
 /// Pensive's: seven uncommitted files, two staged and one partly staged, then two unpushed commits
@@ -26,82 +33,53 @@ pub fn changes() -> Changes {
     pensive().changes()
 }
 
-/// The sample changes in the main worktree at `worktree`, if it's a sample project's.
-pub(crate) fn changes_in(worktree: &Path) -> Option<Changes> {
-    Some(samples_in(worktree)?.changes())
-}
-
-/// Whether `worktree` is a sample project's main worktree.
-pub(crate) fn has_samples(worktree: &Path) -> bool {
-    samples_in(worktree).is_some()
-}
-
-/// Both versions of the sample file `key` names. As in Git, the old version is the one at
-/// `renamed_from` when that's given, so a rename read without it has no old version.
-pub(crate) fn versions(
-    worktree: &Path,
-    key: &FileKey,
-    renamed_from: Option<&Path>,
-) -> Option<FileVersions> {
+/// The main worktree at `worktree` as the samples leave it, or with `changed` false their files
+/// with nothing changed and no commits, if it's a sample project's.
+pub(crate) fn worktree(worktree: &Path, changed: bool) -> Option<FakeWorktree> {
     let samples = samples_in(worktree)?;
-    let mut commits = samples.commits.into_iter();
-    let (mut files, new_origin) = match &key.source {
-        Source::Uncommitted => (samples.uncommitted, FileOrigin::Worktree),
-        Source::Commit(sha) => {
-            let commit = commits.find(|sample| sample.commit.sha == *sha)?;
-            (commit.files, FileOrigin::Commit(Some(sha.to_string())))
+    let listed = if worktree == Path::new(super::PENSIVE_ROOT) {
+        super::worktree_files()
+    } else {
+        WorktreeFiles {
+            files: samples.on_disk(),
+            ..WorktreeFiles::default()
         }
     };
-    let old_revision = commits.next().map(|sample| sample.commit.sha.to_string());
-    if key.path == Path::new(super::SYNTAX_SAMPLE) {
-        files.push(syntax_sample());
-    }
-    if key.path == Path::new(super::LANGUAGE_SAMPLE) {
-        files.push(language_sample());
-    }
-    let old_path = renamed_from.unwrap_or(&key.path);
-    let old = files
-        .iter()
-        .find(|sample| sample.old_path() == old_path)
-        .map_or(Version::Missing, |sample| sample.versions.0.clone());
-    let new = files
-        .into_iter()
-        .find(|sample| sample.change.path == key.path)?
-        .versions
-        .1;
-    Some(FileVersions {
-        old,
-        new,
-        old_source: FileSource {
-            path: old_path.to_path_buf(),
-            origin: FileOrigin::Commit(old_revision),
-        },
-        new_source: FileSource {
-            path: key.path.clone(),
-            origin: new_origin,
-        },
-    })
+    Some(samples.state(listed, changed))
 }
 
-/// The files the samples leave in `worktree`: each commit applied from the oldest, then the
-/// uncommitted changes.
-pub(crate) fn on_disk(worktree: &Path) -> Vec<PathBuf> {
-    let Some(samples) = samples_in(worktree) else {
+/// The files the pensive sample has on disk that its tree leaves out, so the files panel's mocks
+/// stay as they were drawn: its project file, its shared theme and the editor samples.
+pub(crate) fn unlisted(worktree: &Path) -> Vec<(PathBuf, Version)> {
+    if worktree != Path::new(super::PENSIVE_ROOT) {
         return Vec::new();
-    };
-    let committed = samples
-        .commits
-        .iter()
-        .rev()
-        .flat_map(|commit| &commit.files);
-    let mut files = BTreeSet::new();
-    for sample in committed.chain(&samples.uncommitted) {
-        files.remove(sample.old_path());
-        if sample.change.status() != FileStatus::Deleted {
-            files.insert(sample.change.path.clone());
-        }
     }
-    files.into_iter().collect()
+    let text = |path: &str, text: &str| (PathBuf::from(path), Version::Text(text.into()));
+    let editor = editor_samples().map(|(path, sample)| (PathBuf::from(path), sample.versions.1));
+    [
+        text(PROJECT_FILE, SAMPLE_PROJECT_FILE),
+        text(SAMPLE_THEME_FILE, SAMPLE_PROJECT_THEME),
+    ]
+    .into_iter()
+    .chain(editor)
+    .collect()
+}
+
+/// Both versions of the editor sample at `path` in the pensive sample, which no list includes.
+pub(crate) fn editor_sample(worktree: &Path, path: &Path) -> Option<(Version, Version)> {
+    if worktree != Path::new(super::PENSIVE_ROOT) {
+        return None;
+    }
+    let mut samples = editor_samples().into_iter();
+    let (_, sample) = samples.find(|(at, _)| Path::new(at) == path)?;
+    Some(sample.versions)
+}
+
+fn editor_samples() -> [(&'static str, Sample); 2] {
+    [
+        (super::SYNTAX_SAMPLE, syntax_sample()),
+        (super::LANGUAGE_SAMPLE, language_sample()),
+    ]
 }
 
 const OPEN_PALETTE: &str = "5e35ea9";
@@ -119,6 +97,7 @@ struct WorktreeSamples {
 
 impl WorktreeSamples {
     fn changes(self) -> Changes {
+        let merging = self.merging();
         let changes = |samples: Vec<Sample>| -> Vec<FileChange> {
             samples.into_iter().map(|sample| sample.change).collect()
         };
@@ -131,26 +110,88 @@ impl WorktreeSamples {
                 })
                 .collect()
         };
-        let uncommitted = changes(self.uncommitted);
-        // A sample with a conflict is partway through merging its base.
-        let conflicted = uncommitted.iter().any(FileChange::is_conflicted);
-        let merging = self
-            .base
-            .as_ref()
-            .filter(|_| conflicted)
-            .map(|base| Merging {
-                from: base.branch.clone(),
-                message: format!("Merge branch '{}'", base.branch).into(),
-            });
         Changes {
             base: self.base,
             unknown_base: None,
             upstream: self.upstream,
-            uncommitted,
+            uncommitted: changes(self.uncommitted),
             commits: commits(self.commits),
             earlier: commits(self.earlier),
-            merging,
+            in_progress: merging.map(InProgress::Merge),
             stashes: Vec::new(),
+        }
+    }
+
+    /// A sample with a conflict is partway through merging its base.
+    fn merging(&self) -> Option<Merging> {
+        let conflicted = self.uncommitted.iter().any(|it| it.change.is_conflicted());
+        let base = self.base.as_ref().filter(|_| conflicted)?;
+        Some(Merging {
+            from: base.branch.clone(),
+            message: format!("Merge branch '{}'", base.branch).into(),
+        })
+    }
+
+    /// The files the samples leave on disk: each commit applied from the oldest, then the
+    /// uncommitted changes.
+    fn on_disk(&self) -> Vec<PathBuf> {
+        let committed = self.commits.iter().rev().flat_map(|commit| &commit.files);
+        let mut files = BTreeSet::new();
+        for sample in committed.chain(&self.uncommitted) {
+            files.remove(sample.old_path());
+            if sample.change.status() != FileStatus::Deleted {
+                files.insert(sample.change.path.clone());
+            }
+        }
+        files.into_iter().collect()
+    }
+
+    /// The worktree with the `listed` files on disk, each as the newest sample of it leaves it,
+    /// then with the uncommitted changes when `changed` says so.
+    fn state(self, listed: WorktreeFiles, changed: bool) -> FakeWorktree {
+        let mut state = FakeWorktree {
+            ignored_folders: listed.ignored_folders,
+            ..FakeWorktree::default()
+        };
+        for path in listed.files {
+            let text = self.newest(&path);
+            for tree in [&mut state.disk, &mut state.index, &mut state.head] {
+                tree.insert(path.clone(), text.clone());
+            }
+        }
+        if !changed {
+            return state;
+        }
+        state.in_progress = self.merging().map(InProgress::Merge);
+        for sample in self.uncommitted {
+            sample.apply(&mut state);
+        }
+        let recorded = |SampleCommit { commit, files }| {
+            let (files, versions): (Vec<_>, _) = files
+                .into_iter()
+                .map(|sample| (sample.change, sample.versions))
+                .unzip();
+            Recorded {
+                commit: Commit {
+                    files: files.into(),
+                    ..commit
+                },
+                versions,
+            }
+        };
+        state.commits = self.commits.into_iter().map(recorded).collect();
+        state.earlier = self.earlier.into_iter().map(|it| it.commit).collect();
+        (state.base, state.upstream) = (self.base, self.upstream);
+        state
+    }
+
+    /// The file at `path` as the newest sample of it has it, or a line naming it.
+    fn newest(&self, path: &Path) -> Version {
+        let committed = self.commits.iter().flat_map(|commit| &commit.files);
+        let mut samples = self.uncommitted.iter().chain(committed);
+        match samples.find(|sample| sample.change.path == path) {
+            Some(sample) => sample.versions.1.clone(),
+            None => Version::Text(format!("{}\n", path.display())),
         }
     }
 }
@@ -185,6 +226,8 @@ impl SampleCommit {
 struct Sample {
     change: FileChange,
     versions: (Version, Version),
+    /// What the index has of a partly staged file: its first changed line.
+    partly_staged: Option<Version>,
 }
 
 impl Sample {
@@ -193,6 +236,37 @@ impl Sample {
             .renamed_from
             .as_deref()
             .unwrap_or(&self.change.path)
+    }
+
+    /// Leaves `state` with this uncommitted change, staged as it says.
+    fn apply(self, state: &mut FakeWorktree) {
+        let (old, new) = &self.versions;
+        let (path, from) = (&self.change.path, self.old_path());
+        let present = |version: &Version| (*version != Version::Missing).then(|| version.clone());
+        set(&mut state.head, path, None);
+        set(&mut state.head, from, present(old));
+        set(&mut state.disk, path, present(new));
+        for at in [path, from] {
+            set(&mut state.index, at, state.head.get(at).cloned());
+        }
+        match self.change.staging() {
+            Staging::Staged => {
+                set(&mut state.index, from, None);
+                set(&mut state.index, path, present(new));
+            }
+            Staging::Partly => {
+                set(&mut state.index, path, self.partly_staged.clone());
+            }
+            Staging::Unstaged => {}
+        }
+        if self.change.is_conflicted() {
+            state.conflicts.insert(path.clone());
+        }
+        state.described.push(Described {
+            change: self.change,
+            old: self.versions.0,
+            new: self.versions.1,
+        });
     }
 }
 
@@ -701,9 +775,45 @@ impl Build for FileChange {
             side('+', new_file),
             side('-', status == FileStatus::Deleted),
         );
+        let first_change = lines.iter().position(|(mark, _)| *mark != ' ');
+        let partly_staged = (self.staging() == Staging::Partly).then(|| {
+            let kept = lines
+                .iter()
+                .enumerate()
+                .filter(|&(at, (mark, _))| match mark {
+                    '+' => Some(at) == first_change,
+                    '-' => Some(at) != first_change,
+                    _ => true,
+                });
+            Version::Text(
+                kept.map(|(_, (_, text))| format!("{}\n", text.as_ref()))
+                    .collect(),
+            )
+        });
         Sample {
             change: self,
             versions,
+            partly_staged,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GitBackend, Trust, fixtures::FakeGit};
+
+    /// Each sample worktree's files, index and HEAD read back as the changes its samples list.
+    #[test]
+    fn every_sample_reads_back_as_its_samples_say() {
+        let git = FakeGit::default();
+        for (repository, _) in super::super::repositories() {
+            let root = repository.root;
+            let read = git
+                .changes(&root, Trust::Trusted, usize::MAX, None)
+                .unwrap();
+            let declared = samples_in(&root).unwrap().changes();
+            assert_eq!(format!("{read:#?}"), format!("{declared:#?}"), "{root:?}");
         }
     }
 }
