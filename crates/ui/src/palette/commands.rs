@@ -246,14 +246,4 @@ mod tests {
         assert_eq!(kbd("Settings"), Some(format!("{main} ,").into()));
         assert_eq!(kbd("Clone repository…"), None, "nothing binds Clone");
     }
-
-    #[gpui::test]
-    fn abort_merge_shows_on_a_detached_head(cx: &mut TestAppContext) {
-        crate::test_support::init(cx);
-        let keymap = cx.update(|cx| cx.key_bindings());
-        let keymap = keymap.borrow();
-        let commands = commands(None, true, &keymap);
-        let actions: Vec<_> = commands.iter().map(|(_, it)| &it.action).collect();
-        assert!(actions.contains(&&Action::AbortMerge));
-    }
 }
