@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use gpui::{TestAppContext, VisualTestContext, point, px};
-use model::fixtures::HARBOR;
+use model::fixtures::{HARBOR, PENSIVE};
 
 use super::*;
 use crate::test_support::{click, pensive_window, secondary};
@@ -84,7 +84,7 @@ fn each_window_draws_with_its_own_projects_theme(cx: &mut TestAppContext) {
             cx.add_window(move |window, cx| Pensive::new(projects, Some(project), window, cx));
         VisualTestContext::from_window(window.into(), cx)
     };
-    let (mut harbor, mut pensive) = (window_on(HARBOR), window_on(model::fixtures::PENSIVE));
+    let (mut harbor, mut pensive) = (window_on(HARBOR), window_on(PENSIVE));
     cx.run_until_parked();
     let drawn_name = |window: &mut VisualTestContext| {
         window.update(|window, _| window.refresh());
@@ -94,6 +94,58 @@ fn each_window_draws_with_its_own_projects_theme(cx: &mut TestAppContext) {
     assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
     assert_eq!(drawn_name(&mut pensive), "Pensive Dark");
     assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
+}
+
+#[gpui::test]
+fn leaving_a_window_saves_as_its_own_project_says(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    cx.update(|cx| {
+        settings::Settings::load_project(PENSIVE.0, "editor.save = \"manual\"\n", cx);
+    });
+    let projects = cx.new(|_| model::fixtures::projects());
+    let mut window_on = |project| {
+        let projects = projects.clone();
+        let window =
+            cx.add_window(move |window, cx| Pensive::new(projects, Some(project), window, cx));
+        VisualTestContext::from_window(window.into(), cx)
+    };
+    let (mut pensive, mut harbor) = (window_on(PENSIVE), window_on(HARBOR));
+    // Edits `window`'s document, lets `other` draw after it, then leaves `window`. Whether the
+    // edit is still unsaved after.
+    let unsaved_after_leaving = |window: &mut VisualTestContext, other: &mut VisualTestContext| {
+        // A window has to be active to lose activation.
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        let document = window.update(|window, cx| {
+            let root = window.root::<Pensive>().flatten().unwrap();
+            let project = root.read(cx).project_view().unwrap();
+            let editor = project.read(cx).editor().clone();
+            editor.read(cx).document().unwrap().clone()
+        });
+        window.update(|_, cx| document.update(cx, |document, cx| document.edit(0..0, "x", cx)));
+        window.run_until_parked();
+        other.update(|window, _| window.refresh());
+        other.run_until_parked();
+        window.deactivate_window();
+        window.run_until_parked();
+        window.update(|_, cx| document.read(cx).is_dirty())
+    };
+    assert!(unsaved_after_leaving(&mut pensive, &mut harbor));
+    assert!(!unsaved_after_leaving(&mut harbor, &mut pensive));
+}
+
+#[gpui::test]
+fn a_window_reads_the_project_it_switches_to_before_drawing_it(cx: &mut TestAppContext) {
+    let (view, cx) = pensive_window(cx);
+    cx.update(|_, cx| {
+        settings::Settings::load_project(HARBOR.0, "palette.open_on = \"commands\"\n", cx);
+    });
+    let tab = view.update_in(cx, |pensive, window, cx| {
+        pensive.show_project(HARBOR, window, cx);
+        pensive.open_palette(None, window, cx);
+        pensive.palette.read(cx).tab()
+    });
+    assert_eq!(tab, Tab::Commands);
 }
 
 fn asking_trust(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
@@ -143,9 +195,7 @@ fn trust_repository_trusts_it_and_the_dialog_closes(cx: &mut TestAppContext) {
     let trust = cx.debug_bounds("trust-repository").unwrap();
     click(cx, trust.center());
     assert!(!asking_trust(&view, cx));
-    let trusted = view.read_with(cx, |pensive, cx| {
-        pensive.projects.read(cx).trusts(model::fixtures::PENSIVE)
-    });
+    let trusted = view.read_with(cx, |pensive, cx| pensive.projects.read(cx).trusts(PENSIVE));
     assert_eq!(trusted, Some(true));
     assert!(cx.debug_bounds("restricted").is_none());
 }

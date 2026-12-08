@@ -65,7 +65,10 @@ impl ProjectView {
         self.files_panel.new_file = None;
         self.show_panel(Panel::Files, cx);
         let files = self.files(cx);
-        let folder = self.files_panel.reveal_folder(folder, files.as_deref(), cx);
+        let scope = self.scope();
+        let folder = self
+            .files_panel
+            .reveal_folder(folder, files.as_deref(), scope, cx);
         let input = cx.new(TextInput::new);
         let focus = input.focus_handle(cx);
         window.focus(&focus, cx);
@@ -165,7 +168,7 @@ impl ProjectView {
         let Some(row) = &self.files_panel.new_file else {
             return div().into_any_element();
         };
-        let icons = ICONS.get(cx);
+        let icons = ICONS.get_in(self.scope(), cx);
         let name = row.input.read(cx).text().to_string();
         let field = ListRow::new(index, "")
             .depth(depth)

@@ -93,9 +93,11 @@ pub(crate) struct NoticeOverlay {
 }
 
 impl NoticeOverlay {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let notices = Notices::global(cx);
-        let observe = cx.observe(&notices, |this, _, cx| this.sync(cx));
+        let observe = cx.observe_in(&notices, window, |this, _, window, cx| {
+            this.sync(window, cx)
+        });
         // A window that closes with a toast under the pointer never sees the pointer leave.
         let release = cx.on_release(|this, cx| {
             let paused = this.toasts.iter().filter(|shown| shown.draining.is_none());
@@ -112,7 +114,7 @@ impl NoticeOverlay {
             list_open: false,
             _subscriptions: [observe, release],
         };
-        overlay.sync(cx);
+        overlay.sync(window, cx);
         overlay
     }
 
@@ -133,11 +135,11 @@ impl NoticeOverlay {
     }
 
     /// Shows the toasts the model has that aren't on screen yet, and drops the ones it folded.
-    fn sync(&mut self, cx: &mut Context<Self>) {
+    fn sync(&mut self, window: &Window, cx: &mut Context<Self>) {
         let waiting = self.notices.read(cx).toasts().to_vec();
         self.toasts
             .retain(|shown| waiting.iter().any(|(id, _)| *id == shown.id));
-        let total = Duration::from_secs(TOAST_SECONDS.get(cx).into());
+        let total = Duration::from_secs(TOAST_SECONDS.get(window, cx).into());
         for (id, notice) in waiting {
             if !self.toasts.iter().any(|shown| shown.id == id) {
                 self.toasts.push(Shown {
@@ -265,7 +267,7 @@ impl NoticeOverlay {
 impl Render for NoticeOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title_bar = cx.density().row_height + dp(12.);
-        let total = Duration::from_secs(TOAST_SECONDS.get(cx).into());
+        let total = Duration::from_secs(TOAST_SECONDS.get(window, cx).into());
         let corner = div()
             .absolute()
             .right_3()
@@ -388,13 +390,20 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{AnyWindowHandle, TestAppContext};
 
     use super::*;
 
+    /// An overlay in a window of its own.
+    fn overlay(cx: &mut TestAppContext) -> (Entity<NoticeOverlay>, AnyWindowHandle) {
+        cx.update(theme::init);
+        let window = cx.add_window(NoticeOverlay::new);
+        (window.root(cx).unwrap(), window.into())
+    }
+
     #[gpui::test]
     fn an_error_toasts_until_its_time_runs_out_and_stays_held(cx: &mut TestAppContext) {
-        let overlay = cx.new(NoticeOverlay::new);
+        let (overlay, _) = overlay(cx);
         let notices = cx.update(Notices::global);
         notices.update(cx, |notices, cx| {
             notices.report(
@@ -425,8 +434,8 @@ mod tests {
 
     #[gpui::test]
     fn a_toast_under_the_pointer_in_one_window_stays_in_every_window(cx: &mut TestAppContext) {
-        let first = cx.new(NoticeOverlay::new);
-        let second = cx.new(NoticeOverlay::new);
+        let (first, _) = overlay(cx);
+        let (second, _) = overlay(cx);
         let notices = cx.update(Notices::global);
         notices.update(cx, |notices, cx| {
             notices.report(
@@ -462,8 +471,8 @@ mod tests {
 
     #[gpui::test]
     fn closing_a_window_lets_go_of_the_toast_it_held(cx: &mut TestAppContext) {
-        let closing = cx.new(NoticeOverlay::new);
-        let staying = cx.new(NoticeOverlay::new);
+        let (closing, window) = overlay(cx);
+        let (staying, _) = overlay(cx);
         let notices = cx.update(Notices::global);
         notices.update(cx, |notices, cx| {
             notices.report(
@@ -479,6 +488,8 @@ mod tests {
         cx.run_until_parked();
         let id = closing.read_with(cx, |overlay, _| overlay.toasts[0].id);
         closing.update(cx, |overlay, cx| overlay.hover(id, true, cx));
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
         drop(closing);
         cx.executor().advance_clock(Duration::from_secs(10));
         cx.run_until_parked();

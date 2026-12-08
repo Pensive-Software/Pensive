@@ -9,6 +9,7 @@ use model::{
     FileKey, Source,
     fixtures::{self, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE},
 };
+use settings::Scope;
 use theme::{ActiveTheme, Theme, dp};
 
 use super::{Editor, Mode};
@@ -147,7 +148,7 @@ fn open(
                 .ok();
         })
         .detach();
-        Editor::new(window, cx)
+        Editor::new(Scope::Everywhere, window, cx)
     });
     cx.new(|_| Frame(editor)).into()
 }

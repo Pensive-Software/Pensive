@@ -33,6 +33,7 @@ use model::{
     Changes, Checkout, FileChange, FileKey, Load, Merged, Notice, Notices, Origin, ProjectId,
     Projects, Severity, Source, Staging, WorktreeFiles,
 };
+use settings::Scope;
 use strum::VariantArray;
 use theme::Dp;
 
@@ -256,7 +257,7 @@ impl ProjectView {
                 .update(cx, |projects, cx| projects.read_files(worktree.clone(), cx))
                 .detach();
         }
-        let editor = cx.new(|cx| Editor::new(window, cx));
+        let editor = cx.new(|cx| Editor::new(Scope::Project(project.0), window, cx));
         // The header shows whether the file has unsaved edits.
         let editing = cx.observe(&editor, |_, _, cx| cx.notify());
         let definition = cx.subscribe(&editor, |this, _, OpenDefinition(key), cx| {
@@ -296,6 +297,16 @@ impl ProjectView {
         };
         view.select_first(cx);
         view
+    }
+
+    #[cfg(test)]
+    pub(crate) fn editor(&self) -> &Entity<Editor> {
+        &self.editor
+    }
+
+    /// The settings it reads, its project's.
+    fn scope(&self) -> Scope {
+        Scope::Project(self.project.0)
     }
 
     pub(crate) fn worktree(&self) -> &Path {
@@ -459,7 +470,7 @@ impl ProjectView {
     fn select(&mut self, key: FileKey, symbol: Option<usize>, cx: &mut Context<Self>) {
         self.open(key.clone(), cx);
         if key.source == Source::Uncommitted {
-            self.files_panel.follow(&key.path, cx);
+            self.files_panel.follow(&key.path, self.scope(), cx);
         }
         self.selected = Some(key);
         self.selected_symbol = symbol;

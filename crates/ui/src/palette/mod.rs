@@ -310,6 +310,11 @@ impl PaletteView {
         self.keyword.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn tab(&self) -> Tab {
+        self.tab
+    }
+
     pub fn set_query(&mut self, text: &str, cx: &mut Context<Self>) {
         self.input
             .update(cx, |input, cx| input.set_text(text.to_string(), cx));
@@ -397,7 +402,7 @@ impl PaletteView {
             keyword: self.keyword.as_ref(),
             text,
             settings: &setting_rows,
-            active_days: options::ACTIVE_DAYS.get(cx).max(1),
+            active_days: options::ACTIVE_DAYS.get_in(shown, cx).max(1),
         })
     }
 
@@ -681,7 +686,7 @@ impl Render for PaletteView {
             palette.activate(index, false, cx)
         });
 
-        let tabs: &[&str] = if options::SHOW_TABS.get(cx) {
+        let tabs: &[&str] = if options::SHOW_TABS.get_in(self.scope(), cx) {
             &Tab::LABELS
         } else {
             &[]
@@ -722,9 +727,10 @@ impl Render for PaletteView {
             palette = palette.selected(selected);
         }
         if self.overlay {
-            palette = palette
-                .overlay()
-                .opacity(options::fraction(&options::OPACITY, cx));
+            palette =
+                palette
+                    .overlay()
+                    .opacity(options::fraction(&options::OPACITY, self.scope(), cx));
         }
 
         div()
@@ -882,9 +888,9 @@ mod tests {
                 .position(|item| item.action == Action::Step(OPEN_ON.key))
                 .expect("the settings list has Open on");
         });
-        let before = cx.update(|_, cx| OPEN_ON.get(cx));
+        let before = cx.update(|window, cx| OPEN_ON.get(window, cx));
         cx.simulate_keystrokes("left");
-        assert_ne!(cx.update(|_, cx| OPEN_ON.get(cx)), before);
+        assert_ne!(cx.update(|window, cx| OPEN_ON.get(window, cx)), before);
     }
 
     #[gpui::test]

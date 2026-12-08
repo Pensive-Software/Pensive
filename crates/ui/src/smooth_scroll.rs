@@ -165,7 +165,7 @@ impl<T: Scrollable> SmoothScroll<T> {
         if delta == Pixels::ZERO {
             return;
         }
-        if event.delta.precise() || !SMOOTH.get(cx) {
+        if event.delta.precise() || !SMOOTH.get(window, cx) {
             self.jump_to(self.0.target.top() + delta);
         } else {
             self.start(self.headed() + delta, WHEEL_GLIDE, view, window, cx);

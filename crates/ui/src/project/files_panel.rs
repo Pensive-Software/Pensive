@@ -14,6 +14,7 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
 use model::{Changes, FileKey, FileStatus, Source, WorktreeFiles};
+use settings::Scope;
 use theme::{ActiveTheme, ColorRole, IconSize, Typeset, dp};
 
 use super::{
@@ -73,7 +74,13 @@ impl FilesPanel {
 
     /// Lays out the tree's rows again when `files`, the open folders, filter or settings
     /// changed, and the statuses again when `changes` did.
-    fn update_tree(&mut self, files: Option<Arc<WorktreeFiles>>, changes: Arc<Changes>, cx: &App) {
+    fn update_tree(
+        &mut self,
+        files: Option<Arc<WorktreeFiles>>,
+        changes: Arc<Changes>,
+        scope: Scope,
+        cx: &App,
+    ) {
         let Some(files) = files else {
             self.tree.rows.clear();
             self.tree.inputs = None;
@@ -83,7 +90,7 @@ impl FilesPanel {
             files,
             open: self.open.clone(),
             filter: self.filter.read(cx).text().to_string(),
-            options: tree_options(cx),
+            options: tree_options(scope, cx),
         };
         if self.tree.inputs.as_ref() != Some(&inputs) {
             self.tree.rows = rows(&inputs.files, &inputs.open, &inputs.filter, &inputs.options);
@@ -121,8 +128,14 @@ impl FilesPanel {
     }
 
     /// Where `path`'s row is in `files`' tree, unfiltered and with the folders open now.
-    fn row_index(&self, path: &Path, files: &WorktreeFiles, cx: &App) -> Option<usize> {
-        rows(files, &self.open, "", &tree_options(cx))
+    fn row_index(
+        &self,
+        path: &Path,
+        files: &WorktreeFiles,
+        scope: Scope,
+        cx: &App,
+    ) -> Option<usize> {
+        rows(files, &self.open, "", &tree_options(scope, cx))
             .iter()
             .position(|row| row.path == path)
     }
@@ -135,8 +148,8 @@ impl FilesPanel {
     }
 
     /// Scrolls the tree to `path` in `files`, once the folders down to it are open.
-    fn scroll_to(&mut self, path: &Path, files: &WorktreeFiles, cx: &App) {
-        if let Some(index) = self.row_index(path, files, cx) {
+    fn scroll_to(&mut self, path: &Path, files: &WorktreeFiles, scope: Scope, cx: &App) {
+        if let Some(index) = self.row_index(path, files, scope, cx) {
             self.scroll_to_index(index);
         }
     }
@@ -148,6 +161,7 @@ impl FilesPanel {
         &mut self,
         folder: PathBuf,
         files: Option<&WorktreeFiles>,
+        scope: Scope,
         cx: &mut App,
     ) -> PathBuf {
         self.filter.update(cx, |filter, cx| filter.set_text("", cx));
@@ -157,7 +171,7 @@ impl FilesPanel {
         };
         self.open_to(&folder);
         self.open.insert(folder.clone());
-        match self.row_index(&folder, files, cx) {
+        match self.row_index(&folder, files, scope, cx) {
             Some(index) => {
                 self.scroll_to_index(index + 1);
                 folder
@@ -178,8 +192,8 @@ impl FilesPanel {
     }
 
     /// When following the open file, opens the folders down to the file just selected.
-    pub(super) fn follow(&mut self, path: &Path, cx: &App) {
-        if FOLLOW.get(cx) {
+    pub(super) fn follow(&mut self, path: &Path, scope: Scope, cx: &App) {
+        if FOLLOW.get_in(scope, cx) {
             self.open_to(path);
         }
     }
@@ -242,7 +256,8 @@ impl ProjectView {
     ) -> impl IntoElement {
         let files = self.files(cx);
         let changes = self.changes(cx);
-        self.files_panel.update_tree(files, changes, cx);
+        let scope = self.scope();
+        self.files_panel.update_tree(files, changes, scope, cx);
         let colors = &cx.theme().colors;
         div()
             .id("files-panel")
@@ -387,9 +402,10 @@ impl ProjectView {
     fn tree_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tree = &self.files_panel.tree;
         let (statuses, folder_statuses) = (&tree.statuses, &tree.folder_statuses);
-        let style = GIT_STATUS.get(cx);
-        let icons = ICONS.get(cx);
-        let guides = match GUIDES.get(cx) {
+        let scope = self.scope();
+        let style = GIT_STATUS.get_in(scope, cx);
+        let icons = ICONS.get_in(scope, cx);
+        let guides = match GUIDES.get_in(scope, cx) {
             Guides::Always => true,
             Guides::OnHover => self.files_panel.hovered,
             Guides::Off => false,
@@ -458,7 +474,7 @@ impl ProjectView {
                         .on_click(view_callback_with(
                             cx,
                             move |this: &mut Self, clicks: usize, _, cx| {
-                                let needed = match OPEN_WITH.get(cx) {
+                                let needed = match OPEN_WITH.get_in(this.scope(), cx) {
                                     OpenWith::OneClick => 1,
                                     OpenWith::DoubleClick => 2,
                                 };
@@ -513,7 +529,8 @@ impl ProjectView {
         let Some(files) = self.files(cx) else {
             return;
         };
-        self.files_panel.scroll_to(&path, &files, cx);
+        let scope = self.scope();
+        self.files_panel.scroll_to(&path, &files, scope, cx);
         cx.notify();
     }
 
@@ -534,13 +551,13 @@ fn file_statuses(changes: &Changes) -> HashMap<PathBuf, FileStatus> {
         .collect()
 }
 
-/// The tree's options, from the panel's settings.
-fn tree_options(cx: &App) -> TreeOptions {
+/// The tree's options, from the panel's settings in `scope`.
+fn tree_options(scope: Scope, cx: &App) -> TreeOptions {
     TreeOptions {
-        dotfiles: DOTFILES.get(cx),
-        ignored: IGNORED.get(cx),
-        fold: FOLD.get(cx),
-        sort: SORT.get(cx),
+        dotfiles: DOTFILES.get_in(scope, cx),
+        ignored: IGNORED.get_in(scope, cx),
+        fold: FOLD.get_in(scope, cx),
+        sort: SORT.get_in(scope, cx),
     }
 }
 
