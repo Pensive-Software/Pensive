@@ -227,7 +227,6 @@ mod tests {
             id: Some("7f3a".into()),
             first_commits: vec!["826ac3b".into()],
             remotes: vec!["github.com/pensive/pensive".into()],
-            ..Identity::default()
         };
         let moved = repository("/home/you/code/pensive", identity);
         let texts = [
@@ -260,7 +259,7 @@ mod tests {
         let identity = Identity {
             id: None,
             first_commits: vec!["826ac3b".into()],
-            ..Identity::default()
+            remotes: Vec::new(),
         };
         let clone = repository("/home/you/clone", identity);
         let (id, text) = recorded(

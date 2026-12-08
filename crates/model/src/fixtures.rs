@@ -228,9 +228,9 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
             remotes,
             identity: Identity {
                 first_commits: vec![format!("first commit of {root}")],
-                trust_key: Some(trust_key(root)),
                 ..Identity::default()
             },
+            trust_key: Some(trust_key(root)),
         };
         (repository, ago(opened))
     };

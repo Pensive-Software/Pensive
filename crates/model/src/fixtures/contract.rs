@@ -233,14 +233,12 @@ fn a_trust_key_is_made_once_and_kept(backend: &dyn GitBackend, worktree: &Path) 
     let linked = backend.repository(worktree, Trusted).unwrap().worktrees[1]
         .path
         .clone();
-    let key = backend.trust_key(linked.as_path(), Restricted).unwrap();
-    assert_eq!(backend.trust_key(worktree, Restricted).unwrap(), key);
+    let key = backend
+        .make_trust_key(linked.as_path(), Restricted)
+        .unwrap();
+    assert_eq!(backend.make_trust_key(worktree, Restricted).unwrap(), key);
     for path in [worktree, &linked] {
-        let kept = backend
-            .repository(path, Trusted)
-            .unwrap()
-            .identity
-            .trust_key;
+        let kept = backend.repository(path, Trusted).unwrap().trust_key;
         assert_eq!(kept.as_ref(), Some(&key), "from {}", path.display());
     }
 }

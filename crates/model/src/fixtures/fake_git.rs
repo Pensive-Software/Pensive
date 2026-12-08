@@ -85,6 +85,8 @@ pub struct FakeGit {
     /// Trust keys kept in each repository's Git config over the sample's, by its root. `None` is a
     /// config with none, as another repository put at the same path has.
     trust_keys: Mutex<HashMap<PathBuf, Option<String>>>,
+    /// Roots whose Git config can't be written, as on a read-only mount.
+    read_only: Mutex<HashSet<PathBuf>>,
     /// The read that fails, as Git does in a broken repository, if any.
     failing: Mutex<Option<FailingRead>>,
     /// The trust each worktree's changes, and each file's versions by its path, were last read
@@ -137,6 +139,7 @@ impl Default for FakeGit {
             merge_ended: Mutex::default(),
             project_ids: Mutex::default(),
             trust_keys: Mutex::default(),
+            read_only: Mutex::default(),
             failing: Mutex::default(),
             read_with: Mutex::default(),
         }
@@ -172,6 +175,14 @@ impl FakeGit {
             .lock()
             .expect("not poisoned")
             .insert(root.to_path_buf(), None);
+    }
+
+    /// Refuses to write the Git config of the repository at `root`, as a read-only mount does.
+    pub fn make_read_only(&self, root: &Path) {
+        self.read_only
+            .lock()
+            .expect("not poisoned")
+            .insert(root.to_path_buf());
     }
 
     /// The trust the changes in `worktree` were last read with, or the versions of `file`.
@@ -236,7 +247,7 @@ impl FakeGit {
             .get(&repository.root)
             .cloned();
         if let Some(key) = self.trust_keys.lock().unwrap().get(&repository.root) {
-            repository.identity.trust_key = key.clone();
+            repository.trust_key = key.clone();
         }
         Ok(repository)
     }
@@ -277,6 +288,7 @@ impl FakeGit {
             },
             remote_branches,
             identity: Default::default(),
+            trust_key: None,
         });
         Ok(())
     }
@@ -407,10 +419,13 @@ impl GitBackend for FakeGit {
         Ok(())
     }
 
-    fn trust_key(&self, path: &Path, _trust: Trust) -> Result<String> {
+    fn make_trust_key(&self, path: &Path, _trust: Trust) -> Result<String> {
         let repository = self.sample(path)?;
-        if let Some(key) = repository.identity.trust_key {
+        if let Some(key) = repository.trust_key {
             return Ok(key);
+        }
+        if self.read_only.lock().unwrap().contains(&repository.root) {
+            bail!("could not lock config file: Read-only file system");
         }
         let key = format!("trust key made for {}", repository.root.display());
         self.trust_keys

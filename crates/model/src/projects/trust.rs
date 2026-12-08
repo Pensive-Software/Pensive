@@ -121,7 +121,7 @@ impl TrustedRepositories {
         let Some(Some(trusted)) = self.roots.get(&repository.root) else {
             return false;
         };
-        let key = repository.identity.trust_key.as_deref();
+        let key = repository.trust_key.as_deref();
         key.is_some_and(|key| hash(key) == *trusted)
     }
 }
@@ -190,7 +190,7 @@ impl Projects {
         let key = self.call_git(
             &root,
             "Couldn't trust the repository",
-            |git, root, trust| git.trust_key(root, trust),
+            |git, root, trust| git.make_trust_key(root, trust),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -203,7 +203,7 @@ impl Projects {
                     |this| {
                         if let Some(project) = this.projects.iter_mut().find(|it| it.id == project)
                         {
-                            project.repository.identity.trust_key = Some(key);
+                            project.repository.trust_key = Some(key);
                         }
                         this.insert_trusted(list);
                     },
@@ -424,6 +424,25 @@ mod tests {
         assert_eq!(server(&document, cx), None);
         let read_with = git.read_with(Path::new(PENSIVE_ROOT), None);
         assert_eq!(read_with, Some(Trust::Restricted));
+    }
+
+    #[gpui::test]
+    async fn a_key_that_cant_be_kept_leaves_the_repository_restricted(cx: &mut TestAppContext) {
+        let git = Arc::new(FakeGit::default());
+        git.replace(Path::new(PENSIVE_ROOT));
+        git.make_read_only(Path::new(PENSIVE_ROOT));
+        let (projects, document) = open_sample(git, TrustedRepositories::default(), cx).await;
+        let trust = projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, true, cx));
+        assert!(trust.await.is_err());
+        cx.run_until_parked();
+        projects.read_with(cx, |projects, _| {
+            assert_eq!(projects.trusts(PENSIVE), Some(false));
+            assert_eq!(
+                projects.trusted_repositories(),
+                Some(&TrustedRepositories::default())
+            );
+        });
+        assert_eq!(server(&document, cx), None);
     }
 
     #[gpui::test]

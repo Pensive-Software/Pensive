@@ -64,7 +64,6 @@ fn identity(git: &Runner<'_>) -> Identity {
         id: local_config(git, PROJECT_ID),
         first_commits,
         remotes,
-        trust_key: local_config(git, TRUST_KEY),
     }
 }
 
@@ -75,7 +74,10 @@ fn local_config(git: &Runner<'_>, key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// 128 random bits as hex, from keys the standard library seeds from the system's randomness.
+/// 32 hex digits from two `RandomState` hashes. The standard library seeds a `RandomState` from
+/// the system's randomness once per thread and adds one to that seed for each new one, and hashes
+/// with SipHash-1-3. That makes the key hard to guess from outside this machine, but the standard
+/// library doesn't promise it's fit for secrets, as a system random source would be.
 fn new_trust_key() -> String {
     let half = || RandomState::new().hash_one(TRUST_KEY);
     format!("{:016x}{:016x}", half(), half())
@@ -110,6 +112,7 @@ impl GitBackend for GitCli {
             remote_branches: branches(&git, parse::REMOTE_BRANCHES)?,
             remotes: remotes.lines().map(|name| name.to_owned().into()).collect(),
             identity: identity(&git),
+            trust_key: local_config(&git, TRUST_KEY),
             root,
         })
     }
@@ -120,7 +123,7 @@ impl GitBackend for GitCli {
         Ok(())
     }
 
-    fn trust_key(&self, path: &Path, trust: Trust) -> Result<String> {
+    fn make_trust_key(&self, path: &Path, trust: Trust) -> Result<String> {
         let git = self.at(path, trust)?;
         if let Some(key) = local_config(&git, TRUST_KEY) {
             return Ok(key);
@@ -455,6 +458,38 @@ mod tests {
 
     fn at(seconds: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    /// Copies the folder at `from` to `to`, as `cp -r` does.
+    fn copy_folder(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            match entry.file_type().unwrap().is_dir() {
+                true => copy_folder(&entry.path(), &target),
+                false => drop(fs::copy(entry.path(), target).unwrap()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_clone_has_no_trust_key_but_a_copy_keeps_it() {
+        let repo = Repo::new();
+        repo.commit(1_000_000_000);
+        let git = GitCli::from_env();
+        let key = git.make_trust_key(&repo.path(), Trust::Restricted).unwrap();
+        assert_eq!(repo.read().trust_key, Some(key.clone()));
+
+        let clone = repo.dir.path().join("clone");
+        repo.run(&["clone", "-q", ".", clone.to_str().unwrap()]);
+        let cloned = git.repository(&clone, Trust::Restricted).unwrap();
+        assert_eq!(cloned.trust_key, None);
+
+        let copy = repo.dir.path().join("copy");
+        copy_folder(&repo.path(), &copy);
+        let copied = git.repository(&copy, Trust::Restricted).unwrap();
+        assert_eq!(copied.trust_key, Some(key));
     }
 
     #[test]

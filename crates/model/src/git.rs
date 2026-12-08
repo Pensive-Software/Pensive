@@ -21,9 +21,10 @@ pub trait GitBackend: Send + Sync + Debug {
     /// Git never commits it. It's kept in a restricted repository too, since setting it runs
     /// nothing.
     fn set_project_id(&self, path: &Path, trust: Trust, id: &str) -> Result<()>;
-    /// The trust key in the Git config of the repository at `path`, made and kept there first
-    /// when it has none. Like the project id, keeping it runs nothing.
-    fn trust_key(&self, path: &Path, trust: Trust) -> Result<String>;
+    /// Makes a trust key and keeps it in the Git config of the repository at `path`, unless it
+    /// keeps one already, and returns the key it keeps. Like the project id, keeping it runs
+    /// nothing.
+    fn make_trust_key(&self, path: &Path, trust: Trust) -> Result<String>;
 
     /// Reads the uncommitted changes and the branch's commits in the worktree at `worktree`, with
     /// each file's line counts but not its lines, then up to `earlier` of the base's commits from
@@ -210,6 +211,10 @@ pub struct Repository {
     /// The remotes' names, such as `origin`.
     pub remotes: Vec<SharedString>,
     pub identity: Identity,
+    /// The key Pensive keeps in the repository's own Git config once the user trusts it, kept
+    /// apart from the identity since trust never follows that. A clone never copies Git config,
+    /// so another repository put at the same path has none.
+    pub trust_key: Option<String>,
 }
 
 impl Repository {
@@ -283,9 +288,6 @@ pub struct Identity {
     pub first_commits: Vec<String>,
     /// Its remotes, each as `host/path`, so a repository matches however it was cloned.
     pub remotes: Vec<String>,
-    /// The key Pensive keeps in the repository's own Git config once the user trusts it. A clone
-    /// never copies Git config, so another repository put at the same path has none.
-    pub trust_key: Option<String>,
 }
 
 /// `url` as `host/path`, without the scheme, user, port or `.git`, so HTTPS and SSH clones of a
