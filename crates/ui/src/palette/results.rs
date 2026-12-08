@@ -258,8 +258,8 @@ fn all_search(query: &Query) -> Results {
         .chain(query.settings.iter().map(Candidate::Setting));
     let mut best = rank(query, candidates);
     best.truncate(BEST_MATCHES);
-    let narrow = |keyword: Keyword, name: &str, detail: &str| Item {
-        entry: PaletteEntry::new(format!("{name} {}", query.text))
+    let narrow = |keyword: Keyword, detail: &str| Item {
+        entry: PaletteEntry::new(format!("{} {}", keyword.prefix(), query.text))
             .icon(IconName::Search)
             .code()
             .detail(detail.to_string()),
@@ -268,13 +268,13 @@ fn all_search(query: &Query) -> Results {
         narrow: None,
     };
     let mut narrow_to = vec![
-        narrow(Keyword::Branch, "branch:", "Branches and worktrees"),
-        narrow(Keyword::Project(None), "project:", "Projects"),
-        narrow(Keyword::Setting, "setting:", "Settings"),
+        narrow(Keyword::Branch, "Branches and worktrees"),
+        narrow(Keyword::Project(None), "Projects"),
+        narrow(Keyword::Setting, "Settings"),
     ];
     // Stashes are the shown project's.
     if query.shown.is_some() {
-        narrow_to.push(narrow(Keyword::Stash, "stash:", "Stashes"));
+        narrow_to.push(narrow(Keyword::Stash, "Stashes"));
     }
     Results {
         empty: best.is_empty().then(|| {
