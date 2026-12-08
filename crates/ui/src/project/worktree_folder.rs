@@ -6,7 +6,7 @@ use gpui::{App, SharedString};
 use model::ProjectId;
 use settings::{AnySetting, Control, Folder, Page, Scope, Setting, Settings};
 
-use super::base_branch::{CATEGORY, project_of};
+use super::base_branch::project_of;
 
 /// Unset, it's a folder beside the project, as [`model::Repository::worktree_folder`] names it.
 static WORKTREE_FOLDER: Setting<Option<Folder>> = Setting {
@@ -21,7 +21,7 @@ static WORKTREE_FOLDER: Setting<Option<Folder>> = Setting {
 };
 
 pub(crate) fn declare_settings(cx: &mut App) {
-    let page = Page::new(&CATEGORY, "Worktrees");
+    let page = Page::new(&crate::GIT, "Worktrees");
     Settings::declare_per_project(page, [&WORKTREE_FOLDER as &dyn AnySetting], cx);
 }
 

@@ -2,7 +2,7 @@
 //! saved files, staging, commits, branches, stashes and what's been pushed and pulled in memory.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -16,9 +16,10 @@ use gpui::SharedString;
 
 use super::changes;
 use crate::{
-    Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileVersions,
-    FixtureGap, GitBackend, Merged, PROJECT_FILE, PROJECT_THEMES, Repository, Restore, Restored,
-    Source, Stash, TomlFile, Trust, Upstream, Version, Worktree, WorktreeFiles,
+    Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileSource,
+    FileStatus, FileVersions, FixtureGap, GitBackend, Merged, PROJECT_FILE, PROJECT_THEMES,
+    Repository, Restore, Restored, Source, Stash, TomlFile, Trust, Upstream, Version, Worktree,
+    WorktreeFiles, clock,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -60,6 +61,9 @@ pub struct FakeGit {
     sample_changes: bool,
     /// Files written in the main worktrees, over the samples.
     saved: PerFile<Version>,
+    /// Files created in the main worktrees, which Git lists as untracked until a commit takes
+    /// them, and only while they're on disk.
+    created: Mutex<BTreeSet<(PathBuf, PathBuf)>>,
     /// Files staged or unstaged in the main worktrees, over the samples.
     staged: PerFile<bool>,
     /// Commits made in the main worktrees, newest first, over the samples'.
@@ -119,6 +123,7 @@ impl Default for FakeGit {
             ),
             sample_changes: true,
             saved: Mutex::default(),
+            created: Mutex::default(),
             staged: Mutex::default(),
             commits: Mutex::default(),
             uncommitted: Mutex::default(),
@@ -218,6 +223,92 @@ impl FakeGit {
             .get(&repository.root)
             .cloned();
         Ok(repository)
+    }
+
+    /// Adds a repository at `path` with nothing changed, its worktree on `branch` as of `when`,
+    /// with `branches`, and `remote_branches` on origin when there are any, unless a sample is
+    /// there already.
+    fn make(
+        &self,
+        path: &Path,
+        branch: SharedString,
+        when: SystemTime,
+        branches: Vec<Branch>,
+        remote_branches: Vec<Branch>,
+    ) -> Result<()> {
+        let mut repositories = self.repositories.lock().expect("not poisoned");
+        let taken = repositories.iter().any(|repository| {
+            repository.root.starts_with(path)
+                || repository
+                    .worktrees
+                    .iter()
+                    .any(|it| it.path.starts_with(path))
+        });
+        if taken {
+            bail!("{} already has files in it", path.display());
+        }
+        repositories.push(Repository {
+            root: path.to_path_buf(),
+            worktrees: vec![Worktree {
+                path: path.to_path_buf(),
+                branch: Some(branch),
+                last_change: when,
+            }],
+            branches,
+            remotes: match remote_branches.is_empty() {
+                true => Vec::new(),
+                false => vec!["origin".into()],
+            },
+            remote_branches,
+            identity: Default::default(),
+        });
+        Ok(())
+    }
+
+    /// The files created in `worktree`, in order.
+    fn created_in(&self, worktree: &Path) -> Vec<PathBuf> {
+        let created: Vec<_> = (self.created.lock().expect("not poisoned"))
+            .iter()
+            .filter(|(created_in, _)| created_in == worktree)
+            .map(|(_, path)| path.clone())
+            .collect();
+        // A stash sets a created file aside, and bringing it back puts it on disk again.
+        let on_disk = |path: &PathBuf| {
+            self.read_file(worktree, path)
+                .is_ok_and(|version| version != Version::Missing)
+        };
+        created.into_iter().filter(on_disk).collect()
+    }
+
+    /// Lists the files created in `worktree` as untracked, unless a commit has taken them or
+    /// they're listed already, as after a stash comes back.
+    fn add_created(&self, worktree: &Path, changes: &mut Changes) {
+        let untracked: Vec<_> = self
+            .created_in(worktree)
+            .into_iter()
+            .filter(|path| self.last_commit_of(worktree, path).is_none())
+            .filter(|path| changes.file(path).is_none())
+            .collect();
+        changes
+            .uncommitted
+            .extend(untracked.into_iter().map(|path| FileChange {
+                path,
+                renamed_from: None,
+                index: None,
+                worktree: Some(FileStatus::Untracked),
+                added: 0,
+                removed: 0,
+                symbols: Vec::new(),
+            }));
+    }
+
+    /// The newest commit made here that took the file at `path`, if any.
+    fn last_commit_of(&self, worktree: &Path, path: &Path) -> Option<SharedString> {
+        let commits = self.commits.lock().expect("not poisoned");
+        let made = commits.get(worktree)?.iter();
+        let mut made = made.map(|made| &made.commit);
+        let commit = made.find(|commit| commit.files.iter().any(|file| file.path == path))?;
+        Some(commit.sha.clone())
     }
 
     /// Leaves the file at `path` reading as `version`.
@@ -330,12 +421,14 @@ impl GitBackend for FakeGit {
         let uncommitted = self.uncommitted.lock().expect("not poisoned");
         let uncommitted = uncommitted.get(worktree).cloned();
         let Some(mut changes) = samples else {
-            return Ok(Changes {
+            let mut changes = Changes {
                 unknown_base,
                 stashes,
                 uncommitted: uncommitted.unwrap_or_default(),
                 ..Changes::default()
-            });
+            };
+            self.add_created(worktree, &mut changes);
+            return Ok(changes);
         };
         changes.unknown_base = unknown_base;
         changes.stashes = stashes;
@@ -358,6 +451,7 @@ impl GitBackend for FakeGit {
         if let Some(left) = uncommitted {
             changes.uncommitted = left;
         }
+        self.add_created(worktree, &mut changes);
         if let Some(pushed) = self.pushed.lock().expect("not poisoned").get(worktree) {
             for commit in &mut changes.commits {
                 commit.pushed |= pushed.contains(&commit.sha);
@@ -405,6 +499,37 @@ impl GitBackend for FakeGit {
         };
         let show = format!("show {revision}:{}", key.path.display());
         self.refuse(FailingRead::Versions, worktree, &show)?;
+        if key.source == Source::Uncommitted && self.created_in(worktree).contains(&key.path) {
+            let (old, origin) = match self.last_commit_of(worktree, &key.path) {
+                Some(sha) => {
+                    let made = self.made_versions(worktree, &sha, &key.path, &key.path);
+                    (
+                        made.map_or(Version::Missing, |made| made.new),
+                        Some(sha.to_string()),
+                    )
+                }
+                None => {
+                    let changes = self.changes(worktree, trust, 0, None)?;
+                    let newest = changes.commits.first();
+                    (
+                        Version::Missing,
+                        newest.map(|commit| commit.sha.to_string()),
+                    )
+                }
+            };
+            return Ok(FileVersions {
+                old,
+                new: self.read_file(worktree, &key.path)?,
+                old_source: FileSource {
+                    path: renamed_from.unwrap_or(&key.path).to_path_buf(),
+                    origin: FileOrigin::Commit(origin),
+                },
+                new_source: FileSource {
+                    path: key.path.clone(),
+                    origin: FileOrigin::Worktree,
+                },
+            });
+        }
         if let Source::Commit(sha) = &key.source {
             let old_path = renamed_from.unwrap_or(&key.path);
             if let Some(versions) = self.made_versions(worktree, sha, &key.path, old_path) {
@@ -422,13 +547,16 @@ impl GitBackend for FakeGit {
     /// Pensive's sample tree, or else the files the worktree's samples leave on disk.
     fn files(&self, worktree: &Path, _trust: Trust) -> Result<WorktreeFiles> {
         self.sample(worktree)?;
-        if worktree == Path::new(super::PENSIVE_ROOT) {
-            return Ok(super::worktree_files());
-        }
-        Ok(WorktreeFiles {
-            files: changes::on_disk(worktree),
-            ..WorktreeFiles::default()
-        })
+        let mut files = if worktree == Path::new(super::PENSIVE_ROOT) {
+            super::worktree_files()
+        } else {
+            WorktreeFiles {
+                files: changes::on_disk(worktree),
+                ..WorktreeFiles::default()
+            }
+        };
+        files.files.extend(self.created_in(worktree));
+        Ok(files)
     }
 
     /// A saved file, or what stashing left, or else the sample's new version, or else missing.
@@ -494,6 +622,23 @@ impl GitBackend for FakeGit {
     fn write_file(&self, worktree: &Path, path: &Path, text: &str) -> Result<()> {
         Self::sample_root(worktree, path)?;
         self.saved_as(worktree, path, Version::Text(text.to_owned()));
+        Ok(())
+    }
+
+    fn create_file(&self, worktree: &Path, path: &Path) -> Result<()> {
+        let listed = self.files(worktree, Trust::Trusted)?.files;
+        // A file or folder at the path, or a file where a folder on the way would go.
+        let taken = listed
+            .iter()
+            .any(|file| file.starts_with(path) || path.starts_with(file));
+        if taken || self.read_file(worktree, path)? != Version::Missing {
+            bail!("{} already exists", path.display());
+        }
+        self.write_file(worktree, path, "")?;
+        self.created
+            .lock()
+            .expect("not poisoned")
+            .insert((worktree.to_path_buf(), path.to_path_buf()));
         Ok(())
     }
 
@@ -766,6 +911,32 @@ impl GitBackend for FakeGit {
             bail!("there's no stash {sha}");
         }
         Ok(())
+    }
+
+    /// A clone of a sample, named by one of its worktrees' paths, is on that worktree's branch.
+    /// Any other clone is on main, as of now. Either has its branch on origin too. Neither has
+    /// files or changes.
+    fn clone_repository(&self, url: &str, path: &Path) -> Result<()> {
+        let worktree = self.sample(Path::new(url)).ok().and_then(|sample| {
+            let mut worktrees = sample.worktrees.into_iter();
+            worktrees.find(|worktree| worktree.path == Path::new(url))
+        });
+        let (branch, when) = worktree
+            .and_then(|worktree| Some((worktree.branch?, worktree.last_change)))
+            .unwrap_or_else(|| ("main".into(), clock::now()));
+        let branch_at = |name: String| Branch {
+            name: name.into(),
+            last_commit: when,
+        };
+        let branches = vec![branch_at(branch.to_string())];
+        let remote = vec![branch_at(format!("origin/{branch}"))];
+        self.make(path, branch, when, branches, remote)
+    }
+
+    /// As Git makes one: on main, with no commits, so no branches yet.
+    fn init(&self, path: &Path) -> Result<()> {
+        let when = SystemTime::UNIX_EPOCH;
+        self.make(path, "main".into(), when, Vec::new(), Vec::new())
     }
 }
 

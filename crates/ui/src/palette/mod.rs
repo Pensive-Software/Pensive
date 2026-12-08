@@ -14,13 +14,14 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription,
     Window, actions, div, prelude::*,
 };
-use model::{Checkout, Desktop, Notice, Notices, ProjectId, Projects};
+use model::{Checkout, Desktop, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
 use settings::{AnySetting, ControlState, Scope, Settings};
 
 use crate::{
     key_binding,
     project::{Control, StashVerb, worktree_folder::worktree_parent},
+    projects_folder::ProjectsFolder,
     settings::Place,
     smooth_scroll::SmoothScroll,
     text_editing,
@@ -100,6 +101,10 @@ pub enum Keyword {
     Merge,
     /// The repository's stashes, this branch's first.
     Stash,
+    /// A repository to clone, from the URL typed after it.
+    Clone,
+    /// A new repository, named by what's typed after it.
+    New,
 }
 
 /// A keyword typed at the start of the query, which becomes a chip or switches tab.
@@ -119,6 +124,8 @@ impl Typed {
             ("worktree:", Typed::Keyword(Keyword::Worktree)),
             ("merge:", Typed::Keyword(Keyword::Merge)),
             ("stash:", Typed::Keyword(Keyword::Stash)),
+            ("clone:", Typed::Keyword(Keyword::Clone)),
+            ("new:", Typed::Keyword(Keyword::New)),
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
         ]
@@ -166,16 +173,28 @@ pub(crate) enum Action {
     AbortMerge,
     /// Goes to the commit message.
     Commit,
+    /// Starts naming a new file in the Files panel.
+    NewFile,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
     Sync(Control),
     /// Stashes the uncommitted changes.
     Stash,
     /// Pops, applies or drops the stash with this sha.
     Stashed(StashVerb, SharedString),
-    /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
-    NotWired(&'static str),
+    /// Clones a repository or makes a new one.
+    MakeRepository(NewRepository),
     /// Nothing, for a row with no second action.
     None,
+}
+
+/// A repository to make, and where: a clone of the one at `url`, or an empty one without.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRepository {
+    pub url: Option<String>,
+    /// The folder it makes, which names the repository.
+    pub name: String,
+    /// The folder to make it in, or `None` to ask for one.
+    pub into: Option<PathBuf>,
 }
 
 pub enum PaletteEvent {
@@ -212,12 +231,16 @@ pub enum PaletteEvent {
     AbortMerge,
     /// Closes the palette on the project's commit message.
     Commit,
+    /// Closes the palette on a row in the Files panel for naming a new file.
+    NewFile,
     /// Closes the palette and fetches, pulls or pushes the project.
     Sync(Control),
     /// Closes the palette and stashes the uncommitted changes.
     Stash,
     /// Closes the palette and pops, applies or drops the stash with this sha.
     Stashed(StashVerb, SharedString),
+    /// Closes the palette and clones a repository or makes a new one.
+    MakeRepository(NewRepository),
     Dismiss,
 }
 
@@ -329,6 +352,8 @@ impl PaletteView {
             Some(Keyword::Worktree) => "Branch name",
             Some(Keyword::Merge) => "Search branches to merge in",
             Some(Keyword::Stash) => "Search stashes",
+            Some(Keyword::Clone) => "Paste a clone URL",
+            Some(Keyword::New) => "Name the repository",
             None => self.tab.placeholder(),
         };
         self.input
@@ -361,11 +386,13 @@ impl PaletteView {
                 })
             })
             .collect();
+        let projects_folder = ProjectsFolder::get(cx);
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
         let worktree_parent =
             (self.shown.as_ref()).and_then(|(project, _)| worktree_parent(*project, cx));
         results(&Query {
+            projects_folder: projects_folder.as_ref(),
             keymap: &keymap,
             projects: self.projects.read(cx),
             shown: (self.shown.as_ref()).map(|(project, worktree)| (*project, worktree.as_path())),
@@ -514,14 +541,11 @@ impl PaletteView {
             Action::Merge { project, branch } => cx.emit(PaletteEvent::Merge { project, branch }),
             Action::AbortMerge => cx.emit(PaletteEvent::AbortMerge),
             Action::Commit => cx.emit(PaletteEvent::Commit),
+            Action::NewFile => cx.emit(PaletteEvent::NewFile),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             Action::Stash => cx.emit(PaletteEvent::Stash),
             Action::Stashed(verb, sha) => cx.emit(PaletteEvent::Stashed(verb, sha)),
-            // The palette's scrim would cover the toast, so it closes.
-            Action::NotWired(what) => {
-                Notices::post(Notice::not_wired(what), cx);
-                cx.emit(PaletteEvent::Dismiss);
-            }
+            Action::MakeRepository(request) => cx.emit(PaletteEvent::MakeRepository(request)),
             Action::None => {}
         }
     }
@@ -649,6 +673,8 @@ impl Render for PaletteView {
             Keyword::Worktree => PaletteChip::new("worktree:").removable(),
             Keyword::Merge => PaletteChip::new("merge:").removable(),
             Keyword::Stash => PaletteChip::new("stash:").removable(),
+            Keyword::Clone => PaletteChip::new("clone:").removable(),
+            Keyword::New => PaletteChip::new("new:").removable(),
         });
         let tab = self.keyword.is_none().then(|| self.tab.index());
         let on_tab = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {

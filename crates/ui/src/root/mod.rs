@@ -2,6 +2,7 @@
 //! otherwise over the project, or over Settings in place of either, with the command palette over
 //! them when Ctrl K opens it.
 
+mod making;
 mod mock_mode;
 #[cfg(feature = "mocks")]
 mod mocks;
@@ -29,6 +30,8 @@ use screen::{Launch, Screen, ShownProject, ShownSettings};
 use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 use window::open_beside;
+
+use self::making::{Cloning, Made};
 pub use window::open_window;
 
 #[cfg(feature = "mocks")]
@@ -36,7 +39,7 @@ use crate::mock_browser::MockMode;
 use crate::{
     control_notice::ControlNotice,
     key_binding,
-    notices::{self, NoticeOverlay},
+    notices::NoticeOverlay,
     palette::{Keyword, OPEN_ON, PaletteEvent, PaletteView, Tab, scrim},
     project::{ProjectView, TrustWanted},
     rail_gear::GearClicked,
@@ -87,7 +90,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 /// The Run button, as the control its notices are about.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct RunControl;
 
 pub struct Pensive {
@@ -97,7 +100,9 @@ pub struct Pensive {
     /// Shown in place of the project or the landing screen while open.
     settings: Option<ShownSettings>,
     notices: Entity<NoticeOverlay>,
-    run_notice: Option<ControlNotice<RunControl>>,
+    run_notice: ControlNotice<RunControl>,
+    cloning: Option<Cloning>,
+    made_notice: ControlNotice<Made>,
     /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
     trust_focus: FocusHandle,
     /// Set while the window shows the mock browser, or a mock opened from it.
@@ -188,7 +193,9 @@ impl Pensive {
             palette,
             settings: None,
             notices,
-            run_notice: None,
+            run_notice: ControlNotice::default(),
+            cloning: None,
+            made_notice: ControlNotice::default(),
             trust_focus: cx.focus_handle(),
             #[cfg(feature = "mocks")]
             mocks: None,
@@ -470,27 +477,33 @@ impl Pensive {
             .into_any_element()
     }
 
-    /// Asks for a folder, then shows the worktree it's in. A folder outside any repository leaves
-    /// the window as it was, and Projects reports why.
-    fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for a folder with the system's dialog, its button saying `prompt`. Nothing comes back
+    /// when the dialog is dismissed, or fails, which is reported.
+    fn ask_for_folder(&self, prompt: &str, cx: &mut Context<Self>) -> Task<Option<PathBuf>> {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open".into()),
+            prompt: Some(prompt.to_string().into()),
         });
+        cx.spawn(async move |_, cx| match picked.await {
+            Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
+            Ok(Err(error)) => {
+                let notice = Notice::failed("Couldn't ask for a folder", Origin::Ui, &error);
+                cx.update(|cx| Notices::post(notice, cx));
+                None
+            }
+            // The dialog went away without an answer.
+            Err(_) => None,
+        })
+    }
+
+    /// Asks for a folder, then shows the worktree it's in. A folder outside any repository leaves
+    /// the window as it was, and Projects reports why.
+    fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.ask_for_folder("Open", cx);
         cx.spawn_in(window, async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
-                Ok(Err(error)) => {
-                    let notice = Notice::failed("Couldn't ask for a folder", Origin::Ui, &error);
-                    cx.update(|_, cx| Notices::post(notice, cx)).ok();
-                    None
-                }
-                // The dialog went away without an answer.
-                Err(_) => None,
-            };
-            let Some(path) = path else {
+            let Some(path) = picked.await else {
                 return;
             };
             let Ok(opened) = this.update(cx, |this, cx| {
@@ -594,6 +607,9 @@ impl Pensive {
                         .update(cx, |view, cx| view.jump_to_place(place, cx));
                 }
             }
+            PaletteEvent::MakeRepository(ref request) => {
+                self.make_repository(request.clone(), window, cx)
+            }
             PaletteEvent::OpenFolder => {
                 self.close_palette(window, cx);
                 self.open_folder(window, cx);
@@ -623,6 +639,12 @@ impl Pensive {
             }
             PaletteEvent::Commit => {
                 self.close_palette_for(window, cx, ProjectView::focus_commit_message)
+            }
+            PaletteEvent::NewFile => {
+                self.close_palette(window, cx);
+                if let Some(view) = self.project_view() {
+                    view.update(cx, |view, cx| view.new_file(window, cx));
+                }
             }
             PaletteEvent::Sync(control) => {
                 self.close_palette_for(window, cx, |view, _, cx| view.sync(control, cx))
@@ -755,8 +777,10 @@ impl Pensive {
         let (errors, warnings, list_open) = self.notices.read(cx).badge(cx);
         let settings_open = self.settings.is_some();
         let title_bar = TitleBar::new(project)
+            .when_some(self.made_activity(), TitleBar::activity)
             .controls(draws_window_controls(window))
             .notices(errors, warnings, list_open)
+            .errors_reported(self.notices.read(cx).errors_reported(cx))
             .on_notices(view_callback(cx, |this: &mut Self, _, cx| {
                 this.notices.update(cx, NoticeOverlay::toggle_list)
             }))
@@ -802,9 +826,10 @@ impl Pensive {
         RunButton::new(choices, selected)
             .notice(
                 self.run_notice
-                    .as_ref()
-                    .map(|run| notices::tooltip(&run.notice).into_any_element()),
+                    .tooltip(RunControl)
+                    .map(IntoElement::into_any_element),
             )
+            .outcome(self.run_notice.tone(RunControl))
             .on_action(view_callback_with(
                 cx,
                 move |this: &mut Self, action: RunAction, window, cx| {
@@ -826,8 +851,8 @@ impl Pensive {
                             Notice::not_wired("Run")
                         }
                     };
-                    let clear = |this: &mut Self| this.run_notice = None;
-                    this.run_notice = Some(ControlNotice::new(RunControl, notice, clear, cx));
+                    let clear = |this: &mut Self| this.run_notice.clear();
+                    this.run_notice.show(RunControl, notice, clear, cx);
                     cx.notify();
                 },
             ))

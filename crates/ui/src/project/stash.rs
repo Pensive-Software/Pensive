@@ -1,7 +1,7 @@
 //! Stashing the uncommitted work and getting it back, and the Stashed row above Uncommitted that
 //! pops the newest stash made on this branch.
 
-use components::{Button, ButtonStyle, Icon, IconName, TimelineNode, TimelineRow};
+use components::{ButtonStyle, Icon, IconName, TimelineNode, TimelineRow};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*};
 use model::{Changes, Notice, Notices, Origin, Restore, Restored, Severity};
 use theme::{ActiveTheme, IconSize, Typeset, dp};
@@ -92,7 +92,7 @@ impl ProjectView {
         };
         let count = 1 + on_branch.count();
         let sha = newest.sha.clone();
-        let control = match self.notice.as_ref().map(|shown| shown.control) {
+        let control = match self.notice.shown().map(|(control, _)| control) {
             Some(control @ Control::Stashed(_)) => control,
             _ => Control::Stashed(StashVerb::Pop),
         };
@@ -138,7 +138,7 @@ impl ProjectView {
             .child(
                 self.with_notice(
                     control,
-                    Button::new("pop", "Pop")
+                    self.result_button("pop", control, "Pop")
                         .style(ButtonStyle::Outline)
                         .small()
                         .busy(busy)
@@ -153,10 +153,13 @@ impl ProjectView {
     /// The Stash button on the Uncommitted row while there's something to stash, which shows
     /// the palette's notices about stashing too.
     pub(super) fn stash_button(&self, has_files: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let button = has_files.then(|| {
+        // It stays while its outcome shows, though the files are gone by then.
+        let shown = has_files || self.notice.on(Control::Stash).is_some();
+        let button = shown.then(|| {
             components::IconButton::new("stash", IconName::Archive)
                 .tooltip("Stash changes")
                 .busy(self.is_running(Control::Stash))
+                .outcome(self.notice.tone(Control::Stash))
                 .on_click(view_callback(cx, |this: &mut Self, _, cx| this.stash(cx)))
         });
         self.with_notice(Control::Stash, div().children(button))

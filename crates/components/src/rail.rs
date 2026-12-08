@@ -9,7 +9,7 @@ use gpui::{
 };
 use theme::{ActiveTheme, Dp, HAIRLINE, IconSize, Typeset, dp};
 
-use crate::{Callback, Icon, IconName, OnClick as _, Tooltip, callback};
+use crate::{Callback, Icon, IconName, OnClick as _, Tone, Tooltip, callback, outcome};
 
 /// How long the fill and the bar take to reach a new item, and the rail to widen or narrow.
 const SLIDE: Duration = Duration::from_millis(150);
@@ -42,6 +42,7 @@ pub struct RailButton {
     hovered: bool,
     named: bool,
     notice: Option<AnyElement>,
+    outcome: Tone,
     on_click: Option<Callback<()>>,
     on_hover: Option<Callback<bool>>,
 }
@@ -58,6 +59,7 @@ impl RailButton {
             hovered: false,
             named: false,
             notice: None,
+            outcome: Tone::Neutral,
             on_click: None,
             on_hover: None,
         }
@@ -79,6 +81,13 @@ impl RailButton {
     /// Shown beside the button in place of its name, such as a notice about clicking it.
     pub fn notice(mut self, notice: Option<AnyElement>) -> Self {
         self.notice = notice;
+        self
+    }
+
+    /// How its last use went, shown on it for a moment as an outline in the tone's hue, beside
+    /// its [`Self::notice`].
+    pub fn outcome(mut self, outcome: Tone) -> Self {
+        self.outcome = outcome;
         self
     }
 
@@ -113,7 +122,9 @@ impl RailButton {
 }
 
 impl RenderOnce for RailButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let radius = cx.density().radius_md;
+        let ring = outcome::ring(&self.id, radius, self.outcome, window, cx);
         let colors = &cx.theme().colors;
         let density = cx.density();
         let size = button_size(cx);
@@ -161,6 +172,7 @@ impl RenderOnce for RailButton {
                         .child(self.name),
                 )
             })
+            .child(ring)
             .children(
                 self.notice
                     .or_else(|| tooltip.map(IntoElement::into_any_element))
@@ -198,7 +210,7 @@ pub struct Rail {
     /// The category the fill slides from, when it just changed.
     previous: Option<usize>,
     hovered: Option<usize>,
-    notice: Option<(usize, AnyElement)>,
+    notice: Option<(usize, Tone, AnyElement)>,
     named: bool,
     /// Tells one toggle of the names from the next, while the rail slides to its new width.
     names_toggled: Option<usize>,
@@ -235,8 +247,8 @@ impl Rail {
     }
 
     /// Shown beside the item at its index in place of the item's name, such as a notice about
-    /// clicking it.
-    pub fn notice(mut self, notice: Option<(usize, AnyElement)>) -> Self {
+    /// clicking it, with the item outlined in the notice's tone.
+    pub fn notice(mut self, notice: Option<(usize, Tone, AnyElement)>) -> Self {
         self.notice = notice;
         self
     }
@@ -321,9 +333,10 @@ impl RenderOnce for Rail {
         let named = self.named || self.names_toggled.is_some();
         let mut notice = self.notice;
         let buttons = self.items.into_iter().enumerate().map(|(index, item)| {
-            let notice = notice
-                .take_if(|(at, _)| *at == index)
-                .map(|(_, notice)| notice);
+            let (outcome, notice) = match notice.take_if(|(at, _, _)| *at == index) {
+                Some((_, tone, notice)) => (tone, Some(notice)),
+                None => (Tone::Neutral, None),
+            };
             let on_select = self.on_select.clone();
             let on_hover = self.on_hover.clone();
             RailButton::new(("rail", index), item.icon, item.name)
@@ -332,6 +345,7 @@ impl RenderOnce for Rail {
                 .hovered(self.hovered == Some(index) && notice.is_none())
                 .named(named)
                 .notice(notice)
+                .outcome(outcome)
                 .on_click(move |window, cx| {
                     if let Some(handler) = &on_select {
                         handler(index, window, cx)

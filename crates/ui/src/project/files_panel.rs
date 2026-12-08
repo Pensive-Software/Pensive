@@ -1,5 +1,5 @@
-//! The Files panel: the project's tree under a header with new file, select the open file and
-//! collapse or expand all, and a filter field.
+//! The Files panel: a filter field and the project's tree, under a header with buttons that select
+//! the open file and collapse or expand every folder.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -10,21 +10,23 @@ use std::{
 
 use components::{FileIcon, Icon, IconButton, IconName, Kbd, ListRow, StatusMark};
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, ScrollStrategy, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, uniform_list,
+    AnyElement, App, Context, Entity, Focusable, MouseButton, MouseDownEvent, ScrollStrategy,
+    Subscription, UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
 use model::{Changes, FileKey, FileStatus, Source, WorktreeFiles};
 use settings::Scope;
 use theme::{ActiveTheme, ColorRole, IconSize, Typeset, dp};
 
 use super::{
-    Control, ProjectView,
+    ProjectView,
     file_tree::{TreeOptions, ancestors, folders, rows},
     files_options::{
         DOTFILES, FOLD, FOLLOW, FileIcons, GIT_STATUS, GUIDES, GitStatus, Guides, ICONS, IGNORED,
         OPEN_WITH, OpenWith, SORT,
     },
+    new_file::NewFileRow,
     tree::{Row, RowKind},
+    tree_menu::TreeMenu,
 };
 use crate::{
     shortcut::shortcut,
@@ -40,6 +42,10 @@ pub(super) struct FilesPanel {
     hovered: bool,
     filter: Entity<TextInput>,
     tree: FileTree,
+    /// The row a new file is being named in, if any.
+    pub new_file: Option<NewFileRow>,
+    /// The right-click menu, while it's open.
+    pub menu: Option<TreeMenu>,
     /// Draws the panel again as the filter is typed in.
     _filtered: Subscription,
 }
@@ -57,6 +63,8 @@ impl FilesPanel {
             _filtered: cx.subscribe(&filter, |_, _, _: &Changed, cx| cx.notify()),
             filter,
             tree: FileTree::default(),
+            new_file: None,
+            menu: None,
         }
     }
 
@@ -119,17 +127,68 @@ impl FilesPanel {
         self.open.extend(ancestors(path));
     }
 
+    /// Where `path`'s row is in `files`' tree, unfiltered and with the folders open now.
+    fn row_index(
+        &self,
+        path: &Path,
+        files: &WorktreeFiles,
+        scope: Scope,
+        cx: &App,
+    ) -> Option<usize> {
+        rows(files, &self.open, "", &tree_options(scope, cx))
+            .iter()
+            .position(|row| row.path == path)
+    }
+
+    fn scroll_to_index(&mut self, index: usize) {
+        self.tree.glide.stop();
+        self.tree
+            .scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+
     /// Scrolls the tree to `path` in `files`, once the folders down to it are open.
     fn scroll_to(&mut self, path: &Path, files: &WorktreeFiles, scope: Scope, cx: &App) {
-        let index = rows(files, &self.open, "", &tree_options(scope, cx))
-            .iter()
-            .position(|row| row.path == path);
-        if let Some(index) = index {
-            self.tree.glide.stop();
-            self.tree
-                .scroll
-                .scroll_to_item(index, ScrollStrategy::Nearest);
+        if let Some(index) = self.row_index(path, files, scope, cx) {
+            self.scroll_to_index(index);
         }
+    }
+
+    /// Clears the filter and opens `folder` and the folders above it, then scrolls to where a
+    /// new file's row goes inside it. Returns `folder`, or the root when the tree doesn't show
+    /// it, such as a dotfile's folder with dotfiles hidden, or before `files` are listed.
+    pub(super) fn reveal_folder(
+        &mut self,
+        folder: PathBuf,
+        files: Option<&WorktreeFiles>,
+        scope: Scope,
+        cx: &mut App,
+    ) -> PathBuf {
+        self.filter.update(cx, |filter, cx| filter.set_text("", cx));
+        let Some(files) = files.filter(|_| !folder.as_os_str().is_empty()) else {
+            self.scroll_to_index(0);
+            return PathBuf::new();
+        };
+        self.open_to(&folder);
+        self.open.insert(folder.clone());
+        match self.row_index(&folder, files, scope, cx) {
+            Some(index) => {
+                self.scroll_to_index(index + 1);
+                folder
+            }
+            None => {
+                self.scroll_to_index(0);
+                PathBuf::new()
+            }
+        }
+    }
+
+    /// Where the new file's row sits among the tree's rows, and how deep: first in its folder.
+    fn new_file_at(&self) -> Option<(usize, usize)> {
+        let folder = &self.new_file.as_ref()?.folder;
+        let rows = &self.tree.rows;
+        let inside = rows.iter().position(|row| row.path == *folder);
+        Some(inside.map_or((0, 0), |index| (index + 1, rows[index].depth + 1)))
     }
 
     /// When following the open file, opens the folders down to the file just selected.
@@ -223,7 +282,8 @@ impl ProjectView {
                     .child(
                         uniform_list(
                             "file-tree",
-                            self.files_panel.tree.rows.len(),
+                            self.files_panel.tree.rows.len()
+                                + usize::from(self.files_panel.new_file.is_some()),
                             cx.processor(|this, range, _, cx| this.tree_rows(range, cx)),
                         )
                         .size_full()
@@ -231,11 +291,24 @@ impl ProjectView {
                         .pt_1()
                         .track_scroll(&self.files_panel.tree.scroll),
                     )
-                    .child(self.files_panel.tree.glide.wheel_layer(cx)),
+                    .child({
+                        // The menu stays where it opened, so it closes once its row moves.
+                        let close = view_callback(cx, Self::close_tree_menu);
+                        let glide = &self.files_panel.tree.glide;
+                        glide.wheel_layer_then(cx, move |_, window, cx| close(window, cx))
+                    })
+                    // A row takes its own right click, so this is the space under the rows.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.open_tree_menu(PathBuf::new(), true, event.position, window, cx)
+                        }),
+                    ),
             )
+            .children(self.tree_menu(cx))
     }
 
-    /// The worktree's name, then new file, select the open file and collapse or expand all.
+    /// The worktree's name, then select the open file and collapse or expand all.
     fn files_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let density = cx.density();
@@ -272,13 +345,6 @@ impl ProjectView {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(colors.text_strong)
                     .child(name),
-            )
-            .child(
-                self.with_notice(
-                    Control::NewFile,
-                    button("new-file", IconName::Plus, "New file")
-                        .on_click(self.on_use(Control::NewFile, cx)),
-                ),
             )
             .child(
                 button("locate", IconName::LocateFixed, "Select open file").on_click(
@@ -345,12 +411,16 @@ impl ProjectView {
             Guides::Off => false,
         };
         let selected = self.selected_uncommitted();
-        let start = range.start;
-        tree.rows[range.start..range.end.min(tree.rows.len())]
-            .iter()
-            .enumerate()
-            .map(|(offset, row)| {
-                let index = start + offset;
+        let new_file = self.files_panel.new_file_at();
+        range
+            .filter_map(|index| {
+                let row = match new_file {
+                    Some((at, depth)) if index == at => {
+                        return Some(self.new_file_row(index, depth, guides, cx));
+                    }
+                    Some((at, _)) if index > at => tree.rows.get(index - 1)?,
+                    _ => tree.rows.get(index)?,
+                };
                 let folder = matches!(row.kind, RowKind::Folder { .. });
                 let status = if folder {
                     folder_statuses.get(&row.path).copied()
@@ -359,10 +429,18 @@ impl ProjectView {
                 };
                 let path = row.path.clone();
                 let icon = |icon: FileIcon| icon.mono(icons == FileIcons::Mono).dimmed(row.ignored);
+                let menu_on = |menu: &TreeMenu| menu.path == row.path;
                 let base = ListRow::new(index, row.name.clone())
                     .depth(row.depth)
                     .dimmed(row.ignored)
-                    .guides(guides);
+                    .guides(guides)
+                    .hovered(self.files_panel.menu.as_ref().is_some_and(menu_on))
+                    .on_secondary_click({
+                        let path = path.clone();
+                        view_callback_with(cx, move |this: &mut Self, position, window, cx| {
+                            this.open_tree_menu(path.clone(), folder, position, window, cx)
+                        })
+                    });
                 let base = match status.and_then(|status| status_color(status, style)) {
                     Some(TreeColor::Name(color)) if !folder => base.label_color(color),
                     Some(TreeColor::Name(color)) => base.trailing(StatusMark::Dot(color)),
@@ -407,12 +485,14 @@ impl ProjectView {
                         )),
                 };
                 // The list lays each row out on its own, so it must ask for the width.
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .child(row)
-                    .into_any_element()
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .child(row)
+                        .into_any_element(),
+                )
             })
             .collect()
     }
@@ -425,14 +505,14 @@ impl ProjectView {
     }
 
     /// The selected file's path, unless it's a commit's, which the tree doesn't list.
-    fn selected_uncommitted(&self) -> Option<&Path> {
+    pub(super) fn selected_uncommitted(&self) -> Option<&Path> {
         self.selected
             .as_ref()
             .filter(|key| key.source == Source::Uncommitted)
             .map(|key| key.path.as_path())
     }
 
-    fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let key = FileKey {
             source: Source::Uncommitted,
             path,

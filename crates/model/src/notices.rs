@@ -28,6 +28,8 @@ pub struct Notices {
     toasts: Vec<(u64, Notice)>,
     /// Toasts under the pointer, by id, with how many windows hold each.
     paused: HashMap<u64, usize>,
+    /// Every error reported, repeats included, so a view can tell a new one arrived.
+    errors_reported: usize,
     /// Paused toasts whose time ran out in some window.
     due: HashSet<u64>,
     /// The time ages are measured from, fixed in fixtures so mocks don't change. The clock
@@ -64,9 +66,22 @@ impl Notices {
     /// Successes toast and fade. Warnings only go to the held list, so a noisy source can't take
     /// over the screen. Errors do both.
     pub fn report(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        let toast = notice.severity != Severity::Warning;
+        self.add(notice, toast, cx);
+    }
+
+    /// Holds `notice` without a toast, for one already showing on the control it's about.
+    pub fn report_shown(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        self.add(notice, false, cx);
+    }
+
+    fn add(&mut self, notice: Notice, toast: bool, cx: &mut Context<Self>) {
         let id = self.next_id;
         self.next_id += 1;
         let at = self.now();
+        if notice.severity == Severity::Error {
+            self.errors_reported += 1;
+        }
         if notice.severity != Severity::Success {
             match self.held.iter_mut().find(|held| held.notice == notice) {
                 Some(held) => {
@@ -81,7 +96,7 @@ impl Notices {
                 }),
             }
         }
-        if notice.severity != Severity::Warning {
+        if toast {
             self.toasts.push((id, notice));
         }
         cx.notify();
@@ -89,6 +104,11 @@ impl Notices {
 
     pub fn now(&self) -> SystemTime {
         self.as_of.unwrap_or_else(clock::now)
+    }
+
+    /// How many errors were ever reported, counting each repeat a held row only counts.
+    pub fn errors_reported(&self) -> usize {
+        self.errors_reported
     }
 
     /// Errors first, then warnings, newest first within each.
@@ -206,6 +226,16 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_notice_shown_on_its_control_is_held_without_a_toast(cx: &mut TestAppContext) {
+        let notices = cx.new(|_| Notices::default());
+        notices.update(cx, |notices, cx| {
+            notices.report_shown(notice(Severity::Error, "Couldn't push"), cx);
+            assert!(notices.toasts().is_empty());
+            assert_eq!(notices.counts(), (1, 0));
+        });
+    }
+
+    #[gpui::test]
     fn a_repeat_counts_instead_of_adding_a_row(cx: &mut TestAppContext) {
         let notices = cx.new(|_| Notices::default());
         notices.update(cx, |notices, cx| {
@@ -215,6 +245,10 @@ mod tests {
             let held = notices.held();
             assert_eq!(held.len(), 1);
             assert_eq!(held[0].count, 3);
+            assert_eq!(notices.errors_reported(), 0);
+            notices.report(notice(Severity::Error, "Couldn't push"), cx);
+            notices.report(notice(Severity::Error, "Couldn't push"), cx);
+            assert_eq!(notices.errors_reported(), 2);
         });
     }
 }

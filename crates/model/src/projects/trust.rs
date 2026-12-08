@@ -12,11 +12,11 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use gpui::{App, Context, SharedString, Task};
+use gpui::{App, Context, Task};
 use serde::Deserialize;
 
 use super::{ProjectId, Projects, ProjectsEvent};
-use crate::GitBackend;
+use crate::{Failure, GitBackend};
 
 /// What Pensive may run from a repository, and whether it may change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,17 +181,17 @@ impl Projects {
     }
 
     /// Runs `work` with Git off the UI thread, for the worktree at `worktree` as far as it's
-    /// trusted. A failure is reported under `title` and returned.
+    /// trusted. A failure is reported as `failure` says and returned.
     pub(super) fn call_git<T: Send + 'static>(
         &self,
         worktree: &Path,
-        title: impl Into<SharedString>,
+        failure: impl Into<Failure>,
         work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
         cx: &mut App,
     ) -> Task<Result<T>> {
         let (worktree, trust) = (worktree.to_path_buf(), self.trust(worktree));
         self.git
-            .call(title, move |git| work(git, &worktree, trust), cx)
+            .call(failure, move |git| work(git, &worktree, trust), cx)
     }
 }
 

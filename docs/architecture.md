@@ -68,10 +68,13 @@ version was for. A definition in another file converts against Pensive's copy wh
 is open there, or else the file on disk, and one outside the worktree isn't reported.
 
 Every `GitBackend` call that runs Git takes the repository's `Trust`, which `Projects` decides
-from the same list. In a restricted repository the `git` crate switches off the commands Git
-would run from the repository's config, such as its fsmonitor and filters, and refuses the
-calls that would change it, which are the only ones that run hooks. Pensive only reads a
-repository the user hasn't trusted.
+from the same list. Cloning and making a new repository are the exceptions: they run before there
+is a repository, and a clone runs nothing from the one it copies. A clone opens untrusted, even at
+a path that was trusted before, and a repository the user just made opens trusted. In a
+restricted repository the `git` crate switches off the commands Git would run from the
+repository's config, such as its fsmonitor and filters, and refuses the calls that would change
+it, which are the only ones that run hooks. Pensive only reads a repository the user hasn't
+trusted.
 
 ## Rules
 
@@ -79,7 +82,7 @@ repository the user hasn't trusted.
 - Each crate declares the settings it reads, and code reads and changes a setting through its declaration.
 - Components never see models. They render from the props they're given.
 - Backends implement traits defined in `model`. `ui` never depends on a backend crate, so only `pensive` sees both sides. Each backend's tests, the fakes' included, run the checks in `model::fixtures::contract`, so a fake keeps the promises its trait makes.
-- A model holds its backend inside a `model::Backend`. Its `call` runs on GPUI's background executor, since backend calls block, and reports a failure to the notices, so no caller can drop the error. The failure is still returned, for a view that also shows it on the control that started the call.
+- A model holds its backend inside a `model::Backend`. Its `call` runs on GPUI's background executor, since backend calls block, and reports a failure to the notices, so no caller can drop the error. The failure is still returned, for a view that also shows it on the control that started the call. A call whose failure that control shows passes `Failure::shown`, which holds it for the badge without a toast.
 - A new component ships with its gallery. A new view ships with mocks for the states that change the screen, usually empty, loading, error and a typical case.
 - Every visual state of a component can be set through its props, so a mock can show it without input.
 - Every color is a role a theme file sets, and views and components only read roles. A color worked out from another role, such as a fill at 8% of a diff hue, is a role of its own, worked out in `crates/theme/themes/blank.toml`. Clippy disallows GPUI's color constructors and color math outside `theme`. `theme::faded` is the one way around it, for a strength a setting decides or the clear end of a fade.

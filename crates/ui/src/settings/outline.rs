@@ -14,7 +14,7 @@ static KNOWN: [(&settings::Category, IconName); 6] = [
     (&palette::CATEGORY, IconName::Command),
     (&editor::CATEGORY, IconName::FileText),
     (&project::files_options::CATEGORY, IconName::Files),
-    (&project::base_branch::CATEGORY, IconName::GitBranch),
+    (&crate::GIT, IconName::GitBranch),
     (&notices::CATEGORY, IconName::Bell),
 ];
 
