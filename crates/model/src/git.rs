@@ -95,6 +95,15 @@ pub trait GitBackend: Send + Sync + Debug {
     /// is left to finish. A new branch fails when its name is taken or isn't one Git allows.
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()>;
 
+    /// Clones the repository at `url` into `path`, making the folders above it. Git refuses a
+    /// `path` that already has files in it, and removes what it made when the clone fails.
+    /// Submodules aren't cloned. Nothing in the new repository runs, since it isn't trusted yet.
+    fn clone_repository(&self, url: &str, path: &Path) -> Result<()>;
+
+    /// Makes an empty repository at `path`, making the folders above it. Refuses a `path` that
+    /// already has files in it, so it never takes over a folder that's in use.
+    fn init(&self, path: &Path) -> Result<()>;
+
     /// Adds a worktree at `folder` with a branch checked out, as [`Self::check_out`] would in
     /// `worktree`, and returns its path as the repository lists it, which resolves any symlink in
     /// `folder`. It's refused, creating no branch, when `folder` has files in it, and when the

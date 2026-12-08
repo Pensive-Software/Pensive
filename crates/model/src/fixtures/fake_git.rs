@@ -19,7 +19,7 @@ use crate::{
     Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileSource,
     FileStatus, FileVersions, FixtureGap, GitBackend, Merged, PROJECT_FILE, PROJECT_THEMES,
     Repository, Restore, Restored, Source, Stash, TomlFile, Trust, Upstream, Version, Worktree,
-    WorktreeFiles,
+    WorktreeFiles, clock,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -223,6 +223,46 @@ impl FakeGit {
             .get(&repository.root)
             .cloned();
         Ok(repository)
+    }
+
+    /// Adds a repository at `path` with nothing changed, its worktree on `branch` as of `when`,
+    /// with `branches`, and `remote_branches` on origin when there are any, unless a sample is
+    /// there already.
+    fn make(
+        &self,
+        path: &Path,
+        branch: SharedString,
+        when: SystemTime,
+        branches: Vec<Branch>,
+        remote_branches: Vec<Branch>,
+    ) -> Result<()> {
+        let mut repositories = self.repositories.lock().expect("not poisoned");
+        let taken = repositories.iter().any(|repository| {
+            repository.root.starts_with(path)
+                || repository
+                    .worktrees
+                    .iter()
+                    .any(|it| it.path.starts_with(path))
+        });
+        if taken {
+            bail!("{} already has files in it", path.display());
+        }
+        repositories.push(Repository {
+            root: path.to_path_buf(),
+            worktrees: vec![Worktree {
+                path: path.to_path_buf(),
+                branch: Some(branch),
+                last_change: when,
+            }],
+            branches,
+            remotes: match remote_branches.is_empty() {
+                true => Vec::new(),
+                false => vec!["origin".into()],
+            },
+            remote_branches,
+            identity: Default::default(),
+        });
+        Ok(())
     }
 
     /// The files created in `worktree`, in order.
@@ -871,6 +911,32 @@ impl GitBackend for FakeGit {
             bail!("there's no stash {sha}");
         }
         Ok(())
+    }
+
+    /// A clone of a sample, named by one of its worktrees' paths, is on that worktree's branch.
+    /// Any other clone is on main, as of now. Either has its branch on origin too. Neither has
+    /// files or changes.
+    fn clone_repository(&self, url: &str, path: &Path) -> Result<()> {
+        let worktree = self.sample(Path::new(url)).ok().and_then(|sample| {
+            let mut worktrees = sample.worktrees.into_iter();
+            worktrees.find(|worktree| worktree.path == Path::new(url))
+        });
+        let (branch, when) = worktree
+            .and_then(|worktree| Some((worktree.branch?, worktree.last_change)))
+            .unwrap_or_else(|| ("main".into(), clock::now()));
+        let branch_at = |name: String| Branch {
+            name: name.into(),
+            last_commit: when,
+        };
+        let branches = vec![branch_at(branch.to_string())];
+        let remote = vec![branch_at(format!("origin/{branch}"))];
+        self.make(path, branch, when, branches, remote)
+    }
+
+    /// As Git makes one: on main, with no commits, so no branches yet.
+    fn init(&self, path: &Path) -> Result<()> {
+        let when = SystemTime::UNIX_EPOCH;
+        self.make(path, "main".into(), when, Vec::new(), Vec::new())
     }
 }
 

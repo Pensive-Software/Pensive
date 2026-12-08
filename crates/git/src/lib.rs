@@ -4,6 +4,7 @@ mod changes;
 mod checkout;
 mod command;
 mod commit;
+mod create;
 mod files;
 mod find;
 mod merge;
@@ -172,6 +173,14 @@ impl GitBackend for GitCli {
 
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
         checkout::check_out(&self.writing(worktree, trust)?, checkout)
+    }
+
+    fn clone_repository(&self, url: &str, path: &Path) -> Result<()> {
+        create::clone(self, url, path)
+    }
+
+    fn init(&self, path: &Path) -> Result<()> {
+        create::init(self, path)
     }
 
     fn add_worktree(
@@ -1193,6 +1202,16 @@ mod tests {
         assert!(cli.pull(&repo.path(), Trust::Trusted).is_err());
         // Neither merged nor rebased: the upstream's commit is still only theirs.
         assert_eq!(repo.changes().upstream.unwrap().behind, 1);
+    }
+
+    #[test]
+    fn a_failed_clone_leaves_no_folders_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nowhere.git");
+        let target = dir.path().join("made").join("for").join("clone");
+        let cloned = GitCli::from_env().clone_repository(missing.to_str().unwrap(), &target);
+        assert!(cloned.is_err());
+        assert!(!dir.path().join("made").exists());
     }
 
     #[test]
