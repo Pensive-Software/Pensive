@@ -75,6 +75,8 @@ pub fn worktree_files() -> WorktreeFiles {
     WorktreeFiles {
         files: paths(&[
             ".gitignore",
+            ".pensive/project.toml",
+            ".pensive/themes/team-dusk.toml",
             "AGENTS.md",
             "Cargo.lock",
             "Cargo.toml",
