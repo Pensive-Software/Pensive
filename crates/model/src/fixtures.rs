@@ -20,6 +20,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use gpui::SharedString;
+
 use crate::{
     Branch, Changes, FileChange, GitBackend, Identity, Load, ProjectId, Projects, Repository,
     Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
@@ -207,11 +209,18 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
         name: name.to_string().into(),
         last_commit: ago(committed),
     };
-    let repository = |root: &str, worktrees, branches, opened| {
+    let repository = |root: &str, worktrees, branches, remote_branches: Vec<Branch>, opened| {
+        let mut remotes: Vec<SharedString> = remote_branches
+            .iter()
+            .filter_map(|branch| Some(branch.name.split_once('/')?.0.to_owned().into()))
+            .collect();
+        remotes.dedup();
         let repository = Repository {
             root: root.into(),
             worktrees,
             branches,
+            remote_branches,
+            remotes,
             identity: Identity {
                 first_commits: vec![format!("first commit of {root}")],
                 ..Identity::default()
@@ -245,6 +254,11 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                 branch("feat/command-palette", 3 * HOUR),
                 branch("master", 2 * WEEK),
             ],
+            vec![
+                branch("origin/master", 40 * MINUTE),
+                branch("origin/feat/command-palette", 3 * HOUR),
+                branch("origin/morgan/devtools-panel", 6 * DAY),
+            ],
             2 * MINUTE,
         ),
         repository(
@@ -270,6 +284,13 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                 branch("hotfix/1.8.2", 2 * WEEK),
                 branch("master", 2 * WEEK),
             ],
+            vec![
+                branch("origin/master", 40 * MINUTE),
+                branch("origin/morgan/ui-scaling", 26 * MINUTE),
+                branch("origin/release/1.9", 2 * DAY),
+                branch("fork/master", 3 * WEEK),
+                branch("fork/release/1.9", 3 * WEEK),
+            ],
             26 * MINUTE,
         ),
         repository(
@@ -283,6 +304,7 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                 ),
             ],
             Vec::new(),
+            Vec::new(),
             48 * MINUTE,
         ),
         repository(
@@ -292,17 +314,20 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                 worktree("~/code/glyph-ui-wt/lint-pass", "chore/lint-pass", 2 * HOUR),
             ],
             vec![branch("feat/gpu-instancing", 3 * WEEK)],
+            Vec::new(),
             2 * HOUR,
         ),
         repository(
             "~/dotfiles",
             vec![worktree("~/dotfiles", "main", 6 * WEEK)],
             Vec::new(),
+            Vec::new(),
             3 * DAY,
         ),
         repository(
             "~/src/zed",
             vec![worktree("~/src/zed", "main", 5 * WEEK)],
+            Vec::new(),
             Vec::new(),
             5 * WEEK,
         ),

@@ -162,6 +162,27 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 cx,
             )
         }),
+        mock_window::mock("root", "new_worktree", |w, cx| {
+            window(
+                Some(HARBOR),
+                Some(Tab::All),
+                |palette, cx| palette.set_keyword(Some(Keyword::Worktree), cx),
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "new_worktree_typing", |w, cx| {
+            window(
+                Some(HARBOR),
+                Some(Tab::All),
+                |palette, cx| {
+                    palette.set_keyword(Some(Keyword::Worktree), cx);
+                    palette.set_query("fix/res", cx);
+                },
+                w,
+                cx,
+            )
+        }),
         mock_window::mock("root", "no_results", |w, cx| {
             window(
                 Some(PENSIVE),

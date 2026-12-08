@@ -4,7 +4,7 @@ use std::{path::Path, time::Duration};
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
-use model::{Checkout, ProjectId, Projects, Work};
+use model::{Checkout, Desktop, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState, Scope};
 
 use super::{
@@ -12,6 +12,7 @@ use super::{
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
     options::days_label,
+    worktrees,
 };
 
 const BEST_MATCHES: usize = 6;
@@ -22,6 +23,10 @@ pub(crate) struct Query<'a> {
     pub projects: &'a Projects,
     /// The project open in this window, and the worktree of it shown.
     pub shown: Option<(ProjectId, &'a Path)>,
+    /// The folder the current project's new worktrees go in, when one is picked.
+    pub worktree_parent: Option<&'a Path>,
+    /// For paths, written from the home folder.
+    pub desktop: &'a Desktop,
     pub tab: Tab,
     pub keyword: Option<&'a Keyword>,
     pub text: &'a str,
@@ -41,6 +46,17 @@ impl Query<'_> {
     /// The keys bound to `action`, or none when nothing binds it.
     pub fn keys(&self, action: &dyn gpui::Action) -> Option<SharedString> {
         crate::shortcut::shortcut_in(self.keymap, action)
+    }
+
+    /// The worktree this window shows, if any.
+    pub fn shown_worktree(&self) -> Option<&Path> {
+        self.shown.map(|(_, worktree)| worktree)
+    }
+
+    /// The branch checked out in the worktree this window shows.
+    pub fn branch(&self) -> Option<&SharedString> {
+        let (project, worktree) = self.shown?;
+        self.projects.branch(project, worktree)
     }
 
     /// A hint that the keys bound to `action` do `label`, unless nothing binds them.
@@ -103,6 +119,7 @@ pub(crate) fn results(query: &Query) -> Results {
             ),
         ),
         (Some(Keyword::Setting), _) => setting_results(query),
+        (Some(Keyword::Worktree), _) => worktrees::results(query),
         (Some(Keyword::Stash), _) => stash_results(query),
         (Some(Keyword::Branch), _) => Results {
             empty: None,
@@ -149,7 +166,7 @@ fn one_section(label: &str, items: Vec<Item>) -> Results {
 }
 
 /// A section, or nothing when it has no rows.
-fn section(label: &str, items: Vec<Item>) -> Option<Section> {
+pub(super) fn section(label: &str, items: Vec<Item>) -> Option<Section> {
     (!items.is_empty()).then(|| Section {
         label: label.to_string().into(),
         aside: None,
@@ -344,10 +361,10 @@ fn setting_results(query: &Query) -> Results {
 fn stash_results(query: &Query) -> Results {
     let projects = query.projects;
     let stashes = query
-        .shown
-        .and_then(|(_, worktree)| projects.changes(worktree));
+        .shown_worktree()
+        .and_then(|worktree| projects.changes(worktree));
     let stashes = stashes.map_or(&[][..], |changes| &changes.stashes);
-    let branch = (query.shown).and_then(|(project, worktree)| projects.branch(project, worktree));
+    let branch = query.branch();
     let (here, elsewhere): (Vec<_>, Vec<_>) = stashes
         .iter()
         .partition(|stash| branch.is_some() && stash.branch.as_ref() == branch);
@@ -576,6 +593,8 @@ mod tests {
         Query {
             projects,
             shown: Some((PENSIVE, Path::new(fixtures::PENSIVE_ROOT))),
+            worktree_parent: None,
+            desktop: Box::leak(Box::default()),
             tab,
             keyword,
             text,
@@ -681,6 +700,107 @@ mod tests {
             _ => None,
         });
         assert_eq!(create, Some((PENSIVE, "fix".into())));
+    }
+
+    /// Each row's action under the `worktree:` keyword, with `text` typed.
+    fn worktree_actions(text: &str) -> Vec<Action> {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Worktree;
+        let results = results(&query(&projects, Tab::All, Some(&keyword), text));
+        results.into_items().map(|item| item.action).collect()
+    }
+
+    fn add_worktree(folder: &str, checkout: Checkout) -> Action {
+        Action::AddWorktree {
+            project: PENSIVE,
+            folder: folder.into(),
+            checkout,
+            new_window: false,
+        }
+    }
+
+    #[test]
+    fn the_worktree_keyword_lists_branches_no_worktree_has_beside_the_project() {
+        // feat/command-palette is checked out, and origin's master has a local branch.
+        assert_eq!(
+            worktree_actions(""),
+            [
+                add_worktree(
+                    "~/Projects/pensive-worktrees/master",
+                    Checkout::Existing("master".into())
+                ),
+                add_worktree(
+                    "~/Projects/pensive-worktrees/morgan-devtools-panel",
+                    Checkout::NewFrom {
+                        branch: "morgan/devtools-panel".into(),
+                        start: "origin/morgan/devtools-panel".into(),
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_worktree_branch_starts_here_or_from_the_newest_base() {
+        let folder = "~/Projects/pensive-worktrees/fix-tooltip";
+        assert_eq!(
+            worktree_actions("fix/tooltip"),
+            [
+                add_worktree(folder, Checkout::New("fix/tooltip".into())),
+                add_worktree(
+                    folder,
+                    Checkout::NewFrom {
+                        branch: "fix/tooltip".into(),
+                        start: "origin/master".into(),
+                    }
+                ),
+            ]
+        );
+        assert!(
+            !worktree_actions("master").iter().any(|action| matches!(
+                action,
+                Action::AddWorktree {
+                    checkout: Checkout::New(_),
+                    ..
+                }
+            )),
+            "offered to create a branch that exists"
+        );
+    }
+
+    #[test]
+    fn a_branch_two_remotes_have_is_offered_once_from_the_newest() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Worktree;
+        let harbor = Query {
+            shown: Some((HARBOR, Path::new("~/code/harbor"))),
+            ..query(&projects, Tab::All, Some(&keyword), "release")
+        };
+        let starts: Vec<_> = results(&harbor)
+            .into_items()
+            .filter_map(|item| match item.action {
+                Action::AddWorktree {
+                    checkout: Checkout::NewFrom { branch, start },
+                    ..
+                } if branch == "release/1.9" => Some(start),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, ["origin/release/1.9"]);
+    }
+
+    #[test]
+    fn a_branch_checked_out_elsewhere_says_where() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Worktree;
+        let typed = query(&projects, Tab::All, Some(&keyword), "feat/palette-scopes");
+        let results = results(&typed);
+        assert!(results.sections.is_empty());
+        let (title, _) = results.empty.unwrap();
+        assert_eq!(
+            title,
+            "feat/palette-scopes is checked out at ~/Projects/pensive-wt/palette-scopes"
+        );
     }
 
     #[test]

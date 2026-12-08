@@ -20,7 +20,8 @@ use Trust::{Restricted, Trusted};
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
 /// is one. Its repository needs a remote to push to. The checks write a file, change what's
-/// staged, stash, commit, push, and create and switch branches.
+/// staged, stash, commit, push, create and switch branches, and add worktrees beside the
+/// repository.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     every_worktree_reads_the_project_id(backend, worktree);
@@ -36,6 +37,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
+    a_worktree_is_added_with_its_branch(backend, worktree);
     // Last, as the files it writes stay.
     a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
@@ -362,6 +364,12 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
             backend.check_out(worktree, Restricted, &branch),
         ),
         (
+            "adding a worktree",
+            backend
+                .add_worktree(worktree, Restricted, &before.2.join("restricted"), &branch)
+                .map(drop),
+        ),
+        (
             "stashing",
             backend.stash(worktree, Restricted, "Restricted"),
         ),
@@ -631,6 +639,60 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
     assert_eq!(branch(), Some(first));
     let branches = backend.repository(worktree, Trusted).unwrap().branches;
     assert!(branches.iter().any(|branch| branch.name == "contract/new"));
+}
+
+/// A worktree is added for a new branch, for one from a remote branch, and for one that isn't
+/// checked out, and is listed with its branch at the path the call returns. A branch checked out
+/// in another worktree is refused, and so is a folder that's already a worktree, without leaving
+/// the new branch behind.
+fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path) {
+    let repository = || backend.repository(worktree, Trusted).unwrap();
+    let folder = |branch: &str| repository().worktree_folder(branch, None);
+    let add = |checkout: &Checkout| {
+        let folder = folder(checkout.branch());
+        let added = backend.add_worktree(worktree, Trusted, &folder, checkout)?;
+        assert_eq!(resolved(&added), resolved(&folder));
+        let listed = repository()
+            .checked_out(checkout.branch())
+            .map(Path::to_path_buf);
+        assert_eq!(
+            listed,
+            Some(added),
+            "{} isn't listed where it was added",
+            checkout.branch()
+        );
+        anyhow::Ok(())
+    };
+
+    add(&Checkout::New("contract/worktree".into())).unwrap();
+    assert!(
+        add(&Checkout::Existing("contract/worktree".into())).is_err(),
+        "checked out contract/worktree in a second worktree"
+    );
+    let taken = Checkout::New("contract/taken".into());
+    let into_taken = backend.add_worktree(worktree, Trusted, &folder("contract/worktree"), &taken);
+    assert!(into_taken.is_err(), "added a worktree where there's one");
+    let branches = repository().branches;
+    assert!(
+        branches
+            .iter()
+            .all(|branch| branch.name != "contract/taken"),
+        "a refused worktree left its new branch behind"
+    );
+
+    let remote = repository().remote_branches.first().cloned();
+    let remote = remote.expect("the push made a remote branch");
+    let from_remote = Checkout::NewFrom {
+        branch: "contract/from-remote".into(),
+        start: remote.name,
+    };
+    add(&from_remote).unwrap();
+
+    let repository = repository();
+    let mut free = repository.branches.iter();
+    let free = free.find(|branch| repository.checked_out(&branch.name).is_none());
+    let free = free.expect("a branch is free");
+    add(&Checkout::Existing(free.name.clone())).unwrap();
 }
 
 /// Both versions of `file`, checked against its status: a new file has no old version, a deleted

@@ -13,6 +13,7 @@ use super::{
     Action, Confirm, ConfirmSecondary, Keyword,
     commands::Command,
     results::{Item, Query, SettingRow, kbd},
+    worktrees::FreeBranch,
 };
 
 /// Something the query can match, turned into a row once its matches are known.
@@ -24,6 +25,8 @@ pub(super) enum Candidate<'a> {
     WorkAtPath(Work),
     Command(Command),
     Setting(&'a SettingRow),
+    /// A branch a new worktree can check out.
+    FreeBranch(FreeBranch<'a>),
     /// A stash made on the branch the window shows.
     StashHere(&'a Stash),
     /// A stash made on another branch, which shows as its detail.
@@ -37,6 +40,7 @@ impl Candidate<'_> {
             Self::WorkInProject(work) | Self::WorkAtPath(work) => &work.name,
             Self::Command(command) => &command.name,
             Self::Setting(row) => row.setting.name(),
+            Self::FreeBranch(branch) => branch.label(),
             Self::StashHere(stash) | Self::StashElsewhere(stash) => &stash.message,
         }
     }
@@ -80,6 +84,7 @@ impl Candidate<'_> {
                 }
             }
             Self::Setting(row) => setting_item(query, row, matches),
+            Self::FreeBranch(branch) => branch.item(query, matches),
             Self::StashHere(stash) => stash_item(query, stash, None, matches),
             Self::StashElsewhere(stash) => {
                 let branch = stash.branch.clone().unwrap_or("no branch".into());

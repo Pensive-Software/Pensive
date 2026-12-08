@@ -4,6 +4,7 @@ mod commands;
 mod items;
 mod options;
 mod results;
+mod worktrees;
 
 use std::path::PathBuf;
 
@@ -12,13 +13,13 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription,
     Window, actions, div, prelude::*,
 };
-use model::{Checkout, Notice, Notices, ProjectId, Projects};
+use model::{Checkout, Desktop, Notice, Notices, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
 use settings::{AnySetting, ControlState, Scope, Settings};
 
 use crate::{
     key_binding,
-    project::{Control, StashVerb},
+    project::{Control, StashVerb, worktree_folder::worktree_parent},
     settings::Place,
     smooth_scroll::SmoothScroll,
     text_editing,
@@ -92,6 +93,8 @@ pub enum Keyword {
     Branch,
     /// Every setting, each with its control.
     Setting,
+    /// Branches to check out in a new worktree of this window's project.
+    Worktree,
     /// The repository's stashes, this branch's first.
     Stash,
 }
@@ -110,6 +113,7 @@ impl Typed {
             ("project:", Typed::Keyword(Keyword::Project(None))),
             ("branch:", Typed::Keyword(Keyword::Branch)),
             ("setting:", Typed::Keyword(Keyword::Setting)),
+            ("worktree:", Typed::Keyword(Keyword::Worktree)),
             ("stash:", Typed::Keyword(Keyword::Stash)),
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
@@ -142,6 +146,13 @@ pub(crate) enum Action {
         project: ProjectId,
         checkout: Checkout,
     },
+    /// Checks out a branch in a new worktree at `folder`, then shows it.
+    AddWorktree {
+        project: ProjectId,
+        folder: PathBuf,
+        checkout: Checkout,
+        new_window: bool,
+    },
     /// Goes to the commit message.
     Commit,
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
@@ -172,6 +183,14 @@ pub enum PaletteEvent {
     CheckOut {
         project: ProjectId,
         checkout: Checkout,
+    },
+    /// Checks out the branch in a new worktree at `folder`, then shows it, in a new window when
+    /// `new_window` says so. A new branch starts where the worktree shown is.
+    AddWorktree {
+        project: ProjectId,
+        folder: PathBuf,
+        checkout: Checkout,
+        new_window: bool,
     },
     /// Closes the palette on the project's commit message.
     Commit,
@@ -284,6 +303,7 @@ impl PaletteView {
             Some(Keyword::Project(None)) => "Search projects",
             Some(Keyword::Branch) => "Search branches and worktrees",
             Some(Keyword::Setting) => "Search settings",
+            Some(Keyword::Worktree) => "Branch name",
             Some(Keyword::Stash) => "Search stashes",
             None => self.tab.placeholder(),
         };
@@ -319,10 +339,14 @@ impl PaletteView {
             .collect();
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
+        let worktree_parent =
+            (self.shown.as_ref()).and_then(|(project, _)| worktree_parent(*project, cx));
         results(&Query {
             keymap: &keymap,
             projects: self.projects.read(cx),
             shown: (self.shown.as_ref()).map(|(project, worktree)| (*project, worktree.as_path())),
+            worktree_parent: worktree_parent.as_deref(),
+            desktop: &Desktop::global(cx),
             tab: self.tab,
             keyword: self.keyword.as_ref(),
             text,
@@ -393,17 +417,15 @@ impl PaletteView {
         self.activate(self.selected, true, cx);
     }
 
-    /// Ctrl N: the row that creates a branch from the query, wherever it is in the results.
+    /// Ctrl N: the row that creates a branch from the query where this window is, wherever it is
+    /// in the results.
     fn confirm_create(&mut self, _: &CreateBranch, _: &mut Window, cx: &mut Context<Self>) {
         let mut items = self.results(cx).into_items();
-        let create = items.position(|item| {
-            matches!(
-                item.action,
-                Action::CheckOut {
-                    checkout: Checkout::New(_),
-                    ..
-                }
-            )
+        let create = items.position(|item| match item.action {
+            Action::CheckOut { checkout, .. } | Action::AddWorktree { checkout, .. } => {
+                matches!(checkout, Checkout::New(_))
+            }
+            _ => false,
         });
         if let Some(index) = create {
             self.activate(index, false, cx);
@@ -454,6 +476,17 @@ impl PaletteView {
             Action::CheckOut { project, checkout } => {
                 cx.emit(PaletteEvent::CheckOut { project, checkout })
             }
+            Action::AddWorktree {
+                project,
+                folder,
+                checkout,
+                new_window,
+            } => cx.emit(PaletteEvent::AddWorktree {
+                project,
+                folder,
+                checkout,
+                new_window,
+            }),
             Action::Commit => cx.emit(PaletteEvent::Commit),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             Action::Stash => cx.emit(PaletteEvent::Stash),
@@ -589,6 +622,7 @@ impl Render for PaletteView {
             Keyword::Project(None) => PaletteChip::new("project:").removable(),
             Keyword::Branch => PaletteChip::new("branch:").removable(),
             Keyword::Setting => PaletteChip::new("setting:").removable(),
+            Keyword::Worktree => PaletteChip::new("worktree:").removable(),
             Keyword::Stash => PaletteChip::new("stash:").removable(),
         });
         let tab = self.keyword.is_none().then(|| self.tab.index());
