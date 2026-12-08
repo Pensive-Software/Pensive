@@ -900,7 +900,11 @@ mod tests {
     #[test]
     fn every_keyword_parses_from_its_own_prefix() {
         let variants: HashSet<_> = Keyword::TYPED.iter().map(mem::discriminant).collect();
-        assert_eq!(variants.len(), Keyword::TYPED.len(), "a keyword is listed twice");
+        assert_eq!(
+            variants.len(),
+            Keyword::TYPED.len(),
+            "a keyword is listed twice"
+        );
         for keyword in Keyword::TYPED {
             let prefix = keyword.prefix();
             assert_eq!(
