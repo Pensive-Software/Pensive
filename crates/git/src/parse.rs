@@ -201,8 +201,8 @@ fn nth_rest(entry: &[u8], n: usize) -> Option<&[u8]> {
     Some(rest)
 }
 
-/// Followed by the commit to compare the worktree with.
-pub(crate) const LINE_COUNTS: &[&str] = &["diff", "-M", "--numstat", "-z"];
+/// After `diff` or `diff-index`, and followed by what to compare with.
+pub(crate) const LINE_COUNTS: &[&str] = &["-M", "--numstat", "-z"];
 
 /// Reads `LINE_COUNTS`: lines added and removed, by each file's new path.
 pub(crate) fn line_counts(output: &[u8]) -> HashMap<PathBuf, (usize, usize)> {
