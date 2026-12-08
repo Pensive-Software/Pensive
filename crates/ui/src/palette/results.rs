@@ -779,11 +779,11 @@ mod tests {
         let results = results(&query(&projects, Tab::Active, None, ""));
         assert_eq!(
             results.sections[0].aside.as_deref(),
-            Some("13 across 4 projects")
+            Some("14 across 4 projects")
         );
         assert_eq!(
             labels(results),
-            ["Last hour (4)", "Today (4)", "This week (5)"]
+            ["Last hour (5)", "Today (4)", "This week (5)"]
         );
     }
 
@@ -833,7 +833,7 @@ mod tests {
         };
         assert_eq!(
             labels(results(&three_days)),
-            ["Last hour (4)", "Today (4)", "This week (4)"]
+            ["Last hour (5)", "Today (4)", "This week (4)"]
         );
     }
 
@@ -936,6 +936,35 @@ mod tests {
         );
     }
 
+    fn on_detached_head<'a>(query: Query<'a>) -> Query<'a> {
+        let detached = Path::new(fixtures::PENSIVE_DETACHED);
+        Query {
+            shown: Some((PENSIVE, detached)),
+            ..query
+        }
+    }
+
+    #[test]
+    fn a_detached_head_starts_a_new_worktree_branch_only_from_the_base() {
+        let projects = fixtures::detached_projects(false);
+        let keyword = Keyword::Worktree;
+        let typed = query(&projects, Tab::All, Some(&keyword), "fix/tooltip");
+        let actions: Vec<_> = results(&on_detached_head(typed))
+            .into_items()
+            .map(|item| item.action)
+            .collect();
+        assert_eq!(
+            actions,
+            [add_worktree(
+                "~/Projects/pensive-worktrees/fix-tooltip",
+                Checkout::NewFrom {
+                    branch: "fix/tooltip".into(),
+                    start: "origin/master".into(),
+                }
+            )]
+        );
+    }
+
     #[test]
     fn the_merge_keyword_lists_every_other_local_branch_then_the_remote_ones() {
         let projects = fixtures::projects();
@@ -987,6 +1016,14 @@ mod tests {
     }
 
     #[test]
+    fn abort_merge_shows_on_a_detached_head() {
+        let projects = fixtures::detached_projects(true);
+        let typed = query(&projects, Tab::Commands, None, "");
+        let mut items = results(&on_detached_head(typed)).into_items();
+        assert!(items.any(|item| item.action == Action::AbortMerge));
+    }
+
+    #[test]
     fn a_branch_two_remotes_have_is_offered_once_from_the_newest() {
         let projects = fixtures::projects();
         let keyword = Keyword::Worktree;
@@ -1005,6 +1042,45 @@ mod tests {
             })
             .collect();
         assert_eq!(starts, ["origin/release/1.9"]);
+    }
+
+    #[test]
+    fn a_remote_with_a_slash_in_its_name_is_split_off_whole() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Worktree;
+        let harbor = Query {
+            shown: Some((HARBOR, Path::new("~/code/harbor"))),
+            ..query(&projects, Tab::All, Some(&keyword), "")
+        };
+        let started: Vec<_> = results(&harbor)
+            .into_items()
+            .filter_map(|item| match item.action {
+                Action::AddWorktree {
+                    folder,
+                    checkout: Checkout::NewFrom { branch, start },
+                    ..
+                } => Some((folder, branch, start)),
+                _ => None,
+            })
+            .collect();
+        let from = |folder: &str, branch: &str, start: &str| {
+            (PathBuf::from(folder), branch.into(), start.into())
+        };
+        assert_eq!(
+            started,
+            [
+                from(
+                    "~/code/harbor-worktrees/release-1.9",
+                    "release/1.9",
+                    "origin/release/1.9"
+                ),
+                from(
+                    "~/code/harbor-worktrees/feat-offline-sync",
+                    "feat/offline-sync",
+                    "team/mirror/feat/offline-sync"
+                ),
+            ]
+        );
     }
 
     #[test]
