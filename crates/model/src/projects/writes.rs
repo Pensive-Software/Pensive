@@ -7,10 +7,10 @@ use std::{
 
 use anyhow::Result;
 use futures::channel::oneshot;
-use gpui::{Context, Task};
+use gpui::{Context, SharedString, Task};
 
 use super::{ProjectId, Projects, Trust, WorktreeState};
-use crate::{Checkout, GitBackend, Load};
+use crate::{Checkout, FileChange, GitBackend, Load, Merged, Restore, Restored};
 
 impl WorktreeState {
     /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
@@ -140,7 +140,7 @@ impl Projects {
     ) -> Task<Result<()>> {
         let title = match checkout {
             Checkout::Existing(_) => "Couldn't switch branch",
-            Checkout::New(_) => "Couldn't create branch",
+            Checkout::New(_) | Checkout::NewFrom { .. } => "Couldn't create branch",
         };
         let write = self.write(worktree, title, cx, move |git, worktree, trust| {
             git.check_out(worktree, trust, &checkout)
@@ -157,16 +157,115 @@ impl Projects {
         })
     }
 
+    /// Adds a worktree at `folder` with a branch checked out, a new one starting where `worktree`
+    /// is, then reads the project's worktrees and branches again, whether or not Git added it.
+    /// Returns its path as the repository lists it, for showing it.
+    pub fn add_worktree(
+        &mut self,
+        project: ProjectId,
+        worktree: &Path,
+        folder: PathBuf,
+        checkout: Checkout,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<PathBuf>> {
+        let write = self.write(
+            worktree,
+            "Couldn't create worktree",
+            cx,
+            move |git, worktree, trust| git.add_worktree(worktree, trust, &folder, &checkout),
+        );
+        cx.spawn(async move |this, cx| {
+            let added = write.await;
+            let read = this.update(cx, |this, cx| this.read_repository(project, cx))?;
+            read.await.ok();
+            added
+        })
+    }
+
+    /// Merges the local or remote branch `branch` into `worktree`'s. Stopping on conflicts isn't
+    /// a failure: the changes then show the merge left to finish.
+    pub fn merge(
+        &mut self,
+        worktree: &Path,
+        branch: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Merged>> {
+        self.write(
+            worktree,
+            "Couldn't merge",
+            cx,
+            move |git, worktree, trust| git.merge(worktree, trust, &branch),
+        )
+    }
+
+    /// Puts `worktree` back as it was before the merge left to finish.
+    pub fn abort_merge(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(
+            worktree,
+            "Couldn't abort the merge",
+            cx,
+            |git, worktree, trust| git.abort_merge(worktree, trust),
+        )
+    }
+
+    /// Sets aside every uncommitted change in `worktree`, untracked files too, as a stash named
+    /// after its files.
+    pub fn stash(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let files = self
+            .changes(worktree)
+            .map(|changes| &changes.uncommitted[..]);
+        let message = stash_message(files.unwrap_or_default());
+        self.write(
+            worktree,
+            "Couldn't stash",
+            cx,
+            move |git, worktree, trust| git.stash(worktree, trust, &message),
+        )
+    }
+
+    /// Brings back the stash at `sha` into `worktree`, dropping it once it's back unless
+    /// `restore` keeps it or it conflicts.
+    pub fn restore_stash(
+        &mut self,
+        worktree: &Path,
+        sha: SharedString,
+        restore: Restore,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Restored>> {
+        let title = match restore {
+            Restore::Pop => "Couldn't pop stash",
+            Restore::Apply => "Couldn't apply stash",
+        };
+        self.write(worktree, title, cx, move |git, worktree, trust| {
+            git.restore_stash(worktree, trust, &sha, restore)
+        })
+    }
+
+    /// Deletes the stash at `sha` without bringing it back.
+    pub fn drop_stash(
+        &mut self,
+        worktree: &Path,
+        sha: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.write(
+            worktree,
+            "Couldn't drop stash",
+            cx,
+            move |git, worktree, trust| git.drop_stash(worktree, trust, &sha),
+        )
+    }
+
     /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
     /// made, then reads the changes again whether or not Git accepted it. A failure is reported
     /// under `title` and returned.
-    fn write(
+    fn write<T: Send + 'static>(
         &mut self,
         worktree: &Path,
         title: &'static str,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<()> + Send + 'static,
-    ) -> Task<Result<()>> {
+        work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
+    ) -> Task<Result<T>> {
         let (done, written) = oneshot::channel();
         let worktree = worktree.to_path_buf();
         self.writes.push(
@@ -186,6 +285,16 @@ impl Projects {
         );
         cx.background_executor()
             .spawn(async move { written.await? })
+    }
+}
+
+/// The names of the first two `files`, and how many more there are.
+fn stash_message(files: &[FileChange]) -> String {
+    let names: Vec<_> = files.iter().take(2).map(FileChange::name).collect();
+    let names = names.join(", ");
+    match files.len() {
+        0..=2 => names,
+        count => format!("{names} and {} more", count - 2),
     }
 }
 
@@ -234,6 +343,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(staging(cx, &path), Staging::Staged);
+    }
+
+    #[test]
+    fn a_stash_is_named_after_its_first_two_files() {
+        let files = fixtures::changes().uncommitted;
+        assert_eq!(stash_message(&files[1..2]), "row.rs");
+        assert_eq!(stash_message(&files[1..3]), "row.rs, scope.rs");
+        assert_eq!(stash_message(&files[1..6]), "row.rs, scope.rs and 3 more");
     }
 
     #[gpui::test]

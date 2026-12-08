@@ -69,6 +69,7 @@ fn declare_settings(cx: &mut App) {
     editor::declare_settings(cx);
     project::files_options::declare_settings(cx);
     project::base_branch::declare_settings(cx);
+    project::worktree_folder::declare_settings(cx);
     smooth_scroll::declare_settings(cx);
 }
 

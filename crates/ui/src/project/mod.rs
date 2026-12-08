@@ -12,7 +12,9 @@ mod main_view;
 mod mocks;
 mod new_file;
 mod side_panel;
+mod stash;
 mod tree;
+pub(crate) mod worktree_folder;
 
 use std::{
     collections::HashMap,
@@ -23,12 +25,12 @@ use std::{
 
 use components::{IconName, Rail, RailItem};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
-    Window, actions, deferred, div, prelude::*,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
+    Subscription, Task, Window, actions, deferred, div, prelude::*,
 };
 use model::{
-    Changes, Checkout, FileChange, FileKey, Load, Notice, Origin, ProjectId, Projects, Source,
-    Staging, WorktreeFiles,
+    Changes, Checkout, FileChange, FileKey, Load, Merged, Notice, Notices, Origin, ProjectId,
+    Projects, Severity, Source, Staging, WorktreeFiles,
 };
 use strum::VariantArray;
 use theme::Dp;
@@ -48,6 +50,8 @@ use crate::{
 pub(crate) use mocks::mocks;
 
 actions!(project, [CopyPath, CommitStaged, FilterFiles]);
+
+pub(crate) use stash::StashVerb;
 
 const CONTEXT: &str = "ProjectView";
 /// How long the pointer rests on a file before its path shows.
@@ -133,6 +137,9 @@ pub enum Control {
     Pull,
     Push,
     Commit,
+    Stash,
+    /// The Stashed row's Pop, where what's done to any stash reports.
+    Stashed(StashVerb),
     NewFile,
     /// A panel on the rail with nothing in it yet.
     Panel(Panel),
@@ -145,6 +152,8 @@ impl Control {
             Control::Pull => "Pull",
             Control::Push => "Push",
             Control::Commit => "Commit",
+            Control::Stash => "Stash",
+            Control::Stashed(verb) => verb.name(),
             Control::NewFile => "New file",
             Control::Panel(_) => "This panel",
         }
@@ -294,6 +303,12 @@ impl ProjectView {
             .detach();
     }
 
+    /// The branch checked out in the worktree, or none when its head is detached.
+    fn branch(&self, cx: &App) -> Option<SharedString> {
+        let projects = self.projects.read(cx);
+        projects.branch(self.project, &self.worktree).cloned()
+    }
+
     /// The worktree's changes as cached, or none until they've been read. Shared with the cache,
     /// so this copies no files.
     fn changes(&self, cx: &App) -> Arc<Changes> {
@@ -345,9 +360,7 @@ impl ProjectView {
     /// Shows that `control` isn't wired up yet, as if it had just been used.
     #[cfg(feature = "mocks")]
     pub fn show_not_wired(&mut self, control: Control, cx: &mut Context<Self>) {
-        let notice = Notice::not_wired(control.name());
-        self.notice = Some(ControlNotice::lasting(control, notice));
-        cx.notify();
+        self.show_lasting(control, Notice::not_wired(control.name()), cx);
     }
 
     /// Shows that `control` failed with Git's `error`, as if it had just been used.
@@ -355,6 +368,12 @@ impl ProjectView {
     pub fn show_failure(&mut self, control: Control, error: &str, cx: &mut Context<Self>) {
         let error = anyhow::anyhow!(error.to_owned());
         let notice = Notice::failed(control.failed(), Origin::Git, &error);
+        self.show_lasting(control, notice, cx);
+    }
+
+    /// Shows `notice` on `control`, as if it had just been used.
+    #[cfg(feature = "mocks")]
+    pub fn show_lasting(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
         self.notice = Some(ControlNotice::lasting(control, notice));
         cx.notify();
     }
@@ -592,19 +611,28 @@ impl ProjectView {
         if self.is_running(Control::Commit) {
             return;
         }
-        if self.changes(cx).staged_count() == 0 {
-            return self.show_notice(Control::Commit, Notice::hint("Stage a file to commit"), cx);
+        let changes = self.changes(cx);
+        if !changes.can_commit() {
+            let hint = match changes.conflicted_count() {
+                0 => "Stage a file to commit",
+                _ => "Resolve the conflicts first",
+            };
+            return self.show_notice(Control::Commit, Notice::hint(hint), cx);
         }
-        let message = self.message.read(cx).text().to_string();
-        if message.trim().is_empty() {
-            window.focus(&self.message.focus_handle(cx), cx);
-            let notice = Notice::hint("Write a commit message first");
-            return self.show_notice(Control::Commit, notice, cx);
-        }
+        let typed = self.message.read(cx).text().to_string();
+        let message = match &changes.merging {
+            _ if !typed.trim().is_empty() => typed,
+            Some(merging) => merging.message.to_string(),
+            None => {
+                window.focus(&self.message.focus_handle(cx), cx);
+                let notice = Notice::hint("Write a commit message first");
+                return self.show_notice(Control::Commit, notice, cx);
+            }
+        };
         self.run_git(
             Control::Commit,
             |projects, worktree, cx| projects.commit(worktree, message, cx),
-            Self::committed,
+            |this, (), cx| this.committed(cx),
             cx,
         );
     }
@@ -617,7 +645,7 @@ impl ProjectView {
             Control::Push => Projects::push,
             _ => return,
         };
-        self.run_git(control, sync, |_, _| {}, cx);
+        self.run_git(control, sync, |_, (), _| {}, cx);
     }
 
     fn is_running(&self, control: Control) -> bool {
@@ -627,11 +655,11 @@ impl ProjectView {
     /// Runs the Git command `start` begins for `control`, unless it's already running. The
     /// control shows busy until it's done, then `done` runs, or the control shows why Git
     /// refused.
-    fn run_git(
+    fn run_git<T: 'static>(
         &mut self,
         control: Control,
-        start: impl FnOnce(&mut Projects, &Path, &mut Context<Projects>) -> Task<anyhow::Result<()>>,
-        done: fn(&mut Self, &mut Context<Self>),
+        start: impl FnOnce(&mut Projects, &Path, &mut Context<Projects>) -> Task<anyhow::Result<T>>,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         if self.is_running(control) || !self.trusted_or_ask(cx) {
@@ -647,7 +675,7 @@ impl ProjectView {
             this.update(cx, |this, cx| {
                 this.running.remove(&control);
                 match result {
-                    Ok(()) => done(this, cx),
+                    Ok(value) => done(this, value, cx),
                     Err(error) => {
                         let notice = Notice::failed(control.failed(), Origin::Git, &error);
                         this.show_notice(control, notice, cx);
@@ -665,6 +693,11 @@ impl ProjectView {
     fn committed(&mut self, cx: &mut Context<Self>) {
         self.message
             .update(cx, |message, cx| message.set_text("", cx));
+        self.reselect_if_gone(cx);
+    }
+
+    /// Moves off a selected uncommitted file that's no longer uncommitted.
+    fn reselect_if_gone(&mut self, cx: &mut Context<Self>) {
         let changes = self.changes(cx);
         let gone = self
             .selected
@@ -698,6 +731,77 @@ impl ProjectView {
                 })
                 .ok();
             }
+        })
+        .detach();
+    }
+
+    /// Merges `branch` into the worktree's. Stopping on conflicts leaves them to resolve, with
+    /// Git's message for the merge in place of an empty commit message.
+    pub(crate) fn merge(&mut self, branch: SharedString, cx: &mut Context<Self>) {
+        if !self.trusted_or_ask(cx) {
+            return;
+        }
+        let worktree = self.worktree.clone();
+        let merge = self
+            .projects
+            .update(cx, |projects, cx| projects.merge(&worktree, branch, cx));
+        cx.spawn(async move |this, cx| {
+            if merge.await.ok() != Some(Merged::Conflicted) {
+                return;
+            }
+            this.update(cx, |this, cx| this.merge_stopped(cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Says how many conflicts the merge stopped on, and offers Git's message to commit it with.
+    pub(crate) fn merge_stopped(&mut self, cx: &mut Context<Self>) {
+        let changes = self.changes(cx);
+        let Some(merging) = changes.merging.clone() else {
+            return;
+        };
+        let conflicts = changes.conflicted_count();
+        Notices::post(
+            Notice {
+                severity: Severity::Warning,
+                origin: Origin::Git,
+                title: match conflicts {
+                    1 => "Merge stopped on 1 conflict".into(),
+                    conflicts => format!("Merge stopped on {conflicts} conflicts").into(),
+                },
+                detail: Some("Fix the conflicted files, then commit".into()),
+            },
+            cx,
+        );
+        self.message.update(cx, |message, cx| {
+            if message.text().is_empty() {
+                message.set_text(merging.message.to_string(), cx);
+            }
+        });
+    }
+
+    /// Puts the worktree back as it was before the merge left to finish.
+    pub(crate) fn abort_merge(&mut self, cx: &mut Context<Self>) {
+        if !self.trusted_or_ask(cx) {
+            return;
+        }
+        let worktree = self.worktree.clone();
+        let merge_message = self.changes(cx).merging.clone().map(|it| it.message);
+        let abort = self
+            .projects
+            .update(cx, |projects, cx| projects.abort_merge(&worktree, cx));
+        cx.spawn(async move |this, cx| {
+            if abort.await.is_err() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.message.update(cx, |message, cx| {
+                    if Some(message.text()) == merge_message.as_ref() {
+                        message.set_text("", cx);
+                    }
+                })
+            })
+            .ok();
         })
         .detach();
     }
@@ -942,6 +1046,35 @@ mod tests {
             assert!(!view.is_running(Control::Commit));
             assert!(view.notice.is_none());
         });
+    }
+
+    #[gpui::test]
+    async fn a_stash_sets_every_file_aside_and_pop_brings_them_back(cx: &mut TestAppContext) {
+        let (view, projects, _, cx) = project_window(cx).await;
+        view.update(cx, |view, _| assert!(view.selected.is_some()));
+        let paths = |changes: &Changes| -> Vec<_> {
+            let files = changes.uncommitted.iter();
+            files.map(|file| file.path.clone()).collect()
+        };
+        let before = paths(&changes(&projects, cx));
+
+        view.update(cx, |view, cx| view.stash(cx));
+        cx.run_until_parked();
+        let stashed = changes(&projects, cx);
+        assert_eq!(paths(&stashed), Vec::<PathBuf>::new());
+        view.update(cx, |view, _| assert_eq!(view.selected, None));
+        let sha = stashed.stashes_on("feat/command-palette").next().unwrap();
+        let sha = sha.sha.clone();
+        view.update(cx, |view, cx| {
+            view.stash(cx);
+            let shown = view.notice.as_ref().unwrap();
+            assert_eq!(shown.notice.title, "Nothing to stash");
+            view.use_stash(StashVerb::Pop, sha, cx);
+        });
+        cx.run_until_parked();
+        let popped = changes(&projects, cx);
+        assert_eq!(paths(&popped), before);
+        assert_eq!(popped.stashes, []);
     }
 
     #[gpui::test]

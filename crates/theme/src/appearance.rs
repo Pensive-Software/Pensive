@@ -208,7 +208,7 @@ const ZOOM_LEVELS: [u32; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
 pub(crate) static ZOOM: Setting<u32> = Setting {
     key: "zoom",
     name: "Zoom",
-    description: "Everything in the window. Ctrl = and Ctrl - change it",
+    description: "Everything in the window",
     default: 100,
     control: Control::Stepper(|_| {
         ZOOM_LEVELS
