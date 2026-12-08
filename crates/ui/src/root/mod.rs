@@ -31,7 +31,7 @@ use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 use window::open_beside;
 
-use self::making::{Cloning, Made};
+use self::making::Made;
 pub use window::open_window;
 
 #[cfg(feature = "mocks")]
@@ -101,7 +101,6 @@ pub struct Pensive {
     settings: Option<ShownSettings>,
     notices: Entity<NoticeOverlay>,
     run_notice: ControlNotice<RunControl>,
-    cloning: Option<Cloning>,
     made_notice: ControlNotice<Made>,
     /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
     trust_focus: FocusHandle,
@@ -187,6 +186,7 @@ impl Pensive {
             pensive.focus_trust_dialog(window, cx)
         })
         .detach();
+        cx.subscribe(&projects, Self::made).detach();
         Self {
             projects,
             screen: Screen::Landing,
@@ -194,7 +194,6 @@ impl Pensive {
             settings: None,
             notices,
             run_notice: ControlNotice::default(),
-            cloning: None,
             made_notice: ControlNotice::default(),
             trust_focus: cx.focus_handle(),
             #[cfg(feature = "mocks")]
@@ -777,7 +776,7 @@ impl Pensive {
         let (errors, warnings, list_open) = self.notices.read(cx).badge(cx);
         let settings_open = self.settings.is_some();
         let title_bar = TitleBar::new(project)
-            .when_some(self.made_activity(), TitleBar::activity)
+            .when_some(self.made_activity(cx), TitleBar::activity)
             .controls(draws_window_controls(window))
             .notices(errors, warnings, list_open)
             .errors_reported(self.notices.read(cx).errors_reported(cx))

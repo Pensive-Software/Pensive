@@ -1,0 +1,277 @@
+//! Git work that `Projects` runs for the views, which they watch rather than own: what's running,
+//! one of each at a time, and how each one went, for every window to show.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, anyhow};
+use futures::channel::oneshot;
+use gpui::{Context, EventEmitter, SharedString, Task};
+
+use super::Projects;
+use crate::{Failure, Notice, Notices, Origin, Severity};
+
+/// Git work a control in a worktree starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GitWork {
+    Fetch,
+    Pull,
+    Push,
+    Commit,
+    Stash,
+    PopStash,
+    ApplyStash,
+    DropStash,
+}
+
+impl GitWork {
+    /// What it says when Git refused, such as "Couldn't push".
+    pub fn failed(self) -> &'static str {
+        match self {
+            GitWork::Fetch => "Couldn't fetch",
+            GitWork::Pull => "Couldn't pull",
+            GitWork::Push => "Couldn't push",
+            GitWork::Commit => "Couldn't commit",
+            GitWork::Stash => "Couldn't stash",
+            GitWork::PopStash => "Couldn't pop stash",
+            GitWork::ApplyStash => "Couldn't apply stash",
+            GitWork::DropStash => "Couldn't drop stash",
+        }
+    }
+
+    /// What it says once Git did it, such as "Pushed".
+    pub fn done(self) -> &'static str {
+        match self {
+            GitWork::Fetch => "Fetched",
+            GitWork::Pull => "Pulled",
+            GitWork::Push => "Pushed",
+            GitWork::Commit => "Committed",
+            GitWork::Stash => "Stashed",
+            GitWork::PopStash => "Popped",
+            GitWork::ApplyStash => "Applied",
+            GitWork::DropStash => "Dropped",
+        }
+    }
+}
+
+/// Work that runs to the end whatever happens to the window that started it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Operation {
+    /// Cloning `url` into `path`. One runs at a time.
+    Clone { url: String, path: PathBuf },
+    /// Making an empty repository at `path`.
+    Create { path: PathBuf },
+    /// `work` in the worktree at `worktree`. Each runs once at a time in each worktree.
+    Git { worktree: PathBuf, work: GitWork },
+}
+
+impl Operation {
+    pub fn git(worktree: &Path, work: GitWork) -> Self {
+        Operation::Git {
+            worktree: worktree.to_path_buf(),
+            work,
+        }
+    }
+
+    /// What it says once it's done, such as "Pushed" or "Cloned zed".
+    pub fn done(&self) -> Notice {
+        let title: SharedString = match self {
+            Operation::Clone { path, .. } => format!("Cloned {}", folder_name(path)).into(),
+            Operation::Create { path } => format!("Created {}", folder_name(path)).into(),
+            Operation::Git { work, .. } => work.done().into(),
+        };
+        Notice::done(title, Origin::Git)
+    }
+
+    /// What it says when it failed with `error`, titled as the notices hold the failure.
+    pub fn failed(&self, error: &anyhow::Error) -> Notice {
+        Notice::failed(self.failed_title(), Origin::Git, error)
+    }
+
+    fn failed_title(&self) -> SharedString {
+        match self {
+            Operation::Clone { url, .. } => format!("Couldn't clone {url}").into(),
+            Operation::Create { path } => format!("Couldn't create {}", path.display()).into(),
+            Operation::Git { work, .. } => work.failed().into(),
+        }
+    }
+}
+
+/// The last part of `path`, such as zed for ~/Projects/zed.
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// An operation finished, with what it says about how it went.
+#[derive(Clone, Debug)]
+pub struct Finished {
+    pub operation: Operation,
+    pub notice: Notice,
+}
+
+impl EventEmitter<Finished> for Projects {}
+
+impl Projects {
+    pub fn running(&self, operation: &Operation) -> bool {
+        self.running.contains(operation)
+    }
+
+    /// The name of the repository being cloned, if one is.
+    pub fn cloning(&self) -> Option<String> {
+        self.running.iter().find_map(|operation| match operation {
+            Operation::Clone { path, .. } => Some(folder_name(path)),
+            _ => None,
+        })
+    }
+
+    /// Starts `operation` with `start`, which gets how to report a failure, unless it's already
+    /// running. A refused start fails without a report, since the operation already running
+    /// reports how it went. Once it's done, a warning `said` gives is posted, and [`Finished`]
+    /// carries what it says: `said`'s notice, or else the operation's success or failure.
+    pub(super) fn run<T: Send + 'static>(
+        &mut self,
+        operation: Operation,
+        start: impl FnOnce(&mut Self, Failure, &mut Context<Self>) -> Task<Result<T>>,
+        said: impl FnOnce(&T) -> Option<Notice> + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<T>> {
+        let busy = match operation {
+            Operation::Clone { .. } => self.cloning().is_some(),
+            _ => self.running(&operation),
+        };
+        if busy {
+            return Task::ready(Err(anyhow!("{operation:?} is already running")));
+        }
+        self.running.insert(operation.clone());
+        cx.notify();
+        let failure = Failure::shown(operation.failed_title());
+        let work = start(self, failure, cx);
+        let (done, result) = oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let notice = match &result {
+                Ok(value) => said(value).unwrap_or_else(|| operation.done()),
+                Err(error) => operation.failed(error),
+            };
+            this.update(cx, |this, cx| {
+                this.running.remove(&operation);
+                // The backend reported a failure already.
+                if notice.severity == Severity::Warning {
+                    Notices::post(notice.clone(), cx);
+                }
+                cx.emit(Finished { operation, notice });
+                cx.notify();
+            })
+            .ok();
+            done.send(result).ok();
+        })
+        .detach();
+        cx.background_executor().spawn(async move { result.await? })
+    }
+
+    /// Shows `operation` running, as if it had just started.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn show_running(&mut self, operation: Operation) {
+        self.running.insert(operation);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        sync::Arc,
+    };
+
+    use gpui::{AppContext as _, Entity, TestAppContext};
+
+    use super::*;
+    use crate::{TrustedRepositories, fixtures};
+
+    fn projects(cx: &mut TestAppContext) -> Entity<Projects> {
+        cx.new(|_| fixtures::trusting(Arc::default()))
+    }
+
+    #[gpui::test]
+    async fn a_second_commit_while_one_runs_is_refused(cx: &mut TestAppContext) {
+        let projects = projects(cx);
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        projects
+            .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
+            .await
+            .unwrap();
+        let (first, second) = projects.update(cx, |projects, cx| {
+            let first = projects.commit(&root, "First".into(), cx);
+            (first, projects.commit(&root, "Second".into(), cx))
+        });
+        assert!(second.await.is_err());
+        first.await.unwrap();
+        projects.read_with(cx, |projects, _| {
+            let commits = &projects.changes(&root).unwrap().commits;
+            assert_eq!(commits[0].title, "First");
+            assert!(commits.iter().all(|commit| commit.title != "Second"));
+        });
+        // The refusal isn't news: the commit running says how it went.
+        let notices = cx.update(Notices::global);
+        notices.read_with(cx, |notices, _| assert_eq!(notices.counts(), (0, 0)));
+    }
+
+    #[gpui::test]
+    async fn one_clone_runs_at_a_time(cx: &mut TestAppContext) {
+        let projects = cx.new(|_| {
+            let mut projects = Projects::new(Arc::new(fixtures::FakeGit::default()));
+            projects.insert_trusted(TrustedRepositories::default());
+            projects
+        });
+        let clone = |name: &str, projects: &mut Projects, cx: &mut Context<Projects>| {
+            let path = PathBuf::from("~/Projects").join(name);
+            projects.clone_repository(fixtures::PENSIVE_ROOT.into(), path, cx)
+        };
+        let (first, second) = projects.update(cx, |projects, cx| {
+            let first = clone("pensive-copy", projects, cx);
+            assert_eq!(projects.cloning().as_deref(), Some("pensive-copy"));
+            (first, clone("pensive-other", projects, cx))
+        });
+        assert!(second.await.is_err());
+        first.await.unwrap();
+        projects.read_with(cx, |projects, _| assert_eq!(projects.cloning(), None));
+    }
+
+    #[gpui::test]
+    async fn finishing_says_how_it_went_after_the_changes_are_read(cx: &mut TestAppContext) {
+        let projects = projects(cx);
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        projects
+            .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
+            .await
+            .unwrap();
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let ahead = Rc::new(Cell::new(None));
+        cx.update(|cx| {
+            let (said, ahead) = (said.clone(), ahead.clone());
+            cx.subscribe(&projects, move |projects, finished: &Finished, cx| {
+                let changes = projects.read(cx).changes(Path::new(fixtures::PENSIVE_ROOT));
+                ahead.set(changes.map(|changes| changes.ahead_of_upstream()));
+                said.borrow_mut().push(finished.clone());
+            })
+            .detach()
+        });
+        let push = projects.update(cx, |projects, cx| {
+            let push = projects.push(&root, cx);
+            assert!(projects.running(&Operation::git(&root, GitWork::Push)));
+            push
+        });
+        push.await.unwrap();
+        let said = said.borrow();
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].operation, Operation::git(&root, GitWork::Push));
+        assert_eq!(said[0].notice.title, "Pushed");
+        assert_eq!(ahead.get(), Some(0));
+        projects.read_with(cx, |projects, _| {
+            assert!(!projects.running(&Operation::git(&root, GitWork::Push)))
+        });
+    }
+}

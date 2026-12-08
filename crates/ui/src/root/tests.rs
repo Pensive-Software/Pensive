@@ -778,11 +778,11 @@ fn a_clone_opens_in_the_window_that_started_it_and_says_so(cx: &mut TestAppConte
     let (view, cx) = making_window(cx);
     view.update_in(cx, |pensive, window, cx| {
         pensive.make_repository(clone_request("pensive-copy"), window, cx);
-        assert!(pensive.cloning.is_some());
+        assert!(pensive.projects.read(cx).cloning().is_some());
     });
     cx.run_until_parked();
     view.read_with(cx, |pensive, cx| {
-        assert!(pensive.cloning.is_none());
+        assert!(pensive.projects.read(cx).cloning().is_none());
         let shown = pensive.project_id().unwrap();
         let root = &pensive
             .projects

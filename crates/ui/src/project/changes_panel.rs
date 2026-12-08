@@ -553,7 +553,7 @@ impl ProjectView {
                     Control::Fetch,
                     IconButton::new("fetch", IconName::RefreshCw)
                         .tooltip("Fetch")
-                        .busy(self.is_running(Control::Fetch))
+                        .busy(self.is_running(Control::Fetch, cx))
                         .outcome(self.notice.tone(Control::Fetch))
                         .on_click(self.on_sync(Control::Fetch, cx)),
                 ),
@@ -568,7 +568,7 @@ impl ProjectView {
                             self.result_button("pull", Control::Pull, behind.to_string())
                                 .icon(IconName::ArrowDownToLine)
                                 .small()
-                                .busy(self.is_running(Control::Pull))
+                                .busy(self.is_running(Control::Pull, cx))
                                 .on_click(self.on_sync(Control::Pull, cx)),
                         ),
                     )
@@ -583,7 +583,7 @@ impl ProjectView {
                             self.result_button("push", Control::Push, ahead.to_string())
                                 .icon(IconName::ArrowUpFromLine)
                                 .small()
-                                .busy(self.is_running(Control::Push))
+                                .busy(self.is_running(Control::Push, cx))
                                 .on_click(self.on_sync(Control::Push, cx)),
                         ),
                     )
@@ -818,7 +818,7 @@ impl ProjectView {
         let colors = &cx.theme().colors;
         let density = cx.density();
         let staged = changes.staged_count();
-        let committing = self.is_running(Control::Commit);
+        let committing = self.is_running(Control::Commit, cx);
         let label = match staged {
             _ if committing => "Committing…".to_string(),
             _ if changes.merging.is_some() => "Commit merge".to_string(),

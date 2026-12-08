@@ -99,7 +99,7 @@ impl ProjectView {
         let Some(row) = &self.files_panel.new_file else {
             return;
         };
-        if self.is_running(Control::NewFile) {
+        if self.creating_file.is_some() {
             return;
         }
         let path = match new_path(&row.folder, row.input.read(cx).text()) {
@@ -117,7 +117,7 @@ impl ProjectView {
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = create.await;
             this.update_in(cx, |this, window, cx| {
-                this.running.remove(&Control::NewFile);
+                this.creating_file = None;
                 match result {
                     Ok(()) => this.created(path, window, cx),
                     Err(error) => {
@@ -127,7 +127,7 @@ impl ProjectView {
             })
             .ok();
         });
-        self.running.insert(Control::NewFile, task);
+        self.creating_file = Some(task);
     }
 
     /// Opens the file just created at `path`, shows it in the tree and puts the caret in it.

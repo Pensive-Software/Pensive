@@ -4,12 +4,13 @@ mod changes;
 mod create;
 mod documents;
 mod language_servers;
+mod operations;
 mod recent;
 mod trust;
 mod writes;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -19,7 +20,9 @@ use anyhow::{Result, anyhow, bail};
 use changes::ChangesRead;
 pub use documents::Opened;
 use gpui::{Context, EventEmitter, SharedString, Task};
+pub use operations::{Finished, GitWork, Operation};
 pub use trust::{Trust, TrustedRepositories};
+pub use writes::stash_conflicted;
 
 use crate::{
     Backend, Changes, Failure, FileKey, GitBackend, Load, Notice, Notices, Origin, PROJECT_FILE,
@@ -144,6 +147,8 @@ pub struct Projects {
     /// Git commands that change the repository, such as staging, committing and pushing, one at
     /// a time, so each sees the one before it and two never both need the index's lock.
     writes: Queue,
+    /// Work started for a view, which runs to the end even if the view goes.
+    running: HashSet<Operation>,
     /// The projects remembered for the next launch, once [`Self::launch`] gives a backend.
     recent: Option<recent::Recent>,
 }
@@ -162,6 +167,7 @@ impl Projects {
             trusted: None,
             git: Backend::new(git, Origin::Git),
             writes: Queue::default(),
+            running: HashSet::new(),
             recent: None,
         }
     }

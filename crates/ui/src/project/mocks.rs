@@ -4,15 +4,15 @@
 use gpui::{AnyView, App, Context, Window};
 use mock::Mock;
 use model::{
-    FileChange, FileStatus, Notice, Notices, Projects,
+    FileChange, FileStatus, Notice, Notices, Projects, Restore,
     fixtures::{self, FailingRead, HARBOR, PENSIVE},
+    stash_conflicted,
 };
 use theme::DensityPreset;
 
 use super::{
     Control, FileLayout, Panel, ProjectView, StashVerb,
     files_options::{FileIcons, ICONS},
-    stash::conflicted,
 };
 use crate::{
     editor::{Mode, SAVE, SaveMode},
@@ -139,7 +139,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 },
                 |view, _, cx| {
                     let control = Control::Stashed(StashVerb::Pop);
-                    view.show_lasting(control, conflicted(StashVerb::Pop), cx)
+                    view.show_lasting(control, stash_conflicted(Restore::Pop), cx)
                 },
                 window,
                 cx,

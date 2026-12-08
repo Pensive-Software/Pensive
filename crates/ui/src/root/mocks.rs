@@ -248,12 +248,14 @@ pub(crate) fn mocks() -> Vec<Mock> {
         }),
         mock_window::mock("root", "cloning", |w, cx| {
             let view = mock_window::pensive(Some(PENSIVE), w, cx);
-            view.update(cx, |pensive, _| pensive.show_cloning("zed"));
+            view.update(cx, |pensive, cx| pensive.show_cloning("zed", cx));
             view.into()
         }),
         mock_window::mock("root", "clone_asked_again", |w, cx| {
             let view = mock_window::pensive(Some(PENSIVE), w, cx);
-            view.update(cx, |pensive, _| pensive.show_cloning_asked_again("zed"));
+            view.update(cx, |pensive, cx| {
+                pensive.show_cloning_asked_again("zed", cx)
+            });
             view.into()
         }),
         mock_window::mock("root", "cloned", |w, cx| {
