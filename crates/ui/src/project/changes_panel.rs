@@ -47,6 +47,13 @@ pub(super) struct ChangesPanel {
 }
 
 impl ChangesPanel {
+    /// Scrolls the timeline to its last row, as the wheel would.
+    #[cfg(test)]
+    pub(super) fn scroll_timeline_to_end(&self) {
+        let list = &self.timeline.list;
+        list.scroll_to_reveal_item(list.item_count().saturating_sub(1));
+    }
+
     pub(super) fn new() -> Self {
         Self {
             layout: FileLayout::List,
@@ -518,6 +525,7 @@ impl ProjectView {
             .map_or(0, |upstream| upstream.behind);
         let ahead = changes.ahead_of_upstream();
         div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -555,6 +563,7 @@ impl ProjectView {
                         .busy(self.is_running(Control::Fetch, cx))
                         .outcome(self.notice.tone(Control::Fetch))
                         .on_click(self.on_sync(Control::Fetch, cx)),
+                    cx,
                 ),
             )
             // Each stays while its outcome shows, though its count is gone by then.
@@ -569,6 +578,7 @@ impl ProjectView {
                                 .small()
                                 .busy(self.is_running(Control::Pull, cx))
                                 .on_click(self.on_sync(Control::Pull, cx)),
+                            cx,
                         ),
                     )
                 },
@@ -584,10 +594,12 @@ impl ProjectView {
                                 .small()
                                 .busy(self.is_running(Control::Push, cx))
                                 .on_click(self.on_sync(Control::Push, cx)),
+                            cx,
                         ),
                     )
                 },
             )
+            .children(self.header_tooltip())
     }
 
     fn on_sync(
@@ -859,6 +871,7 @@ impl ProjectView {
                             .on_click(|window: &mut Window, cx| {
                                 window.dispatch_action(Box::new(super::CommitStaged), cx)
                             }),
+                        cx,
                     ),
                 ),
             )

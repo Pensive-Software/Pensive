@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable, Subscription, Window, actions,
     div, prelude::*,
 };
-use model::{Notice, Origin, WorktreeFiles};
+use model::{Claims, Notice, Origin, WorktreeFiles};
 
 use super::{
     Control, Panel, ProjectView,
@@ -111,11 +111,15 @@ impl ProjectView {
             return self.refuse_new_file(Notice::failed(FAILED, Origin::Ui, &error), cx);
         }
         let worktree = self.worktree.clone();
+        // The row says why it failed while this view is here to show it.
+        let claims = Claims::default();
+        let claim = claims.claim(());
         let create = self.projects.update(cx, |projects, cx| {
-            projects.create_file(worktree, path.clone(), cx)
+            projects.create_file(worktree, path.clone(), &claims, cx)
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = create.await;
+            drop(claim);
             this.update_in(cx, |this, window, cx| {
                 this.creating_file = None;
                 match result {

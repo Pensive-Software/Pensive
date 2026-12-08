@@ -18,6 +18,7 @@ mod tree_menu;
 pub(crate) mod worktree_folder;
 
 use std::{
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -25,12 +26,12 @@ use std::{
 
 use components::{Button, IconName, Rail, RailItem};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Task, Window, actions, deferred, div, prelude::*,
+    Anchor, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    SharedString, Subscription, Task, Window, actions, anchored, deferred, div, prelude::*,
 };
 use model::{
-    Changes, Checkout, FileChange, FileKey, Finished, GitWork, Load, Merged, Notice, Notices,
-    Operation, Origin, ProjectId, Projects, Severity, Source, Staging, WorktreeFiles,
+    Changes, Checkout, Claim, FileChange, FileKey, Finished, GitWork, Load, Merged, Notice,
+    Notices, Operation, Origin, ProjectId, Projects, Severity, Source, Staging, WorktreeFiles,
 };
 use settings::Scope;
 use strum::VariantArray;
@@ -161,19 +162,28 @@ impl Control {
         }
     }
 
+    /// Whether it's in the Changes header, whose tooltip shows under the header's right edge.
+    fn in_header(self) -> bool {
+        matches!(self, Control::Fetch | Control::Pull | Control::Push)
+    }
+
     /// The Git work it starts, for a control that runs Git.
     fn work(self) -> Option<GitWork> {
-        match self {
-            Control::Fetch => Some(GitWork::Fetch),
-            Control::Pull => Some(GitWork::Pull),
-            Control::Push => Some(GitWork::Push),
-            Control::Commit => Some(GitWork::Commit),
-            Control::Stash => Some(GitWork::Stash),
-            Control::Stashed(StashVerb::Pop) => Some(GitWork::PopStash),
-            Control::Stashed(StashVerb::Apply) => Some(GitWork::ApplyStash),
-            Control::Stashed(StashVerb::Drop) => Some(GitWork::DropStash),
-            Control::NewFile | Control::Panel(_) => None,
-        }
+        GitWork::ALL
+            .into_iter()
+            .find(|&work| Control::starting(work) == self)
+    }
+
+    /// The Git work whose results it shows. The Stashed row's button shows any stash's.
+    fn shows(self) -> Vec<GitWork> {
+        let shows = |work| match (Control::starting(work), self) {
+            (Control::Stashed(_), Control::Stashed(_)) => true,
+            (starting, control) => starting == control,
+        };
+        GitWork::ALL
+            .into_iter()
+            .filter(|&work| shows(work))
+            .collect()
     }
 
     /// The control that starts `work`.
@@ -207,6 +217,11 @@ pub struct ProjectView {
     /// Set after Ctrl Shift C, until the tooltip goes back to the path.
     copied: Option<Task<()>>,
     notice: ControlNotice<Control>,
+    /// Claims on the results of the Git work behind each control the last frame drew, while the
+    /// window is active, so a failure one of them shows doesn't also toast.
+    claims: RefCell<Vec<Claim>>,
+    /// Whether the frame being drawn claims, as it does while the window is active.
+    claiming: Cell<bool>,
     /// The file being created, while the backend makes it.
     creating_file: Option<Task<()>>,
     /// What the panel beside the rail shows.
@@ -294,6 +309,8 @@ impl ProjectView {
             tooltip_delay: None,
             copied: None,
             notice: ControlNotice::default(),
+            claims: RefCell::default(),
+            claiming: Cell::new(false),
             creating_file: None,
             panel: Panel::Changes,
             panel_width: PANEL,
@@ -419,7 +436,7 @@ impl ProjectView {
     /// Shows `notice` on `control`, as if it had just been used.
     #[cfg(feature = "mocks")]
     pub fn show_lasting(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
-        self.notice = ControlNotice::lasting(control, notice);
+        self.notice.show_lasting(control, notice);
         cx.notify();
     }
 
@@ -606,16 +623,19 @@ impl ProjectView {
 
     /// Shows `notice` beside `control` for a while.
     fn show_notice(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
-        let clear = |this: &mut Self| this.notice.clear();
-        self.notice.show(control, notice, clear, cx);
+        self.notice
+            .show(control, notice, |this| &mut this.notice, cx);
         cx.notify();
+    }
+
+    /// Lets go of the claims the last frame made, for a window that no longer draws this view.
+    pub(crate) fn release_claims(&mut self, _: &mut Context<Self>) {
+        self.claims.get_mut().clear();
     }
 
     /// Takes away the notice on `control`, if it shows one.
     fn clear_notice(&mut self, control: Control) {
-        if self.notice.on(control).is_some() {
-            self.notice.clear();
-        }
+        self.notice.clear(control);
     }
 
     fn notice_on(&self, control: Control) -> Option<&Notice> {
@@ -635,25 +655,46 @@ impl ProjectView {
         rest: impl Into<SharedString>,
     ) -> Button {
         let severity = self.notice.on(control).map(|notice| notice.severity);
+        // Only the failure whose tooltip shows says so, so two fit side by side.
         let label: SharedString = match (severity, control.work()) {
             (Some(Severity::Success), Some(work)) => work.done().into(),
-            (Some(Severity::Error), Some(work)) => work.failed().into(),
+            (Some(Severity::Error), Some(work)) if self.notice.says_why(control) => {
+                work.failed().into()
+            }
             _ => rest.into(),
         };
         Button::new(id, label).outcome(self.notice.tone(control))
     }
 
-    /// `control` with its notice in a tooltip, right-aligned to it: below in the header, above at
-    /// the bottom of the panel.
+    /// `control` with its notice in a tooltip, right-aligned above it at the foot of the panel or
+    /// beside it in a row. The header's controls share [`Self::header_tooltip`]. Drawing it
+    /// claims the results it shows.
     pub(super) fn with_notice(
         &self,
         control: Control,
         element: impl IntoElement,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let notice = self.notice.tooltip(control);
+        if self.claiming.get() {
+            let projects = self.projects.read(cx);
+            let claims = control
+                .shows()
+                .into_iter()
+                .map(|work| projects.claim(&self.worktree, work));
+            self.claims.borrow_mut().extend(claims);
+        }
+        let notice = self
+            .notice
+            .tooltip(control)
+            .filter(|_| !control.in_header());
         div()
+            .id(SharedString::from(format!("notice-{control:?}")))
             .debug_selector(|| format!("{control:?}"))
             .relative()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.notice.hover(control, *hovered);
+                cx.notify();
+            }))
             .child(element)
             .children(notice.map(|tooltip| {
                 div()
@@ -668,6 +709,26 @@ impl ProjectView {
                     })
                     .child(deferred(tooltip).priority(1))
             }))
+    }
+
+    /// The tooltip of the header control that says why, under the header's right edge, so it
+    /// stays in the panel however tight the header is.
+    pub(super) fn header_tooltip(&self) -> Option<impl IntoElement + use<>> {
+        let says_why = |control: Control| control.in_header() && self.notice.says_why(control);
+        let (control, _) = self.notice.newest(says_why)?;
+        let tooltip = self.notice.tooltip(control)?;
+        Some(
+            div().absolute().right_2().top_full().mt_1().child(
+                // A tooltip wider than the panel reaches over the rail, but never past the window.
+                deferred(
+                    anchored()
+                        .anchor(Anchor::TopRight)
+                        .snap_to_window()
+                        .child(tooltip),
+                )
+                .priority(1),
+            ),
+        )
     }
 
     /// Commits what's staged with the message typed, then clears the message. With nothing
@@ -955,6 +1016,9 @@ impl Focusable for ProjectView {
 
 impl Render for ProjectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The controls drawn claim again, as this frame draws them.
+        self.claims.get_mut().clear();
+        self.claiming.set(window.is_window_active());
         let changes = self.changes(cx);
         div()
             .id("project")
@@ -989,7 +1053,7 @@ mod tests {
     };
     use model::{
         GitBackend, Trust,
-        fixtures::{self, FailingRead, FakeGit, PENSIVE, PENSIVE_ROOT},
+        fixtures::{self, FailingRead, FakeGit, PENSIVE, PENSIVE_ROOT, RefusedWrite},
     };
 
     use super::*;
@@ -1183,19 +1247,11 @@ mod tests {
     }
 
     #[test]
-    fn each_git_work_is_started_by_the_control_that_shows_it() {
-        let every = [
-            GitWork::Fetch,
-            GitWork::Pull,
-            GitWork::Push,
-            GitWork::Commit,
-            GitWork::Stash,
-            GitWork::PopStash,
-            GitWork::ApplyStash,
-            GitWork::DropStash,
-        ];
-        for work in every {
-            assert_eq!(Control::starting(work).work(), Some(work));
+    fn each_git_work_is_started_and_shown_by_one_control() {
+        for work in GitWork::ALL {
+            let control = Control::starting(work);
+            assert_eq!(control.work(), Some(work));
+            assert!(control.shows().contains(&work));
         }
     }
 
@@ -1481,23 +1537,156 @@ mod tests {
         view.read_with(cx, |view, _| assert!(view.files_panel.menu.is_none()));
     }
 
-    #[gpui::test]
-    async fn a_refused_pull_says_why_on_its_button(cx: &mut TestAppContext) {
-        // With nothing changed, the branch has no upstream to pull from.
-        let (view, _, _, cx) = project_window_on(FakeGit::clean(), cx).await;
-
-        view.update(cx, |view, cx| view.sync(Control::Pull, cx));
+    /// Makes the window active and draws it, as a window the user is looking at.
+    fn activate(view: &Entity<ProjectView>, cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.activate_window());
+        view.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        view.read_with(cx, |view, cx| {
-            let notice = view.notice.on(Control::Pull).unwrap();
-            assert_eq!(notice.title, "Couldn't pull");
-            assert!(!view.is_running(Control::Pull, cx));
-        });
-        // The button already says why, so the failure goes to the badge without a toast.
+    }
+
+    /// How many notices are toasting, and how many errors are held for the badge.
+    fn toasts_and_errors(cx: &mut VisualTestContext) -> (usize, usize) {
         let notices = cx.update(|_, cx| model::Notices::global(cx));
         notices.read_with(cx, |notices, _| {
-            assert!(notices.toasts().is_empty());
-            assert_eq!(notices.counts(), (1, 0));
+            (notices.toasts().len(), notices.counts().0)
+        })
+    }
+
+    /// The pensive sample, in which Git refuses `write`.
+    async fn refusing(
+        write: RefusedWrite,
+        cx: &mut TestAppContext,
+    ) -> (Entity<ProjectView>, &mut VisualTestContext) {
+        let git = FakeGit::default();
+        git.refuse_writes(Some(write));
+        let (view, _, _, cx) = project_window_on(git, cx).await;
+        (view, cx)
+    }
+
+    /// Starts Git work with `start` and waits for its answer.
+    fn answer(
+        view: &Entity<ProjectView>,
+        cx: &mut VisualTestContext,
+        start: impl FnOnce(&mut ProjectView, &mut Context<ProjectView>),
+    ) {
+        view.update(cx, start);
+        cx.run_until_parked();
+    }
+
+    fn push(view: &mut ProjectView, cx: &mut Context<ProjectView>) {
+        view.sync(Control::Push, cx)
+    }
+
+    fn claims(view: &Entity<ProjectView>, cx: &mut VisualTestContext) -> usize {
+        view.read_with(cx, |view, _| view.claims.borrow().len())
+    }
+
+    #[gpui::test]
+    async fn an_active_window_claims_the_changes_panels_controls_it_draws(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = project_window(cx).await;
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(claims(&view, cx), 0, "the window isn't active");
+
+        activate(&view, cx);
+        // Fetch, Pull and Push in the header, Commit at the foot, and Stash on the Uncommitted
+        // row, which the list draws as it lays out.
+        assert_eq!(claims(&view, cx), 5);
+        view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
+        cx.run_until_parked();
+        assert_eq!(claims(&view, cx), 0);
+    }
+
+    #[gpui::test]
+    async fn a_refused_push_says_why_on_its_button(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
+        activate(&view, cx);
+
+        answer(&view, cx, push);
+        view.read_with(cx, |view, cx| {
+            let notice = view.notice.on(Control::Push).unwrap();
+            assert_eq!(notice.title, "Couldn't push");
+            assert!(!view.is_running(Control::Push, cx));
         });
+        // The button already says why, so the failure goes to the badge without a toast.
+        assert_eq!(toasts_and_errors(cx), (0, 1));
+    }
+
+    #[gpui::test]
+    async fn a_refused_push_in_a_window_never_active_toasts(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        answer(&view, cx, push);
+        let shown = view.read_with(cx, |view, _| view.notice.on(Control::Push).cloned());
+        assert_eq!(shown.unwrap().title, "Couldn't push");
+        assert_eq!(toasts_and_errors(cx), (1, 1));
+    }
+
+    #[gpui::test]
+    async fn a_window_that_loses_focus_lets_go_of_its_claims(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
+        activate(&view, cx);
+        assert!(claims(&view, cx) > 0);
+
+        cx.deactivate_window();
+        cx.run_until_parked();
+        assert_eq!(claims(&view, cx), 0);
+        answer(&view, cx, push);
+        assert_eq!(toasts_and_errors(cx), (1, 1));
+    }
+
+    #[gpui::test]
+    async fn a_refused_push_from_the_palette_with_the_files_panel_open_toasts(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
+        view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
+        activate(&view, cx);
+
+        answer(&view, cx, push);
+        assert_eq!(toasts_and_errors(cx), (1, 1));
+    }
+
+    #[gpui::test]
+    async fn a_refused_push_and_a_fetch_just_after_both_show(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
+        activate(&view, cx);
+
+        answer(&view, cx, push);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        answer(&view, cx, |view, cx| view.sync(Control::Fetch, cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.notice.on(Control::Push).unwrap().title,
+                "Couldn't push"
+            );
+            assert_eq!(view.notice.on(Control::Fetch).unwrap().title, "Fetched");
+        });
+        assert_eq!(toasts_and_errors(cx), (0, 1));
+    }
+
+    #[gpui::test]
+    #[expect(clippy::disallowed_methods, reason = "a window's size is in pixels")]
+    async fn a_refused_stash_with_its_button_scrolled_away_toasts(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Stash, cx).await;
+        // Short enough that the timeline scrolls.
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(300.)));
+        activate(&view, cx);
+        let before = claims(&view, cx);
+
+        view.update(cx, |view, cx| {
+            view.changes_panel.scroll_timeline_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            claims(&view, cx),
+            before - 1,
+            "the Stash button still claims"
+        );
+        answer(&view, cx, |view, cx| view.stash(cx));
+        assert_eq!(toasts_and_errors(cx), (1, 1));
     }
 }

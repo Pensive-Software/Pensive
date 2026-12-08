@@ -8,7 +8,7 @@ use futures::channel::oneshot;
 use gpui::{Context, EventEmitter, SharedString, Task};
 
 use super::Projects;
-use crate::{Failure, Notice, Notices, Origin};
+use crate::{Claim, Failure, Notice, Notices, Origin};
 
 /// Git work a control in a worktree starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -24,6 +24,17 @@ pub enum GitWork {
 }
 
 impl GitWork {
+    pub const ALL: [GitWork; 8] = [
+        GitWork::Fetch,
+        GitWork::Pull,
+        GitWork::Push,
+        GitWork::Commit,
+        GitWork::Stash,
+        GitWork::PopStash,
+        GitWork::ApplyStash,
+        GitWork::DropStash,
+    ];
+
     /// What it says when Git refused, such as "Couldn't push".
     pub fn failed(self) -> &'static str {
         match self {
@@ -118,6 +129,13 @@ fn folder_name(path: &Path) -> String {
         .into_owned()
 }
 
+/// What a title bar claims about repositories being made.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Made {
+    Clones,
+    Create(PathBuf),
+}
+
 /// An operation finished, with what it says about how it went.
 #[derive(Clone, Debug)]
 pub struct Finished {
@@ -156,7 +174,7 @@ impl Projects {
         }
         self.running.insert(operation.clone());
         cx.notify();
-        let failure = Failure::shown(operation.failed_title());
+        let failure = self.failure(&operation);
         let work = start(self, failure, cx);
         let (done, result) = oneshot::channel();
         cx.spawn(async move |this, cx| {
@@ -180,6 +198,38 @@ impl Projects {
         })
         .detach();
         cx.background_executor().spawn(async move { result.await? })
+    }
+
+    /// A claim on how every clone went, for a title bar, which shows each one.
+    pub fn claim_clones(&self) -> Claim {
+        self.made_claims.claim(Made::Clones)
+    }
+
+    /// A claim on how making a repository at `path` went, for the title bar of the window that
+    /// asked, which is the one that shows it.
+    pub fn claim_create(&self, path: &Path) -> Claim {
+        self.made_claims.claim(Made::Create(path.to_path_buf()))
+    }
+
+    /// A claim on how `work` in `worktree` went, for a control that shows it.
+    pub fn claim(&self, worktree: &Path, work: GitWork) -> Claim {
+        self.git_claims.claim((worktree.to_path_buf(), work))
+    }
+
+    /// How `operation` reports a failure: held without a toast while something claims it.
+    fn failure(&self, operation: &Operation) -> Failure {
+        let title = operation.failed_title();
+        match operation {
+            Operation::Clone { .. } => {
+                Failure::unless_claimed(title, &self.made_claims, Made::Clones)
+            }
+            Operation::Create { path } => {
+                Failure::unless_claimed(title, &self.made_claims, Made::Create(path.clone()))
+            }
+            Operation::Git { worktree, work } => {
+                Failure::unless_claimed(title, &self.git_claims, (worktree.clone(), *work))
+            }
+        }
     }
 
     /// Why `operation` can't start now, such as "Already pushing in ~/Projects/pensive".

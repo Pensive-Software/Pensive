@@ -13,7 +13,6 @@ use theme::{DensityPreset, Theme};
 
 use super::{Launch, Pensive, RunControl, Screen};
 use crate::{
-    control_notice::ControlNotice,
     mock_window,
     palette::{Keyword, PaletteView, Tab},
 };
@@ -127,7 +126,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
             let view = mock_window::pensive(Some(PENSIVE), w, cx);
             view.update(cx, |pensive, _| {
                 let notice = model::Notice::not_wired("Run");
-                pensive.run_notice = ControlNotice::lasting(RunControl, notice);
+                pensive.run_notice.show_lasting(RunControl, notice);
             });
             view.into()
         }),

@@ -143,6 +143,7 @@ impl ProjectView {
                                 .on_click(view_callback(cx, move |this: &mut Self, _, cx| {
                                     this.use_stash(StashVerb::Pop, sha.clone(), cx)
                                 })),
+                            cx,
                         ),
                     )
                 },
@@ -165,7 +166,7 @@ impl ProjectView {
                 .busy(self.is_running(Control::Stash, cx))
                 .outcome(self.notice.tone(Control::Stash))
                 .on_click(view_callback(cx, |this: &mut Self, _, cx| this.stash(cx)));
-            self.with_notice(Control::Stash, button)
+            self.with_notice(Control::Stash, button, cx)
         })
     }
 }

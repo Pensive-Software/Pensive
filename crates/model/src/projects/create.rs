@@ -141,17 +141,23 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_refused_clone_is_held_without_a_toast(cx: &mut TestAppContext) {
+    async fn a_refused_clone_toasts_unless_a_title_bar_claims_it(cx: &mut TestAppContext) {
         let projects = projects(cx);
         // A sample is already there.
-        let clone = projects.update(cx, |projects, cx| {
-            projects.clone_repository(PENSIVE_ROOT.into(), PENSIVE_ROOT.into(), cx)
-        });
-        assert!(clone.await.is_err());
+        let refused_clone = |cx: &mut TestAppContext| {
+            projects.update(cx, |projects, cx| {
+                projects.clone_repository(PENSIVE_ROOT.into(), PENSIVE_ROOT.into(), cx)
+            })
+        };
         let notices = cx.update(Notices::global);
-        notices.read_with(cx, |notices, _| {
-            assert!(notices.toasts().is_empty());
-            assert_eq!(notices.counts(), (1, 0));
-        });
+        let toasts = |cx: &mut TestAppContext| notices.read_with(cx, |it, _| it.toasts().len());
+
+        let claim = projects.read_with(cx, |projects, _| projects.claim_clones());
+        assert!(refused_clone(cx).await.is_err());
+        assert_eq!(toasts(cx), 0);
+        drop(claim);
+        assert!(refused_clone(cx).await.is_err());
+        assert_eq!(toasts(cx), 1);
+        notices.read_with(cx, |notices, _| assert_eq!(notices.held()[0].count, 2));
     }
 }

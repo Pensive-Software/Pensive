@@ -2,6 +2,7 @@
 
 mod backend;
 mod changes;
+mod claims;
 mod clock;
 mod config;
 mod desktop;
@@ -28,6 +29,7 @@ pub use changes::{
     Base, Changes, Commit, FileChange, FileKey, FileStatus, InProgress, Merging, Source, Staging,
     Stash, Symbol, SymbolKind, Upstream, short_sha,
 };
+pub use claims::{Claim, Claims};
 pub use config::{ConfigBackend, ConfigEvent, ConfigFiles};
 pub use desktop::Desktop;
 pub use diff::{

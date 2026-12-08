@@ -106,33 +106,44 @@ impl Pensive {
     /// Makes an empty repository at `path` and shows it, or says on this window's activity why
     /// Git refused. Other windows don't show it, since it's done before the user looks away.
     fn create(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let operation = Operation::Create { path: path.clone() };
+        self.creating.push(path.clone());
+        // Claimed now, as Git may answer before the next frame claims it.
+        if window.is_window_active() {
+            let claim = self.projects.read(cx).claim_create(&path);
+            self.made_claims.push(claim);
+        }
         let create = self
             .projects
-            .update(cx, |projects, cx| projects.create(path, cx));
-        self.show_when_made(create, Some(operation), window, cx);
+            .update(cx, |projects, cx| projects.create(path.clone(), cx));
+        self.show_when_made(create, Some(path), window, cx);
     }
 
     /// Shows the project `made` makes, unless the window moved on to another project meanwhile.
-    /// A failure shows here as `failed_here` says, if it's given.
+    /// A new repository's failure at `created_at` shows here.
     fn show_when_made(
         &mut self,
         made: Task<Result<ProjectId>>,
-        failed_here: Option<Operation>,
+        created_at: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let started_on = self.project_id();
         cx.spawn_in(window, async move |this, cx| {
             let made = made.await;
-            this.update_in(cx, |this, window, cx| match made {
-                Ok(project) if this.project_id() == started_on => {
-                    this.show_project(project, window, cx)
+            this.update_in(cx, |this, window, cx| {
+                if let Some(path) = &created_at {
+                    this.creating.retain(|creating| creating != path);
                 }
-                Ok(_) => {}
-                Err(error) => {
-                    if let Some(operation) = failed_here {
-                        this.show_made(Made::New, operation.failed(&error), cx);
+                match made {
+                    Ok(project) if this.project_id() == started_on => {
+                        this.show_project(project, window, cx)
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if let Some(path) = created_at {
+                            let failed = Operation::Create { path }.failed(&error);
+                            this.show_made(Made::New, failed, cx);
+                        }
                     }
                 }
             })
@@ -155,9 +166,23 @@ impl Pensive {
     }
 
     fn show_made(&mut self, made: Made, notice: Notice, cx: &mut Context<Self>) {
-        let clear = |this: &mut Self| this.made_notice.clear();
-        self.made_notice.show(made, notice, clear, cx);
+        self.made_notice
+            .show(made, notice, |this| &mut this.made_notice, cx);
         cx.notify();
+    }
+
+    /// The title bar's claims while the window is active: on every clone, and on each new
+    /// repository this window asked for.
+    pub(super) fn claim_made(&mut self, window: &Window, cx: &App) {
+        self.made_claims.clear();
+        if !window.is_window_active() {
+            return;
+        }
+        let projects = self.projects.read(cx);
+        self.made_claims.push(projects.claim_clones());
+        let creating = self.creating.iter();
+        self.made_claims
+            .extend(creating.map(|path| projects.claim_create(path)));
     }
 
     /// The clone running, with a hint when another was asked for, or how the last repository made
@@ -205,14 +230,14 @@ impl Pensive {
     pub(super) fn show_cloning_asked_again(&mut self, name: &str, cx: &mut App) {
         self.show_cloning(name, cx);
         let notice = Notice::hint(format!("Already cloning {name}"));
-        self.made_notice = crate::control_notice::ControlNotice::lasting(Made::Clone, notice);
+        self.made_notice.show_lasting(Made::Clone, notice);
     }
 
     /// Shows `name` cloned, as if the clone had just finished.
     #[cfg(feature = "mocks")]
     pub(super) fn show_cloned(&mut self, name: &str) {
         let notice = clone_of(name).done();
-        self.made_notice = crate::control_notice::ControlNotice::lasting(Made::Clone, notice);
+        self.made_notice.show_lasting(Made::Clone, notice);
     }
 
     /// Shows Git refusing to clone `url` with `error`, as if it just had.
@@ -224,7 +249,7 @@ impl Pensive {
             path: PathBuf::new(),
         };
         let notice = operation.failed(&anyhow::anyhow!(error.to_owned()));
-        self.made_notice = crate::control_notice::ControlNotice::lasting(Made::Clone, notice);
+        self.made_notice.show_lasting(Made::Clone, notice);
     }
 
     /// Shows Git refusing to make a repository at `path` with `error`, as if it just had.
@@ -232,7 +257,7 @@ impl Pensive {
     pub(super) fn show_create_failed(&mut self, path: &std::path::Path, error: &str) {
         let operation = Operation::Create { path: path.into() };
         let notice = operation.failed(&anyhow::anyhow!(error.to_owned()));
-        self.made_notice = crate::control_notice::ControlNotice::lasting(Made::New, notice);
+        self.made_notice.show_lasting(Made::New, notice);
     }
 }
 
