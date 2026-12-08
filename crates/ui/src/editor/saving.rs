@@ -48,9 +48,14 @@ impl Editor {
         }
     }
 
+    /// Whether its project's settings save on their own.
+    pub(super) fn auto_saves(&self, cx: &App) -> bool {
+        SAVE.get_in(self.scope, cx) == SaveMode::Auto
+    }
+
     /// Saves now when auto-save is on, as leaving the file or the window does.
     pub(super) fn auto_save_now(&mut self, cx: &mut Context<Self>) {
-        if SAVE.get(cx) == SaveMode::Auto
+        if self.auto_saves(cx)
             && let Some(document) = &self.document
         {
             document.update(cx, |document, cx| document.save(cx));

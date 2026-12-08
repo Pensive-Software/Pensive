@@ -174,7 +174,7 @@ impl Pensive {
     /// A window that shows nothing yet.
     fn blank(projects: Entity<Projects>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let palette = cx.new(|cx| PaletteView::new(projects.clone(), cx));
-        let notices = cx.new(NoticeOverlay::new);
+        let notices = cx.new(|cx| NoticeOverlay::new(window, cx));
         cx.observe(&notices, |_, _, cx| cx.notify()).detach();
         let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
         // The list of trusted repositories can arrive after the project shows.
@@ -276,6 +276,12 @@ impl Pensive {
         self.screen.project().map(|shown| shown.id)
     }
 
+    /// The settings this window reads, its project's.
+    fn scope(&self) -> Scope {
+        self.project_id()
+            .map_or(Scope::Everywhere, |id| Scope::Project(id.0))
+    }
+
     /// Whether the palette is open over a project. The landing screen shows it in place of one.
     fn palette_open(&self) -> bool {
         self.screen
@@ -301,7 +307,7 @@ impl Pensive {
                 false
             }
         };
-        let tab = tab.unwrap_or_else(|| OPEN_ON.get(cx));
+        let tab = tab.unwrap_or_else(|| OPEN_ON.get(window, cx));
         let shown = self.shown_worktree(cx);
         let shown = shown.map(|(project, worktree)| (project, worktree.to_path_buf()));
         self.palette
@@ -372,6 +378,7 @@ impl Pensive {
                 projects.shown(project, worktree, cx);
             });
             self.screen.show(project, view, [gear, trust]);
+            self.scope().show_in(window, cx);
         }
         if let Some(shown) = self.screen.project() {
             window.focus(&shown.view.focus_handle(cx), cx);
@@ -444,7 +451,7 @@ impl Pensive {
             .flex()
             .items_center()
             .justify_center()
-            .bg(scrim(cx))
+            .bg(scrim(self.scope(), cx))
             .key_context(TRUST_PROMPT)
             .track_focus(&self.trust_focus)
             .on_action(cx.listener(|pensive, _: &NotNow, window, cx| {
@@ -813,12 +820,13 @@ const PALETTE_HEIGHT: Dp = dp(480.);
 
 impl Render for Pensive {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Settings and the theme follow this window's project for as long as it draws.
-        self.project_id()
-            .map_or(Scope::Everywhere, |id| Scope::Project(id.0))
-            .read(cx);
+        // Settings and the theme follow this window's project. Reads that name no window follow
+        // it for as long as it draws.
+        let scope = self.scope();
+        scope.show_in(window, cx);
+        scope.read(cx);
         theme::install(cx);
-        window.set_rem_size(theme::rem_size(cx));
+        window.set_rem_size(theme::rem_size(window, cx));
         let screen = match self.mock_screen(window, cx) {
             Some(mocks) => mocks,
             None => {
@@ -903,7 +911,7 @@ impl Render for Pensive {
                         .items_center()
                         .justify_center()
                         .py_16()
-                        .bg(scrim(cx))
+                        .bg(scrim(self.scope(), cx))
                         .child(self.palette_slot()),
                 )
             });

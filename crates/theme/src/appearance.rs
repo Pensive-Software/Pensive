@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use gpui::{App, Global, Pixels, SharedString};
+use gpui::{App, Global, Pixels, SharedString, Window};
 use settings::{AnySetting, Category, Choice, Control, Page, Scope, Setting, Settings};
 use strum::VariantArray;
 
@@ -62,7 +62,7 @@ pub struct ThemeCopy {
 
 /// A copy of the theme in use, under a name no theme has yet.
 pub fn copy_of_theme(cx: &App) -> ThemeCopy {
-    let key = THEME.get(cx);
+    let key = THEME.get_in(Scope::reading(cx), cx);
     let listed = themes(cx);
     let shared = listed
         .iter()
@@ -95,7 +95,7 @@ pub fn copy_of_theme(cx: &App) -> ThemeCopy {
 
 /// The name of the theme the scope reads go through uses.
 pub fn theme_name(cx: &App) -> SharedString {
-    let key = THEME.get(cx);
+    let key = THEME.get_in(Scope::reading(cx), cx);
     themes(cx)
         .into_iter()
         .find(|theme| theme.key == key)
@@ -157,7 +157,9 @@ fn code_colors(cx: &App) -> Vec<Choice<Option<SharedString>>> {
     let scope = Scope::reading(cx);
     let no_user_themes = UserThemes::default();
     let user_themes = cx.try_global::<UserThemes>().unwrap_or(&no_user_themes);
-    let colors = &Theme::named_in(scope, &THEME.get(cx), user_themes).0.colors;
+    let colors = &Theme::named_in(scope, &THEME.get_in(scope, cx), user_themes)
+        .0
+        .colors;
     let mut choices: Vec<_> = themes(cx)
         .into_iter()
         .map(|theme| {
@@ -226,7 +228,7 @@ pub(crate) static CODE_SIZE: Setting<Option<u32>> = Setting {
     description: "Code and diffs at 100% zoom. Follows Density until it's set",
     default: None,
     control: Control::Stepper(|cx| {
-        let from_density = DENSITY.get(cx).density().code.size.0 as u32;
+        let from_density = DENSITY.get_in(Scope::reading(cx), cx).density().code.size.0 as u32;
         (10..=24)
             .map(|size| {
                 let label = format!("{size} px");
@@ -367,8 +369,8 @@ fn build(scope: Scope, cx: &App) -> (Theme, Density, Vec<String>) {
 }
 
 /// The window's rem size at the zoom the settings ask for. Everything sized in `Dp` follows it.
-pub fn rem_size(cx: &App) -> Pixels {
-    crate::dp::zoomed_rem(ZOOM.get(cx) as f32 / 100.)
+pub fn rem_size(window: &Window, cx: &App) -> Pixels {
+    crate::dp::zoomed_rem(ZOOM.get(window, cx) as f32 / 100.)
 }
 
 /// Sets the density and zoom, as Settings would.
@@ -418,11 +420,11 @@ mod tests {
 
             CODE_SIZE.step(1, cx);
             apply(cx);
-            assert_eq!(CODE_SIZE.get(cx), Some(calm + 1));
+            assert_eq!(CODE_SIZE.get_in(Scope::Everywhere, cx), Some(calm + 1));
             assert_eq!(cx.density().code.size, Dp((calm + 1) as f32));
 
             CODE_SIZE.step(-1, cx);
-            assert_eq!(CODE_SIZE.get(cx), None);
+            assert_eq!(CODE_SIZE.get_in(Scope::Everywhere, cx), None);
             DENSITY.set(DensityPreset::Dense, cx);
             assert_eq!(label(cx), format!("{dense} px"));
         });
@@ -436,7 +438,7 @@ mod tests {
                 for size in [10, 12, 14, 24] {
                     let source = format!("density = \"{density}\"\ncode_size = {size}\n");
                     assert!(Settings::load(&source, cx).is_empty(), "{source}");
-                    assert_eq!(CODE_SIZE.get(cx), Some(size));
+                    assert_eq!(CODE_SIZE.get_in(Scope::Everywhere, cx), Some(size));
                 }
             }
             assert!(Settings::load("code_size = 14\n", cx).is_empty());
@@ -455,7 +457,7 @@ mod tests {
                     problems[0].contains("expected one of 10, 11"),
                     "{problems:?}"
                 );
-                assert_eq!(CODE_SIZE.get(cx), None);
+                assert_eq!(CODE_SIZE.get_in(Scope::Everywhere, cx), None);
             }
         });
     }
@@ -556,12 +558,12 @@ mod tests {
             let listed = options(cx);
             let dusk = listed.iter().position(|option| *option == "dusk").unwrap();
             THEME.choose(dusk, cx);
-            assert_eq!(THEME.get(cx), "project/dusk");
+            assert_eq!(THEME.get_in(Scope::Project(3), cx), "project/dusk");
             let copy = copy_of_theme(cx);
             assert_eq!(copy.key, "project/dusk-copy");
             assert_eq!(copy.project, Some(3));
             Scope::Everywhere.read(cx);
-            assert_eq!(THEME.get(cx), "pensive-dark");
+            assert_eq!(THEME.get_in(Scope::Everywhere, cx), "pensive-dark");
         });
     }
 
@@ -571,8 +573,14 @@ mod tests {
             crate::init(cx);
             let source = "theme = \"nord\"\n[fonts]\ncode = \"Fira Code\"\n";
             assert!(Settings::load(source, cx).is_empty());
-            assert_eq!(THEME.get(cx), SharedString::from("nord"));
-            assert_eq!(CODE_FONT.get(cx), Some("Fira Code".into()));
+            assert_eq!(
+                THEME.get_in(Scope::Everywhere, cx),
+                SharedString::from("nord")
+            );
+            assert_eq!(
+                CODE_FONT.get_in(Scope::Everywhere, cx),
+                Some("Fira Code".into())
+            );
         });
     }
 }

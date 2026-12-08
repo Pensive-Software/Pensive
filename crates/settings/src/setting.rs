@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, SharedString, UpdateGlobal};
+use gpui::{App, SharedString, UpdateGlobal, Window};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Scope, Settings};
@@ -218,10 +218,10 @@ pub enum ControlState {
 }
 
 impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
-    /// The value in the scope reads go through: the project's, else the user's, else the default
+    /// The value for the project `window` shows: the project's, else the user's, else the default
     /// when neither sets a valid one.
-    pub fn get(&self, cx: &App) -> T {
-        self.get_in(Scope::reading(cx), cx)
+    pub fn get(&self, window: &Window, cx: &App) -> T {
+        self.get_in(Scope::of(window, cx), cx)
     }
 
     /// The value as `scope` reads it.
@@ -361,7 +361,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
     }
 
     fn state(&self, cx: &App) -> ControlState {
-        let value = self.get(cx);
+        let value = self.get_in(Scope::reading(cx), cx);
         let choices = self.choices(cx);
         let selected = choices.iter().position(|choice| choice.holds(&value));
         match self.control {
@@ -430,7 +430,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
     }
 
     fn note(&self, cx: &App) -> Option<Note> {
-        let value = self.get(cx);
+        let value = self.get_in(Scope::reading(cx), cx);
         self.choices(cx)
             .into_iter()
             .find(|choice| choice.holds(&value))
@@ -608,12 +608,9 @@ mod tests {
         cx.update(|cx| {
             STEPS.set(1, cx);
             Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.set(3, cx));
-            Scope::Project(7).read(cx);
-            assert_eq!(STEPS.get(cx), 3);
-            Scope::Project(8).read(cx);
-            assert_eq!(STEPS.get(cx), 1);
-            Scope::Everywhere.read(cx);
-            assert_eq!(STEPS.get(cx), 1);
+            assert_eq!(STEPS.get_in(Scope::Project(7), cx), 3);
+            assert_eq!(STEPS.get_in(Scope::Project(8), cx), 1);
+            assert_eq!(STEPS.get_in(Scope::Everywhere, cx), 1);
         });
     }
 
@@ -629,7 +626,7 @@ mod tests {
             assert_eq!(STEPS.changed_from(cx), Some("1".into()));
 
             Settings::edit_in(Scope::Project(7), cx, |cx| STEPS.reset(cx));
-            assert_eq!(STEPS.get(cx), 1);
+            assert_eq!(STEPS.get_in(Scope::Project(7), cx), 1);
             assert_eq!(cx.global::<Settings>().editing(), Scope::Everywhere);
             assert_eq!(STEPS.changed_from(cx), None);
             assert_eq!(cx.global::<Settings>().project_source(7), Some(""));
@@ -652,7 +649,7 @@ mod tests {
             assert_eq!(SHOWN.state(cx), ControlState::Toggle(false));
             assert_eq!(SHOWN.changed_from(cx), Some("On".into()));
             SHOWN.step(-1, cx);
-            assert!(SHOWN.get(cx));
+            assert!(SHOWN.get_in(Scope::Everywhere, cx));
         });
     }
 
@@ -669,7 +666,7 @@ mod tests {
         cx.update(|cx| {
             assert_eq!(LEVEL.state(cx), ControlState::Toggle(false));
             LEVEL.step(1, cx);
-            assert_eq!(LEVEL.get(cx), 1);
+            assert_eq!(LEVEL.get_in(Scope::Everywhere, cx), 1);
             LEVEL.step(1, cx);
             assert_eq!(LEVEL.state(cx), ControlState::Toggle(true));
         });
@@ -688,7 +685,7 @@ mod tests {
         cx.update(|cx| {
             LIMIT.set(Some(9), cx);
             LIMIT.set(None, cx);
-            assert_eq!(LIMIT.get(cx), Some(3));
+            assert_eq!(LIMIT.get_in(Scope::Everywhere, cx), Some(3));
             assert_eq!(cx.global::<Settings>().source(), "");
         });
     }
@@ -720,9 +717,9 @@ mod tests {
                 }
             );
             SIZE.step(1, cx);
-            assert_eq!(SIZE.get(cx), Some(3));
+            assert_eq!(SIZE.get_in(Scope::Everywhere, cx), Some(3));
             SIZE.step(-1, cx);
-            assert_eq!(SIZE.get(cx), None);
+            assert_eq!(SIZE.get_in(Scope::Everywhere, cx), None);
             assert!(SIZE.check(&2.into(), cx).is_ok());
             assert_eq!(
                 SIZE.check(&4.into(), cx),
@@ -750,11 +747,11 @@ mod tests {
             };
             assert_eq!(CACHE.state(cx), unset);
             CACHE.step(1, cx);
-            assert_eq!(CACHE.get(cx), None);
+            assert_eq!(CACHE.get_in(Scope::Everywhere, cx), None);
 
             let folder = PathBuf::from("cache");
             CACHE.pick_folder(folder.clone(), cx);
-            assert_eq!(CACHE.get(cx), Some(folder));
+            assert_eq!(CACHE.get_in(Scope::Everywhere, cx), Some(folder));
             assert_eq!(
                 CACHE.state(cx),
                 ControlState::Folder {
@@ -772,7 +769,7 @@ mod tests {
     fn a_stepper_stops_at_either_end(cx: &mut TestAppContext) {
         cx.update(|cx| {
             STEPS.step(1, cx);
-            assert_eq!(STEPS.get(cx), 3);
+            assert_eq!(STEPS.get_in(Scope::Everywhere, cx), 3);
             assert_eq!(
                 STEPS.state(cx),
                 ControlState::Stepper {
@@ -782,9 +779,9 @@ mod tests {
                 }
             );
             STEPS.step(1, cx);
-            assert_eq!(STEPS.get(cx), 3);
+            assert_eq!(STEPS.get_in(Scope::Everywhere, cx), 3);
             STEPS.step(-5, cx);
-            assert_eq!(STEPS.get(cx), 1);
+            assert_eq!(STEPS.get_in(Scope::Everywhere, cx), 1);
         });
     }
 }

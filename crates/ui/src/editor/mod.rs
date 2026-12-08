@@ -22,6 +22,7 @@ use gpui::{
 };
 use hover::{HOVER_DELAY, HoverState};
 use model::{Document, LinesStamp, Rope, SyntaxViewport};
+use settings::Scope;
 use theme::ActiveTheme;
 
 pub use definition::OpenDefinition;
@@ -31,7 +32,9 @@ use line::Layouts;
 pub use rows::Mode;
 use rows::{Row, rows};
 use saving::AUTO_SAVE_DELAY;
-pub(crate) use saving::{CATEGORY, SAVE, SaveMode, declare_settings};
+pub(crate) use saving::{CATEGORY, declare_settings};
+#[cfg(any(test, feature = "mocks"))]
+pub(crate) use saving::{SAVE, SaveMode};
 
 use crate::{
     list_splice::splice_changed,
@@ -77,6 +80,8 @@ pub struct Editor {
     /// Asking the server where a symbol is defined.
     definition: Option<Task<()>>,
     pending_definition: Option<definition::PendingDefinition>,
+    /// The settings it reads, its project's.
+    scope: Scope,
     focus_handle: FocusHandle,
     _document: Option<Subscription>,
     _release: Subscription,
@@ -84,7 +89,7 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(scope: Scope, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let blur = cx.on_blur(&focus_handle, window, |this, _, cx| this.auto_save_now(cx));
         let deactivate = cx.observe_window_activation(window, |this, window, cx| {
@@ -112,6 +117,7 @@ impl Editor {
             link: None,
             definition: None,
             pending_definition: None,
+            scope,
             focus_handle,
             _document: None,
             _release: cx.on_release(Self::release_syntax_viewport),
@@ -380,9 +386,10 @@ impl Editor {
         let first = lines.byte_to_line(range.start);
         let removed = lines.byte_to_line(range.end) - first;
         self.shift_revealed(first, removed, text.matches('\n').count());
+        let auto_saves = self.auto_saves(cx);
         document.update(cx, |document, cx| {
             document.edit(range.clone(), text, cx);
-            if SAVE.get(cx) == SaveMode::Auto {
+            if auto_saves {
                 document.save_after(AUTO_SAVE_DELAY, cx);
             }
         });
@@ -449,9 +456,10 @@ impl Editor {
         let Some(document) = self.document.clone() else {
             return;
         };
+        let auto_saves = self.auto_saves(cx);
         let cursor = document.update(cx, |document, cx| {
             let cursor = step(document, cx);
-            if cursor.is_some() && SAVE.get(cx) == SaveMode::Auto {
+            if cursor.is_some() && auto_saves {
                 document.save_after(AUTO_SAVE_DELAY, cx);
             }
             cursor
@@ -662,7 +670,8 @@ mod tests {
         let document = projects.read_with(cx, |projects: &Projects, _| {
             projects.document(Path::new(PENSIVE_ROOT), &key).cloned()
         });
-        let (editor, cx) = cx.add_window_view(Editor::new);
+        let (editor, cx) =
+            cx.add_window_view(|window, cx| Editor::new(Scope::Everywhere, window, cx));
         editor.update_in(cx, |editor, window, cx| {
             editor.set_document(document, cx);
             editor.move_cursor(0, false, window, cx);

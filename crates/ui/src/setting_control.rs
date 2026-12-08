@@ -158,6 +158,6 @@ mod tests {
             move |_| Some(vec![folder])
         });
         cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| CACHE.get(cx)), Some(folder));
+        assert_eq!(cx.update(|window, cx| CACHE.get(window, cx)), Some(folder));
     }
 }

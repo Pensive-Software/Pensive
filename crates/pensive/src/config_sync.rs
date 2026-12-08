@@ -168,10 +168,11 @@ mod tests {
         config.edit_project("mine", text);
         let projects = synced(&config, cx);
         cx.update(|cx| {
-            Scope::Project(PENSIVE.0).read(cx);
-            assert_eq!(theme::THEME.get(cx), "pensive-paper");
-            Scope::Everywhere.read(cx);
-            assert_eq!(theme::THEME.get(cx), "pensive-dark");
+            assert_eq!(
+                theme::THEME.get_in(Scope::Project(PENSIVE.0), cx),
+                "pensive-paper"
+            );
+            assert_eq!(theme::THEME.get_in(Scope::Everywhere, cx), "pensive-dark");
         });
         let id = projects.read_with(cx, |projects, _| {
             let project = projects.project(PENSIVE).unwrap();
@@ -280,7 +281,10 @@ mod tests {
         assert_eq!(name, "pensive-dark-copy");
         assert!(text.contains("# A copy of Pensive Dark."), "{text}");
         assert!(config.settings().contains("theme = \"pensive-dark-copy\""));
-        cx.update(|cx| assert_eq!(theme::THEME.get(cx), "pensive-paper"));
+        cx.update(|cx| {
+            let theme = theme::THEME.get_in(Scope::Project(PENSIVE.0), cx);
+            assert_eq!(theme, "pensive-paper");
+        });
     }
 
     #[gpui::test]
@@ -298,8 +302,10 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(config.settings(), "");
         cx.update(|cx| {
-            Scope::Project(PENSIVE.0).read(cx);
-            assert_eq!(theme::THEME.get(cx), "pensive-paper-copy");
+            assert_eq!(
+                theme::THEME.get_in(Scope::Project(PENSIVE.0), cx),
+                "pensive-paper-copy"
+            );
         });
     }
 
@@ -331,8 +337,10 @@ mod tests {
         assert_eq!(config.read_themes().unwrap(), []);
         assert_eq!(config.settings(), "");
         cx.update(|cx| {
-            Scope::Project(PENSIVE.0).read(cx);
-            assert_eq!(theme::THEME.get(cx), "project/team-dusk-copy-2");
+            assert_eq!(
+                theme::THEME.get_in(Scope::Project(PENSIVE.0), cx),
+                "project/team-dusk-copy-2"
+            );
             assert_eq!(theme::apply(cx), Vec::<String>::new());
         });
     }

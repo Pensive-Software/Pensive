@@ -1,7 +1,7 @@
 //! The palette's own settings.
 
 use gpui::{App, Hsla};
-use settings::{AnySetting, Category, Choice, Control, Page, Setting, Settings};
+use settings::{AnySetting, Category, Choice, Control, Page, Scope, Setting, Settings};
 use theme::ActiveTheme;
 
 use super::Tab;
@@ -85,12 +85,12 @@ pub(crate) fn declare(cx: &mut App) {
     Settings::declare(page("Backdrop"), backdrop, cx);
 }
 
-/// A fraction from a setting kept in percent.
-pub(crate) fn fraction(setting: &Setting<u32>, cx: &App) -> f32 {
-    setting.get(cx) as f32 / 100.
+/// A fraction from a setting kept in percent, as `scope` reads it.
+pub(crate) fn fraction(setting: &Setting<u32>, scope: Scope, cx: &App) -> f32 {
+    setting.get_in(scope, cx) as f32 / 100.
 }
 
-/// The color that dims the window behind the palette, as strong as the Scrim setting asks.
-pub(crate) fn scrim(cx: &App) -> Hsla {
-    theme::faded(cx.theme().colors.scrim, fraction(&SCRIM, cx))
+/// The color that dims the window behind the palette, as strong as `scope`'s Scrim setting asks.
+pub(crate) fn scrim(scope: Scope, cx: &App) -> Hsla {
+    theme::faded(cx.theme().colors.scrim, fraction(&SCRIM, scope, cx))
 }
