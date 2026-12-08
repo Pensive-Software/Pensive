@@ -162,6 +162,51 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 cx,
             )
         }),
+        mock_window::mock("root", "new_worktree", |w, cx| {
+            window(
+                Some(HARBOR),
+                Some(Tab::All),
+                |palette, cx| palette.set_keyword(Some(Keyword::Worktree), cx),
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "new_worktree_typing", |w, cx| {
+            window(
+                Some(HARBOR),
+                Some(Tab::All),
+                |palette, cx| {
+                    palette.set_keyword(Some(Keyword::Worktree), cx);
+                    palette.set_query("fix/res", cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "merge", |w, cx| {
+            window(
+                Some(PENSIVE),
+                Some(Tab::All),
+                |palette, cx| {
+                    palette.set_keyword(Some(Keyword::Merge), cx);
+                    palette.set_query("mas", cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "merge_stopped", |w, cx| {
+            let view = mock_window::pensive(Some(HARBOR), w, cx);
+            view.update(cx, |pensive, cx| {
+                if let Some(project) = pensive.project_view() {
+                    project.update(cx, |project, cx| project.merge_stopped(cx));
+                }
+            });
+            view.into()
+        }),
+        mock_window::mock("root", "merging_commands", |w, cx| {
+            window(Some(HARBOR), Some(Tab::Commands), untouched, w, cx)
+        }),
         mock_window::mock("root", "no_results", |w, cx| {
             window(
                 Some(PENSIVE),

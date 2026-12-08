@@ -4,7 +4,7 @@ use std::{ops::Range, path::PathBuf};
 
 use components::{IconName, KeyHint, Leading, PaletteEntry, TrailingText};
 use gpui::SharedString;
-use model::{Checkout, Project, Stash, Work, WorkKind};
+use model::{Branch, Checkout, Project, Stash, Work, WorkKind};
 use settings::ControlState;
 
 use crate::{age::age, fuzzy::Fuzzy, project::StashVerb, setting_control::setting_control};
@@ -12,7 +12,9 @@ use crate::{age::age, fuzzy::Fuzzy, project::StashVerb, setting_control::setting
 use super::{
     Action, Confirm, ConfirmSecondary, Keyword,
     commands::Command,
+    merges::MergeFrom,
     results::{Item, Query, SettingRow, kbd},
+    worktrees::FreeBranch,
 };
 
 /// Something the query can match, turned into a row once its matches are known.
@@ -24,6 +26,10 @@ pub(super) enum Candidate<'a> {
     WorkAtPath(Work),
     Command(Command),
     Setting(&'a SettingRow),
+    /// A branch a new worktree can check out.
+    FreeBranch(FreeBranch<'a>),
+    /// A branch to merge into the window's.
+    MergeFrom(MergeFrom<'a>),
     /// A stash made on the branch the window shows.
     StashHere(&'a Stash),
     /// A stash made on another branch, which shows as its detail.
@@ -37,6 +43,8 @@ impl Candidate<'_> {
             Self::WorkInProject(work) | Self::WorkAtPath(work) => &work.name,
             Self::Command(command) => &command.name,
             Self::Setting(row) => row.setting.name(),
+            Self::FreeBranch(branch) => branch.label(),
+            Self::MergeFrom(branch) => branch.label(),
             Self::StashHere(stash) | Self::StashElsewhere(stash) => &stash.message,
         }
     }
@@ -80,6 +88,8 @@ impl Candidate<'_> {
                 }
             }
             Self::Setting(row) => setting_item(query, row, matches),
+            Self::FreeBranch(branch) => branch.item(query, matches),
+            Self::MergeFrom(branch) => branch.item(query, matches),
             Self::StashHere(stash) => stash_item(query, stash, None, matches),
             Self::StashElsewhere(stash) => {
                 let branch = stash.branch.clone().unwrap_or("no branch".into());
@@ -116,6 +126,24 @@ pub(super) fn rank<'a>(
         .into_iter()
         .map(|(_, candidate, ranges)| candidate.item(query, ranges))
         .collect()
+}
+
+/// A local or remote branch, with its last commit's age.
+pub(super) fn branch_entry(
+    query: &Query,
+    branch: &Branch,
+    remote: bool,
+    matches: Vec<Range<usize>>,
+) -> PaletteEntry {
+    let icon = match remote {
+        true => IconName::Cloud,
+        false => IconName::GitBranch,
+    };
+    PaletteEntry::new(branch.name.clone())
+        .icon(icon)
+        .code()
+        .matches(matches)
+        .when(age(query.projects.now(), branch.last_commit))
 }
 
 fn open_hints(query: &Query, verb: &str) -> Vec<KeyHint> {

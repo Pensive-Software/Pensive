@@ -10,7 +10,7 @@ use futures::channel::oneshot;
 use gpui::{Context, SharedString, Task};
 
 use super::{ProjectId, Projects, Trust, WorktreeState};
-use crate::{Checkout, FileChange, GitBackend, Load, Restore, Restored};
+use crate::{Checkout, FileChange, GitBackend, Load, Merged, Restore, Restored};
 
 impl WorktreeState {
     /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
@@ -140,7 +140,7 @@ impl Projects {
     ) -> Task<Result<()>> {
         let title = match checkout {
             Checkout::Existing(_) => "Couldn't switch branch",
-            Checkout::New(_) => "Couldn't create branch",
+            Checkout::New(_) | Checkout::NewFrom { .. } => "Couldn't create branch",
         };
         let write = self.write(worktree, title, cx, move |git, worktree, trust| {
             git.check_out(worktree, trust, &checkout)
@@ -155,6 +155,57 @@ impl Projects {
             })?;
             result
         })
+    }
+
+    /// Adds a worktree at `folder` with a branch checked out, a new one starting where `worktree`
+    /// is, then reads the project's worktrees and branches again, whether or not Git added it.
+    /// Returns its path as the repository lists it, for showing it.
+    pub fn add_worktree(
+        &mut self,
+        project: ProjectId,
+        worktree: &Path,
+        folder: PathBuf,
+        checkout: Checkout,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<PathBuf>> {
+        let write = self.write(
+            worktree,
+            "Couldn't create worktree",
+            cx,
+            move |git, worktree, trust| git.add_worktree(worktree, trust, &folder, &checkout),
+        );
+        cx.spawn(async move |this, cx| {
+            let added = write.await;
+            let read = this.update(cx, |this, cx| this.read_repository(project, cx))?;
+            read.await.ok();
+            added
+        })
+    }
+
+    /// Merges the local or remote branch `branch` into `worktree`'s. Stopping on conflicts isn't
+    /// a failure: the changes then show the merge left to finish.
+    pub fn merge(
+        &mut self,
+        worktree: &Path,
+        branch: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Merged>> {
+        self.write(
+            worktree,
+            "Couldn't merge",
+            cx,
+            move |git, worktree, trust| git.merge(worktree, trust, &branch),
+        )
+    }
+
+    /// Puts `worktree` back as it was before the merge left to finish.
+    pub fn abort_merge(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(
+            worktree,
+            "Couldn't abort the merge",
+            cx,
+            |git, worktree, trust| git.abort_merge(worktree, trust),
+        )
     }
 
     /// Sets aside every uncommitted change in `worktree`, untracked files too, as a stash named

@@ -9,7 +9,7 @@ use model::{
     Source, Upstream, Version,
 };
 
-use crate::{command::Runner, parse, stash};
+use crate::{command::Runner, merge, parse, stash};
 
 /// The most commits listed from the branch, or from the base where the branch started, so a
 /// long-lived branch still reads quickly.
@@ -89,6 +89,7 @@ pub(crate) fn changes(
         uncommitted,
         commits,
         earlier,
+        merging: merge::merging(cli),
         stashes: stash::list(cli)?,
     })
 }

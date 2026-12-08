@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, Context, ListAlignment, ListState, Pixels, SharedString, Window, div, list,
     prelude::*, px,
 };
-use model::{Changes, Commit, FileKey, Load, Staging, short_sha};
+use model::{Changes, Commit, FileKey, Load, Merging, Staging, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
@@ -392,6 +392,12 @@ impl ProjectView {
             .border_color(colors.border_subtle)
             .bg(colors.surface_panel)
             .child(self.header(changes, cx))
+            .children(
+                changes
+                    .merging
+                    .as_ref()
+                    .map(|merging| merging_strip(merging, changes.conflicted_count(), cx)),
+            )
             .child(
                 div()
                     .relative()
@@ -807,6 +813,7 @@ impl ProjectView {
         let committing = self.is_running(Control::Commit);
         let label = match staged {
             _ if committing => "Committing…".to_string(),
+            _ if changes.merging.is_some() => "Commit merge".to_string(),
             0 => "Nothing staged".to_string(),
             1 => "Commit 1 file".to_string(),
             staged => format!("Commit {staged} files"),
@@ -839,7 +846,7 @@ impl ProjectView {
                         Button::new("commit", label)
                             .style(ButtonStyle::Outline)
                             .when_some(shortcut(&super::CommitStaged, cx), Button::shortcut)
-                            .disabled(staged == 0 && !committing)
+                            .disabled(!changes.can_commit() && !committing)
                             .busy(committing)
                             .on_click(|window: &mut Window, cx| {
                                 window.dispatch_action(Box::new(super::CommitStaged), cx)
@@ -848,6 +855,62 @@ impl ProjectView {
                 ),
             )
     }
+}
+
+/// What a merge left to finish brings in, and how many conflicts are left before it can be
+/// committed. The name gets its own line, since a remote branch's is often long.
+fn merging_strip(merging: &Merging, conflicts: usize, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (colors, density) = (&theme.colors, cx.density());
+    let left = match conflicts {
+        0 => "Ready to commit".to_string(),
+        1 => "1 conflict".to_string(),
+        conflicts => format!("{conflicts} conflicts"),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_0p5()
+        .mx_2()
+        .mt_2()
+        .px_2()
+        .py_1p5()
+        .rounded(density.radius_md)
+        .border_1()
+        .border_color(colors.warning_outline)
+        .bg(colors.surface_raised)
+        .typeset(density.small)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(colors.diff_modified)
+                .child(
+                    Icon::new(IconName::GitMerge)
+                        .size(IconSize::Small)
+                        .color(colors.diff_modified),
+                )
+                .child("Merging")
+                .child(
+                    div()
+                        .ml_auto()
+                        .flex_none()
+                        .text_color(colors.text_faint)
+                        .child(left),
+                ),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .pl(density.icon_sm + dp(8.))
+                .font_family(theme.fonts.code.clone())
+                .text_color(colors.text_strong)
+                .child(
+                    FadeText::new(merging.from.clone()).background(|colors| colors.surface_raised),
+                ),
+        )
 }
 
 /// A row of a file list on the timeline, beside `line`.
