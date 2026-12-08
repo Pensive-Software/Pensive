@@ -224,7 +224,8 @@ pub(crate) fn commands(
     commands.retain(|(_, command)| match command.action {
         Action::Narrow(Keyword::Branch) => allows(Changes::can_switch),
         Action::Narrow(Keyword::Merge) | Action::Sync(Control::Pull) => allows(Changes::can_merge),
-        Action::Stash => allows(Changes::can_stash),
+        Action::Stash => allows(Changes::offers_stash),
+        Action::Narrow(Keyword::Stash) => allows(Changes::can_apply_stash),
         _ => true,
     });
     commands
@@ -287,6 +288,7 @@ mod tests {
             "Switch branch…",
             "Merge into main…",
             "Pull",
+            "Restore stash…",
             "Stash changes",
         ];
         let settled = listed(&model::fixtures::changes());

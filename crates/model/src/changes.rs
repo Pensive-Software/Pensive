@@ -254,10 +254,16 @@ impl Changes {
         self.conflicted_count() == 0 && (self.staged_count() > 0 || self.merging().is_some())
     }
 
-    /// Whether the uncommitted work can be stashed: nothing is conflicted or in progress. Git
-    /// stashes a merge whose conflicts are all resolved, but drops the merge as it does.
+    /// Whether Git stashes the uncommitted work: something is uncommitted and nothing is
+    /// conflicted. A merge in progress is dropped, though its conflicts are all resolved.
     pub fn can_stash(&self) -> bool {
-        self.settled()
+        self.conflicted_count() == 0 && !self.uncommitted.is_empty()
+    }
+
+    /// Whether Pensive offers to stash: Git would, and no merge is in progress for Git's stash to
+    /// drop.
+    pub fn offers_stash(&self) -> bool {
+        self.can_stash() && self.in_progress.is_none()
     }
 
     /// Whether Git can apply a stash: nothing is conflicted. A merge left to finish stays.
@@ -267,16 +273,12 @@ impl Changes {
 
     /// Whether Git can check out another branch here: nothing is conflicted or in progress.
     pub fn can_switch(&self) -> bool {
-        self.settled()
+        self.conflicted_count() == 0 && self.in_progress.is_none()
     }
 
     /// Whether Git can merge a branch in, or pull: nothing is conflicted or in progress.
     pub fn can_merge(&self) -> bool {
-        self.settled()
-    }
-
-    fn settled(&self) -> bool {
-        self.conflicted_count() == 0 && self.in_progress.is_none()
+        self.can_switch()
     }
 
     /// Files with at least part of their change staged.
@@ -377,21 +379,22 @@ mod tests {
     use crate::fixtures;
 
     /// What Git allows in each state, as a scratch repository showed: commit, stash, apply a
-    /// stash, switch branch, merge. Pensive refuses a stash Git would allow mid-merge, since Git
-    /// drops the merge.
+    /// stash, switch branch, merge. Then whether Pensive offers a stash, which it doesn't where
+    /// Git's would drop a merge.
     #[test]
     fn the_rules_follow_git_in_each_state() {
+        let modified = fixtures::changes().uncommitted[3].clone();
         let conflicted = FileChange {
             worktree: Some(FileStatus::Conflicted),
-            ..fixtures::changes().uncommitted[3].clone()
+            ..modified.clone()
         };
         let merge = Some(InProgress::Merge(Merging {
             from: "main".into(),
             message: "Merge branch 'main'".into(),
         }));
-        let state = |in_progress: &Option<InProgress>, files: &[FileChange]| Changes {
+        let state = |in_progress: &Option<InProgress>, files: &[&FileChange]| Changes {
             in_progress: in_progress.clone(),
-            uncommitted: files.to_vec(),
+            uncommitted: files.iter().copied().cloned().collect(),
             ..Changes::default()
         };
         let rules = |changes: &Changes| {
@@ -401,22 +404,27 @@ mod tests {
                 changes.can_apply_stash(),
                 changes.can_switch(),
                 changes.can_merge(),
+                changes.offers_stash(),
             ]
         };
-        let conflicts = std::slice::from_ref(&conflicted);
         let cases = [
             (
                 "nothing changed",
                 state(&None, &[]),
-                [false, true, true, true, true],
+                [false, false, true, true, true, false],
             ),
-            ("conflicts left", state(&merge, conflicts), [false; 5]),
+            (
+                "a file changed",
+                state(&None, &[&modified]),
+                [false, true, true, true, true, true],
+            ),
+            ("conflicts left", state(&merge, &[&conflicted]), [false; 6]),
             (
                 "resolved",
-                state(&merge, &[]),
-                [true, false, true, false, false],
+                state(&merge, &[&modified]),
+                [true, true, true, false, false, false],
             ),
-            ("stash conflicts", state(&None, conflicts), [false; 5]),
+            ("stash conflicts", state(&None, &[&conflicted]), [false; 6]),
         ];
         for (name, changes, allowed) in cases {
             assert_eq!(rules(&changes), allowed, "{name}");

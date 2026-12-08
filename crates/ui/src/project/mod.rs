@@ -638,6 +638,7 @@ impl ProjectView {
     ) -> impl IntoElement {
         let notice = self.notice.tooltip(control);
         div()
+            .debug_selector(|| format!("{control:?}"))
             .relative()
             .child(element)
             .children(notice.map(|tooltip| {

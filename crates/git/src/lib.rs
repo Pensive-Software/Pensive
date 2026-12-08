@@ -22,7 +22,7 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use model::{
     Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, Repository,
     Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
@@ -202,13 +202,8 @@ impl GitBackend for GitCli {
         merge::abort(&self.writing(worktree, trust)?)
     }
 
-    /// Refused, too, while a merge is left to finish, which Git's stash would drop.
     fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
-        let cli = self.writing(worktree, trust)?;
-        if !changes::changes(&cli, 0, None)?.can_stash() {
-            bail!("a merge or a conflict is left to finish");
-        }
-        stash::stash(&cli, message)
+        stash::stash(&self.writing(worktree, trust)?, message)
     }
 
     fn restore_stash(
@@ -578,9 +573,10 @@ mod tests {
         assert_eq!(repo.rev_parse("HEAD^2"), repo.rev_parse("side"));
     }
 
-    /// Git would stash a merge whose conflicts are all resolved, and drop the merge doing it.
+    /// Git stashes a merge whose conflicts are all resolved and drops the merge, which is why
+    /// Pensive doesn't offer it. The backend does what Git does.
     #[test]
-    fn a_merge_with_its_conflicts_resolved_is_kept_from_a_stash() {
+    fn a_stash_drops_a_merge_whose_conflicts_are_resolved() {
         let repo = Repo::new();
         repo.write("a.rs", "a\n");
         repo.commit_all("first");
@@ -597,12 +593,10 @@ mod tests {
         );
         repo.write("a.rs", "both\n");
         repo.set_staged(&[PathBuf::from("a.rs")], true).unwrap();
-        assert!(!repo.changes().can_stash());
-        assert!(cli.stash(&path, Trust::Trusted, "Stash").is_err());
-        assert!(
-            repo.changes().merging().is_some(),
-            "the stash dropped the merge"
-        );
+        let resolved = repo.changes();
+        assert!(resolved.can_stash() && !resolved.offers_stash());
+        cli.stash(&path, Trust::Trusted, "Stash").unwrap();
+        assert_eq!(repo.changes().merging(), None);
     }
 
     #[cfg(unix)]

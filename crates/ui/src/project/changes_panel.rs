@@ -559,7 +559,7 @@ impl ProjectView {
             )
             // Each stays while its outcome shows, though its count is gone by then.
             .when(
-                behind > 0 || self.notice.on(Control::Pull).is_some(),
+                (behind > 0 && changes.can_merge()) || self.notice.on(Control::Pull).is_some(),
                 |header| {
                     header.child(
                         self.with_notice(
@@ -674,7 +674,7 @@ impl ProjectView {
                         )
                     }),
             )
-            .child(self.stash_button(total > 0 && changes.can_stash(), cx))
+            .children(self.stash_button(changes.offers_stash(), cx))
             .child(
                 SegmentedControl::icons(
                     "file-layout",

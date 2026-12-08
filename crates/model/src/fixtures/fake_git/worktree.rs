@@ -270,8 +270,9 @@ impl FakeWorktree {
     }
 
     /// Every changed file, untracked ones too, with what the index and the disk had, leaving each
-    /// as HEAD has it.
+    /// as HEAD has it, and no merge in progress, as Git's stash leaves it.
     pub fn set_aside(&mut self) -> Vec<SetAside> {
+        self.in_progress = None;
         let changed = self.changed_paths();
         let mut set_aside = Vec::with_capacity(changed.len());
         for path in changed {

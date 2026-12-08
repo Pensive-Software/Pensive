@@ -856,3 +856,22 @@ fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContex
         assert_eq!(notice.title, "Couldn't create ~/Projects/lantern-docs");
     });
 }
+
+/// Stash, Pull and Pop show while nothing is conflicted, and leave once a conflict is, as after a
+/// stash that popped with conflicts, since Git refuses each of them then.
+#[gpui::test]
+fn a_conflict_hides_what_git_would_refuse(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let shown = |uncommitted: fn(&mut Vec<model::FileChange>), cx: &mut TestAppContext| {
+        let projects = cx.new(|_| model::fixtures::stashed_projects(uncommitted));
+        let (_, cx) =
+            cx.add_window_view(|window, cx| Pensive::new(projects, Some(PENSIVE), window, cx));
+        cx.run_until_parked();
+        ["Stash", "Pull", "Stashed(Pop)"].map(|control| cx.debug_bounds(control).is_some())
+    };
+    assert_eq!(shown(|_| {}, cx), [true; 3]);
+    let conflicted = |files: &mut Vec<model::FileChange>| {
+        files[0].worktree = Some(model::FileStatus::Conflicted);
+    };
+    assert_eq!(shown(conflicted, cx), [false; 3]);
+}
