@@ -21,7 +21,7 @@ use gpui::{Context, EventEmitter, SharedString, Task};
 pub use trust::{Trust, TrustedRepositories};
 
 use crate::{
-    Backend, Changes, FileKey, GitBackend, Load, Notice, Notices, Origin, PROJECT_FILE,
+    Backend, Changes, Failure, FileKey, GitBackend, Load, Notice, Notices, Origin, PROJECT_FILE,
     ProjectFile, RecentProject, Repository, RunConfig, TomlFile, Version, WorktreeFiles, clock,
     generation::Generation, queue::Queue,
 };
@@ -294,8 +294,9 @@ impl Projects {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        // The new file's row shows why, so the failure doesn't also toast.
         let created = self.git.call(
-            "Couldn't create file",
+            Failure::shown("Couldn't create file"),
             {
                 let worktree = worktree.clone();
                 move |git| git.create_file(&worktree, &path)

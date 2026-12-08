@@ -3,7 +3,9 @@
 use gpui::{App, ElementId, SharedString, Window, div, prelude::*};
 use theme::{ActiveTheme, ColorRole, Dp, IconSize, dp};
 
-use crate::{Callback, Icon, IconName, OnClick as _, Spinner, callback, tooltip::text_tooltip};
+use crate::{
+    Callback, Icon, IconName, OnClick as _, Spinner, Tone, callback, outcome, tooltip::text_tooltip,
+};
 
 #[derive(IntoElement)]
 pub struct IconButton {
@@ -14,6 +16,7 @@ pub struct IconButton {
     hover_fill: ColorRole,
     tooltip: Option<SharedString>,
     busy: bool,
+    outcome: Tone,
     on_click: Option<Callback<()>>,
 }
 
@@ -28,6 +31,7 @@ impl IconButton {
             hover_fill: |colors| colors.surface_raised,
             tooltip: None,
             busy: false,
+            outcome: Tone::Neutral,
             on_click: None,
         }
     }
@@ -62,6 +66,13 @@ impl IconButton {
         self
     }
 
+    /// How its last use went, shown on it for a moment: an outline in the tone's hue, and a
+    /// success or failure's mark in place of its icon.
+    pub fn outcome(mut self, outcome: Tone) -> Self {
+        self.outcome = outcome;
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(callback(handler));
         self
@@ -69,22 +80,27 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = &cx.theme().colors;
-        let hover = (self.hover_fill)(colors);
-        let color = (self.color)(colors);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mark = outcome::mark(self.outcome, IconSize::Medium, cx);
+        let hover = (self.hover_fill)(&cx.theme().colors);
+        let color = (self.color)(&cx.theme().colors);
+        let radius = cx.density().radius_md;
+        let ring = outcome::ring(&self.id, radius, self.outcome, window, cx);
         div()
             .id(self.id)
+            .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .size(self.size)
-            .rounded(cx.density().radius_md)
+            .rounded(radius)
             .hover(move |button| button.bg(hover))
             .map(|button| {
                 if self.busy {
                     button.child(Spinner::new("busy").size(IconSize::Medium).color(color))
+                } else if let Some(mark) = mark {
+                    button.child(mark)
                 } else {
                     button.child(Icon::new(self.icon).size(IconSize::Medium).color(color))
                 }
@@ -92,6 +108,7 @@ impl RenderOnce for IconButton {
             .when_some(self.tooltip, |button, text| {
                 button.tooltip(text_tooltip(text))
             })
+            .child(ring)
             .when(!self.busy, |button| button.on_click_callback(self.on_click))
     }
 }
@@ -121,8 +138,20 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             .into_any_element(),
                     )],
                 )
+                .section(
+                    "Outcomes",
+                    [
+                        ("Fetched", Tone::Success),
+                        ("Couldn't fetch", Tone::Error),
+                        ("A hint", Tone::Warning),
+                    ]
+                    .map(|(label, tone)| {
+                        let button = IconButton::new(label, IconName::RefreshCw).outcome(tone);
+                        (label, button.into_any_element())
+                    }),
+                )
                 .into_any_element()
         })
-        .size(640., 280.),
+        .size(640., 360.),
     ]
 }

@@ -122,6 +122,11 @@ impl NoticeOverlay {
         (errors, warnings, self.list_open)
     }
 
+    /// How many errors have arrived, repeats included, for the badge to pulse at each.
+    pub fn errors_reported(&self, cx: &App) -> usize {
+        self.notices.read(cx).errors_reported()
+    }
+
     pub fn toggle_list(&mut self, cx: &mut Context<Self>) {
         self.list_open = !self.list_open;
         cx.notify();

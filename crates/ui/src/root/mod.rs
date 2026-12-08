@@ -36,7 +36,7 @@ use crate::mock_browser::MockMode;
 use crate::{
     control_notice::ControlNotice,
     key_binding,
-    notices::{self, NoticeOverlay},
+    notices::NoticeOverlay,
     palette::{Keyword, OPEN_ON, PaletteEvent, PaletteView, Tab, scrim},
     project::{ProjectView, TrustWanted},
     rail_gear::GearClicked,
@@ -87,7 +87,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 /// The Run button, as the control its notices are about.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct RunControl;
 
 pub struct Pensive {
@@ -97,7 +97,7 @@ pub struct Pensive {
     /// Shown in place of the project or the landing screen while open.
     settings: Option<ShownSettings>,
     notices: Entity<NoticeOverlay>,
-    run_notice: Option<ControlNotice<RunControl>>,
+    run_notice: ControlNotice<RunControl>,
     /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
     trust_focus: FocusHandle,
     /// Set while the window shows the mock browser, or a mock opened from it.
@@ -188,7 +188,7 @@ impl Pensive {
             palette,
             settings: None,
             notices,
-            run_notice: None,
+            run_notice: ControlNotice::default(),
             trust_focus: cx.focus_handle(),
             #[cfg(feature = "mocks")]
             mocks: None,
@@ -756,6 +756,7 @@ impl Pensive {
         let title_bar = TitleBar::new(project)
             .controls(draws_window_controls(window))
             .notices(errors, warnings, list_open)
+            .errors_reported(self.notices.read(cx).errors_reported(cx))
             .on_notices(view_callback(cx, |this: &mut Self, _, cx| {
                 this.notices.update(cx, NoticeOverlay::toggle_list)
             }))
@@ -801,9 +802,10 @@ impl Pensive {
         RunButton::new(choices, selected)
             .notice(
                 self.run_notice
-                    .as_ref()
-                    .map(|run| notices::tooltip(&run.notice).into_any_element()),
+                    .tooltip(RunControl)
+                    .map(IntoElement::into_any_element),
             )
+            .outcome(self.run_notice.tone(RunControl))
             .on_action(view_callback_with(
                 cx,
                 move |this: &mut Self, action: RunAction, window, cx| {
@@ -825,8 +827,8 @@ impl Pensive {
                             Notice::not_wired("Run")
                         }
                     };
-                    let clear = |this: &mut Self| this.run_notice = None;
-                    this.run_notice = Some(ControlNotice::new(RunControl, notice, clear, cx));
+                    let clear = |this: &mut Self| this.run_notice.clear();
+                    this.run_notice.show(RunControl, notice, clear, cx);
                     cx.notify();
                 },
             ))

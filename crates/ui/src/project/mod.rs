@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-use components::{IconName, Rail, RailItem};
+use components::{Button, IconName, Rail, RailItem};
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window, actions, deferred, div, prelude::*,
@@ -41,7 +41,7 @@ use crate::{
     PANEL, clear_after,
     control_notice::ControlNotice,
     editor::{Editor, OpenDefinition},
-    key_binding, notices,
+    key_binding,
     rail_gear::{GearClicked, rail_gear},
     text_input::TextInput,
     view_callback_with,
@@ -165,6 +165,21 @@ impl Control {
     fn failed(self) -> String {
         format!("Couldn't {}", self.name().to_lowercase())
     }
+
+    /// What it says once Git did what it asked, such as "Pushed", for a control that runs Git.
+    fn done(self) -> Option<&'static str> {
+        match self {
+            Control::Fetch => Some("Fetched"),
+            Control::Pull => Some("Pulled"),
+            Control::Push => Some("Pushed"),
+            Control::Commit => Some("Committed"),
+            Control::Stash => Some("Stashed"),
+            Control::Stashed(StashVerb::Pop) => Some("Popped"),
+            Control::Stashed(StashVerb::Apply) => Some("Applied"),
+            Control::Stashed(StashVerb::Drop) => Some("Dropped"),
+            Control::NewFile | Control::Panel(_) => None,
+        }
+    }
 }
 
 pub struct ProjectView {
@@ -182,7 +197,7 @@ pub struct ProjectView {
     tooltip_delay: Option<Task<()>>,
     /// Set after Ctrl Shift C, until the tooltip goes back to the path.
     copied: Option<Task<()>>,
-    notice: Option<ControlNotice<Control>>,
+    notice: ControlNotice<Control>,
     /// The backend calls running, such as Git commands, by the control that started each.
     running: HashMap<Control, Task<()>>,
     /// What the panel beside the rail shows.
@@ -268,7 +283,7 @@ impl ProjectView {
             tooltip: None,
             tooltip_delay: None,
             copied: None,
-            notice: None,
+            notice: ControlNotice::default(),
             running: HashMap::new(),
             panel: Panel::Changes,
             panel_width: PANEL,
@@ -373,10 +388,17 @@ impl ProjectView {
         self.show_lasting(control, notice, cx);
     }
 
+    /// Shows that Git did what `control` asked, as if it had just answered.
+    #[cfg(feature = "mocks")]
+    pub fn show_done(&mut self, control: Control, cx: &mut Context<Self>) {
+        let done = control.done().expect("the control runs Git");
+        self.show_lasting(control, Notice::done(done, Origin::Git), cx);
+    }
+
     /// Shows `notice` on `control`, as if it had just been used.
     #[cfg(feature = "mocks")]
     pub fn show_lasting(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
-        self.notice = Some(ControlNotice::lasting(control, notice));
+        self.notice = ControlNotice::lasting(control, notice);
         cx.notify();
     }
 
@@ -560,25 +582,40 @@ impl ProjectView {
 
     /// Shows `notice` beside `control` for a while.
     fn show_notice(&mut self, control: Control, notice: Notice, cx: &mut Context<Self>) {
-        let clear = |this: &mut Self| this.notice = None;
-        self.notice = Some(ControlNotice::new(control, notice, clear, cx));
+        let clear = |this: &mut Self| this.notice.clear();
+        self.notice.show(control, notice, clear, cx);
         cx.notify();
     }
 
     /// Takes away the notice on `control`, if it shows one.
     fn clear_notice(&mut self, control: Control) {
-        if self.notice_on(control).is_some() {
-            self.notice = None;
+        if self.notice.on(control).is_some() {
+            self.notice.clear();
         }
     }
 
     fn notice_on(&self, control: Control) -> Option<&Notice> {
-        self.notice.as_ref().and_then(|shown| shown.on(control))
+        self.notice.on(control)
     }
 
     /// Answers a control with nothing behind it yet.
     fn use_control(&mut self, control: Control, cx: &mut Context<Self>) {
         self.show_notice(control, Notice::not_wired(control.name()), cx);
+    }
+
+    /// The button for `control`, saying `rest` unless how its last use went shows on it.
+    pub(super) fn result_button(
+        &self,
+        id: &'static str,
+        control: Control,
+        rest: impl Into<SharedString>,
+    ) -> Button {
+        let label: SharedString = match self.notice.on(control).map(|notice| notice.severity) {
+            Some(Severity::Success) => control.done().unwrap_or_default().into(),
+            Some(Severity::Error) => control.failed().into(),
+            _ => rest.into(),
+        };
+        Button::new(id, label).outcome(self.notice.tone(control))
     }
 
     /// `control` with its notice in a tooltip, right-aligned to it: below in the header, above at
@@ -588,7 +625,7 @@ impl ProjectView {
         control: Control,
         element: impl IntoElement,
     ) -> impl IntoElement {
-        let notice = self.notice_on(control).map(notices::tooltip);
+        let notice = self.notice.tooltip(control);
         div()
             .relative()
             .child(element)
@@ -677,7 +714,14 @@ impl ProjectView {
             this.update(cx, |this, cx| {
                 this.running.remove(&control);
                 match result {
-                    Ok(value) => done(this, value, cx),
+                    Ok(value) => {
+                        // First, so `done` can say something else, such as a stash that came
+                        // back with conflicts.
+                        if let Some(said) = control.done() {
+                            this.show_notice(control, Notice::done(said, Origin::Git), cx);
+                        }
+                        done(this, value, cx);
+                    }
                     Err(error) => {
                         let notice = Notice::failed(control.failed(), Origin::Git, &error);
                         this.show_notice(control, notice, cx);
@@ -712,8 +756,8 @@ impl ProjectView {
         }
     }
 
-    /// Checks out a branch, then shows its changes from the top. Git's refusal shows in the
-    /// notices.
+    /// Checks out a branch, then shows its changes from the top. Git's refusal toasts, since no
+    /// control here started it.
     pub(crate) fn check_out(&mut self, checkout: Checkout, cx: &mut Context<Self>) {
         if !self.trusted_or_ask(cx) {
             return;
@@ -844,12 +888,14 @@ impl ProjectView {
                 dimmed: false,
             })
             .collect();
-        let notice = self.notice.as_ref().and_then(|shown| match shown.control {
-            Control::Panel(panel) => Some((
+        let notice = Panel::VARIANTS.iter().find_map(|&panel| {
+            let control = Control::Panel(panel);
+            let tooltip = self.notice.tooltip(control)?;
+            Some((
                 panel.index(),
-                notices::tooltip(&shown.notice).into_any_element(),
-            )),
-            _ => None,
+                self.notice.tone(control),
+                tooltip.into_any_element(),
+            ))
         });
         Rail::new(items, self.panel.index())
             .hovered(self.rail_hovered)
@@ -1049,7 +1095,7 @@ mod tests {
         view.read_with(cx, |view, cx| {
             assert!(view.message.read(cx).text().is_empty());
             assert!(!view.is_running(Control::Commit));
-            assert!(view.notice.is_none());
+            assert_eq!(view.notice.on(Control::Commit).unwrap().title, "Committed");
         });
     }
 
@@ -1072,8 +1118,8 @@ mod tests {
         let sha = sha.sha.clone();
         view.update(cx, |view, cx| {
             view.stash(cx);
-            let shown = view.notice.as_ref().unwrap();
-            assert_eq!(shown.notice.title, "Nothing to stash");
+            let notice = view.notice.on(Control::Stash).unwrap();
+            assert_eq!(notice.title, "Nothing to stash");
             view.use_stash(StashVerb::Pop, sha, cx);
         });
         cx.run_until_parked();
@@ -1091,9 +1137,8 @@ mod tests {
         press_commit(&view, cx);
         assert_eq!(changes(&projects, cx).commits.len(), before);
         view.read_with(cx, |view, _| {
-            let shown = view.notice.as_ref().unwrap();
-            assert_eq!(shown.control, Control::Commit);
-            assert_eq!(shown.notice.title, "Write a commit message first");
+            let notice = view.notice.on(Control::Commit).unwrap();
+            assert_eq!(notice.title, "Write a commit message first");
         });
     }
 
@@ -1108,7 +1153,10 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(changes(&projects, cx).ahead_of_upstream(), 0);
-        view.read_with(cx, |view, _| assert!(!view.is_running(Control::Push)));
+        view.read_with(cx, |view, _| {
+            assert!(!view.is_running(Control::Push));
+            assert_eq!(view.notice.on(Control::Push).unwrap().title, "Pushed");
+        });
     }
 
     #[gpui::test]
@@ -1273,7 +1321,7 @@ mod tests {
 
         cx.simulate_keystrokes("escape");
         assert_eq!(new_file_folder(&view, cx), None);
-        view.read_with(cx, |view, _| assert!(view.notice.is_none()));
+        view.read_with(cx, |view, _| assert!(view.notice.shown().is_none()));
     }
 
     #[gpui::test]
@@ -1379,10 +1427,15 @@ mod tests {
         view.update(cx, |view, cx| view.sync(Control::Pull, cx));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
-            let shown = view.notice.as_ref().unwrap();
-            assert_eq!(shown.control, Control::Pull);
-            assert_eq!(shown.notice.title, "Couldn't pull");
+            let notice = view.notice.on(Control::Pull).unwrap();
+            assert_eq!(notice.title, "Couldn't pull");
             assert!(!view.is_running(Control::Pull));
+        });
+        // The button already says why, so the failure goes to the badge without a toast.
+        let notices = cx.update(|_, cx| model::Notices::global(cx));
+        notices.read_with(cx, |notices, _| {
+            assert!(notices.toasts().is_empty());
+            assert_eq!(notices.counts(), (1, 0));
         });
     }
 }

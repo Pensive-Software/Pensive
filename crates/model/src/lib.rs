@@ -23,7 +23,7 @@ mod recent;
 mod toml_file;
 mod worktree_files;
 
-pub use backend::Backend;
+pub use backend::{Backend, Failure};
 pub use changes::{
     Base, Changes, Commit, FileChange, FileKey, FileStatus, Merging, Source, Staging, Stash,
     Symbol, SymbolKind, Upstream, short_sha,
