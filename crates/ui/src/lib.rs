@@ -14,6 +14,7 @@ mod mock_window;
 mod notices;
 mod palette;
 mod project;
+mod projects_folder;
 mod rail_gear;
 mod root;
 mod setting_control;
@@ -28,6 +29,7 @@ mod window_frame;
 
 use std::{rc::Rc, time::Duration};
 
+use ::settings::Category;
 use gpui::{Action, App, Context, KeyBinding, KeyBindingContextPredicate, Task, Window};
 use theme::{Dp, dp};
 
@@ -35,13 +37,17 @@ use theme::{Dp, dp};
 pub use demo_window::open_demo_window;
 #[cfg(feature = "mocks")]
 pub use mock_browser::MockThumbnails;
-pub use palette::{Keyword, PaletteEvent, PaletteView, Tab};
+pub use palette::{CloneRequest, Keyword, PaletteEvent, PaletteView, Tab};
 pub use project::base_branch::follow_base_branches;
 pub use root::{Pensive, open_window};
 
 /// A view's panel beside the rail, such as the project's changes or Settings' pages. Every view
 /// uses one width, so switching between them reads as a change of view rather than a new place.
 const PANEL: Dp = dp(280.);
+
+/// Where Git's settings are listed: a project's base branch and worktrees, and where new
+/// repositories go.
+pub(crate) static GIT: Category = Category::new("Git", "Branches, worktrees and repositories");
 
 /// Binds every view's keys and declares the views' settings.
 pub fn init(cx: &mut App) {
@@ -70,6 +76,7 @@ fn declare_settings(cx: &mut App) {
     project::files_options::declare_settings(cx);
     project::base_branch::declare_settings(cx);
     project::worktree_folder::declare_settings(cx);
+    projects_folder::declare_settings(cx);
     smooth_scroll::declare_settings(cx);
 }
 

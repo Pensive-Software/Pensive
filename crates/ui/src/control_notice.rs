@@ -9,7 +9,7 @@ use model::{Notice, Severity};
 use crate::{clear_after, notices};
 
 /// How long a notice stays on the control it's about.
-const NOTICE_FOR: Duration = Duration::from_secs(3);
+pub(crate) const NOTICE_FOR: Duration = Duration::from_secs(3);
 
 /// The notice shown on one of a view's controls `C`, if any, until its timer clears it.
 pub(crate) struct ControlNotice<C> {

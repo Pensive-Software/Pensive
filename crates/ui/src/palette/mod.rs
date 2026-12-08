@@ -21,6 +21,7 @@ use settings::{AnySetting, ControlState, Scope, Settings};
 use crate::{
     key_binding,
     project::{Control, StashVerb, worktree_folder::worktree_parent},
+    projects_folder::ProjectsFolder,
     settings::Place,
     smooth_scroll::SmoothScroll,
     text_editing,
@@ -100,6 +101,8 @@ pub enum Keyword {
     Merge,
     /// The repository's stashes, this branch's first.
     Stash,
+    /// A repository to clone, from the URL typed after it.
+    Clone,
 }
 
 /// A keyword typed at the start of the query, which becomes a chip or switches tab.
@@ -119,6 +122,7 @@ impl Typed {
             ("worktree:", Typed::Keyword(Keyword::Worktree)),
             ("merge:", Typed::Keyword(Keyword::Merge)),
             ("stash:", Typed::Keyword(Keyword::Stash)),
+            ("clone:", Typed::Keyword(Keyword::Clone)),
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
         ]
@@ -174,10 +178,21 @@ pub(crate) enum Action {
     Stash,
     /// Pops, applies or drops the stash with this sha.
     Stashed(StashVerb, SharedString),
+    Clone(CloneRequest),
     /// Closes the palette on a notice that this, such as "Push", isn't wired up yet.
     NotWired(&'static str),
     /// Nothing, for a row with no second action.
     None,
+}
+
+/// A repository to clone, and where to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloneRequest {
+    pub url: String,
+    /// The folder the clone makes, named after the repository.
+    pub name: String,
+    /// The folder to make it in, or `None` to ask for one.
+    pub into: Option<PathBuf>,
 }
 
 pub enum PaletteEvent {
@@ -222,6 +237,8 @@ pub enum PaletteEvent {
     Stash,
     /// Closes the palette and pops, applies or drops the stash with this sha.
     Stashed(StashVerb, SharedString),
+    /// Closes the palette and clones a repository.
+    Clone(CloneRequest),
     Dismiss,
 }
 
@@ -328,6 +345,7 @@ impl PaletteView {
             Some(Keyword::Worktree) => "Branch name",
             Some(Keyword::Merge) => "Search branches to merge in",
             Some(Keyword::Stash) => "Search stashes",
+            Some(Keyword::Clone) => "Paste a clone URL",
             None => self.tab.placeholder(),
         };
         self.input
@@ -360,11 +378,13 @@ impl PaletteView {
                 })
             })
             .collect();
+        let projects_folder = ProjectsFolder::get(cx);
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
         let worktree_parent =
             (self.shown.as_ref()).and_then(|(project, _)| worktree_parent(*project, cx));
         results(&Query {
+            projects_folder: projects_folder.as_ref(),
             keymap: &keymap,
             projects: self.projects.read(cx),
             shown: (self.shown.as_ref()).map(|(project, worktree)| (*project, worktree.as_path())),
@@ -517,6 +537,7 @@ impl PaletteView {
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             Action::Stash => cx.emit(PaletteEvent::Stash),
             Action::Stashed(verb, sha) => cx.emit(PaletteEvent::Stashed(verb, sha)),
+            Action::Clone(request) => cx.emit(PaletteEvent::Clone(request)),
             // The palette's scrim would cover the toast, so it closes.
             Action::NotWired(what) => {
                 Notices::post(Notice::not_wired(what), cx);
@@ -651,6 +672,7 @@ impl Render for PaletteView {
             Keyword::Worktree => PaletteChip::new("worktree:").removable(),
             Keyword::Merge => PaletteChip::new("merge:").removable(),
             Keyword::Stash => PaletteChip::new("stash:").removable(),
+            Keyword::Clone => PaletteChip::new("clone:").removable(),
         });
         let tab = self.keyword.is_none().then(|| self.tab.index());
         let on_tab = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {

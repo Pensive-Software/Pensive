@@ -2,6 +2,7 @@
 //! otherwise over the project, or over Settings in place of either, with the command palette over
 //! them when Ctrl K opens it.
 
+mod cloning;
 mod mock_mode;
 #[cfg(feature = "mocks")]
 mod mocks;
@@ -29,6 +30,8 @@ use screen::{Launch, Screen, ShownProject, ShownSettings};
 use settings::Scope;
 use theme::{ActiveTheme, Dp, Typeset, dp};
 use window::open_beside;
+
+use self::cloning::{CloneActivity, Cloning};
 pub use window::open_window;
 
 #[cfg(feature = "mocks")]
@@ -98,6 +101,8 @@ pub struct Pensive {
     settings: Option<ShownSettings>,
     notices: Entity<NoticeOverlay>,
     run_notice: ControlNotice<RunControl>,
+    cloning: Option<Cloning>,
+    clone_notice: ControlNotice<CloneActivity>,
     /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
     trust_focus: FocusHandle,
     /// Set while the window shows the mock browser, or a mock opened from it.
@@ -189,6 +194,8 @@ impl Pensive {
             settings: None,
             notices,
             run_notice: ControlNotice::default(),
+            cloning: None,
+            clone_notice: ControlNotice::default(),
             trust_focus: cx.focus_handle(),
             #[cfg(feature = "mocks")]
             mocks: None,
@@ -463,27 +470,33 @@ impl Pensive {
             .into_any_element()
     }
 
-    /// Asks for a folder, then shows the worktree it's in. A folder outside any repository leaves
-    /// the window as it was, and Projects reports why.
-    fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for a folder with the system's dialog, its button saying `prompt`. Nothing comes back
+    /// when the dialog is dismissed, or fails, which is reported.
+    fn ask_for_folder(&self, prompt: &str, cx: &mut Context<Self>) -> Task<Option<PathBuf>> {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open".into()),
+            prompt: Some(prompt.to_string().into()),
         });
+        cx.spawn(async move |_, cx| match picked.await {
+            Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
+            Ok(Err(error)) => {
+                let notice = Notice::failed("Couldn't ask for a folder", Origin::Ui, &error);
+                cx.update(|cx| Notices::post(notice, cx));
+                None
+            }
+            // The dialog went away without an answer.
+            Err(_) => None,
+        })
+    }
+
+    /// Asks for a folder, then shows the worktree it's in. A folder outside any repository leaves
+    /// the window as it was, and Projects reports why.
+    fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.ask_for_folder("Open", cx);
         cx.spawn_in(window, async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
-                Ok(Err(error)) => {
-                    let notice = Notice::failed("Couldn't ask for a folder", Origin::Ui, &error);
-                    cx.update(|_, cx| Notices::post(notice, cx)).ok();
-                    None
-                }
-                // The dialog went away without an answer.
-                Err(_) => None,
-            };
-            let Some(path) = path else {
+            let Some(path) = picked.await else {
                 return;
             };
             let Ok(opened) = this.update(cx, |this, cx| {
@@ -587,6 +600,7 @@ impl Pensive {
                         .update(cx, |view, cx| view.jump_to_place(place, cx));
                 }
             }
+            PaletteEvent::Clone(ref request) => self.clone_repository(request.clone(), window, cx),
             PaletteEvent::OpenFolder => {
                 self.close_palette(window, cx);
                 self.open_folder(window, cx);
@@ -754,6 +768,7 @@ impl Pensive {
         let (errors, warnings, list_open) = self.notices.read(cx).badge(cx);
         let settings_open = self.settings.is_some();
         let title_bar = TitleBar::new(project)
+            .when_some(self.clone_activity(), TitleBar::activity)
             .controls(draws_window_controls(window))
             .notices(errors, warnings, list_open)
             .errors_reported(self.notices.read(cx).errors_reported(cx))

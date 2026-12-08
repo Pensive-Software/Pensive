@@ -1,6 +1,9 @@
 //! What the palette lists for a query: the sections, their rows, and what each row does.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
@@ -8,13 +11,14 @@ use model::{Checkout, Desktop, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState, Scope};
 
 use super::{
-    Action, Confirm, ConfirmSecondary, CreateBranch, Keyword, Tab,
+    Action, CloneRequest, Confirm, ConfirmSecondary, CreateBranch, Keyword, Tab,
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
     merges,
     options::days_label,
     worktrees,
 };
+use crate::projects_folder::ProjectsFolder;
 
 const BEST_MATCHES: usize = 6;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -36,6 +40,8 @@ pub(crate) struct Query<'a> {
     pub active_days: u32,
     /// The bindings, for the keys a row names.
     pub keymap: &'a Keymap,
+    /// Where a clone goes unless another folder is picked.
+    pub projects_folder: Option<&'a ProjectsFolder>,
 }
 
 impl Query<'_> {
@@ -131,6 +137,16 @@ pub(crate) fn results(query: &Query) -> Results {
         (Some(Keyword::Worktree), _) => worktrees::results(query),
         (Some(Keyword::Merge), _) => merges::results(query),
         (Some(Keyword::Stash), _) => stash_results(query),
+        (Some(Keyword::Clone), _) => match clone_url(query.text) {
+            Some(repo) => clone(query, repo),
+            None => Results {
+                empty: Some((
+                    "Paste a repository's URL".into(),
+                    "HTTPS or SSH, such as git@github.com:owner/name.git".into(),
+                )),
+                sections: Vec::new(),
+            },
+        },
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -497,10 +513,21 @@ fn commands_tab(query: &Query) -> Results {
 }
 
 fn clone(query: &Query, repo: Repo) -> Results {
+    let detail = match query.projects_folder {
+        Some(folder) => format!("into {}/{}", folder.shown, repo.name),
+        None => "into a folder you pick".into(),
+    };
+    let request = |into: Option<PathBuf>| {
+        Action::Clone(CloneRequest {
+            url: repo.url.clone(),
+            name: repo.name.clone(),
+            into,
+        })
+    };
     let clone = Item {
         entry: PaletteEntry::new(format!("Clone {}", repo.path))
             .icon(IconName::Download)
-            .detail(format!("into ~/Projects/{}", repo.name))
+            .detail(detail)
             .hints(
                 [
                     query.hint(&Confirm, "Clone"),
@@ -509,8 +536,8 @@ fn clone(query: &Query, repo: Repo) -> Results {
                 .into_iter()
                 .flatten(),
             ),
-        action: Action::NotWired("Clone"),
-        secondary: Action::NotWired("Clone into a folder"),
+        action: request(query.projects_folder.map(|folder| folder.path.clone())),
+        secondary: request(None),
         narrow: None,
     };
     let on_disk = query
@@ -546,13 +573,18 @@ pub(super) fn kbd(entry: PaletteEntry, keys: Option<SharedString>) -> PaletteEnt
 
 /// A repository named by a pasted clone URL.
 struct Repo {
+    /// The URL to clone, without a query or fragment a browser added.
+    url: String,
     /// `owner/name`
     path: String,
     name: String,
 }
 
+/// The repository `text` clones, unless it's a page about one, such as a branch or a pull
+/// request, which would name the wrong folder.
 fn clone_url(text: &str) -> Option<Repo> {
     let text = text.trim();
+    let text = text.split(['?', '#']).next().unwrap_or_default();
     let rest = ["https://", "http://", "ssh://"]
         .iter()
         .find_map(|scheme| text.strip_prefix(scheme))
@@ -562,10 +594,15 @@ fn clone_url(text: &str) -> Option<Repo> {
                 .and_then(|rest| rest.split_once(':').map(|(_, path)| path))
         })?;
     let path = rest.trim_end_matches('/').trim_end_matches(".git");
+    let page = ["tree", "blob", "pull", "commit", "issues", "-"];
+    if path.split('/').any(|segment| page.contains(&segment)) {
+        return None;
+    }
     let mut segments = path.rsplit('/');
     let name = segments.next().filter(|name| !name.is_empty())?;
     let owner = segments.next().filter(|owner| !owner.is_empty())?;
     Some(Repo {
+        url: text.to_string(),
         path: format!("{owner}/{name}"),
         name: name.to_string(),
     })
@@ -607,7 +644,44 @@ mod tests {
             active_days: 7,
             // Nothing bound, so rows name no keys.
             keymap: Box::leak(Box::default()),
+            projects_folder: None,
         }
+    }
+
+    #[test]
+    fn a_clone_goes_in_the_projects_folder_or_one_picked() {
+        let projects = fixtures::projects();
+        let folder = ProjectsFolder {
+            path: "/home/you/Projects".into(),
+            shown: "~/Projects".into(),
+        };
+        let url = "git@github.com:zed-industries/zed.git";
+        let query = Query {
+            projects_folder: Some(&folder),
+            ..query(&projects, Tab::All, None, url)
+        };
+        let clone = results(&query).into_items().next().unwrap();
+        let request = |into: Option<&str>| {
+            Action::Clone(CloneRequest {
+                url: url.into(),
+                name: "zed".into(),
+                into: into.map(PathBuf::from),
+            })
+        };
+        assert_eq!(clone.action, request(Some("/home/you/Projects")));
+        assert_eq!(clone.secondary, request(None));
+    }
+
+    #[test]
+    fn the_clone_keyword_asks_for_a_url_until_one_is_typed() {
+        let projects = fixtures::projects();
+        let keyword = Keyword::Clone;
+        let typing = results(&query(&projects, Tab::All, Some(&keyword), "zed"));
+        assert!(typing.sections.is_empty());
+        assert!(typing.empty.is_some());
+        let url = "https://github.com/zed-industries/zed";
+        let pasted = results(&query(&projects, Tab::All, Some(&keyword), url));
+        assert_eq!(labels(pasted)[0], "Clone (1)");
     }
 
     #[test]
@@ -898,11 +972,26 @@ mod tests {
             "https://github.com/zed-industries/zed.git",
             "https://github.com/zed-industries/zed",
             "git@github.com:zed-industries/zed.git",
+            "https://github.com/zed-industries/zed?tab=readme-ov-file#zed",
         ] {
             let repo = clone_url(url).unwrap();
             assert_eq!(repo.path, "zed-industries/zed");
             assert_eq!(repo.name, "zed");
         }
         assert!(clone_url("zed").is_none());
+        assert_eq!(
+            clone_url("https://github.com/zed-industries/zed?tab=readme")
+                .unwrap()
+                .url,
+            "https://github.com/zed-industries/zed"
+        );
+        for page in [
+            "https://github.com/zed-industries/zed/tree/main",
+            "https://github.com/zed-industries/zed/blob/main/README.md",
+            "https://github.com/zed-industries/zed/pull/42",
+            "https://gitlab.com/group/project/-/tree/main",
+        ] {
+            assert!(clone_url(page).is_none(), "{page}");
+        }
     }
 }

@@ -3,9 +3,7 @@
 
 use gpui::{App, Entity, Global, SharedString};
 use model::{PROJECT_FILE, Project, ProjectId, Projects};
-use settings::{AnySetting, Category, Choice, Control, Page, Scope, Setting, Settings};
-
-pub(crate) static CATEGORY: Category = Category::new("Git", "Branches");
+use settings::{AnySetting, Choice, Control, Page, Scope, Setting, Settings};
 
 static BASE_BRANCH: Setting<Option<SharedString>> = Setting {
     key: "base_branch",
@@ -21,7 +19,7 @@ struct OpenProjects(Entity<Projects>);
 impl Global for OpenProjects {}
 
 pub(crate) fn declare_settings(cx: &mut App) {
-    let page = Page::new(&CATEGORY, "Branches");
+    let page = Page::new(&crate::GIT, "Branches");
     Settings::declare_per_project(page, [&BASE_BRANCH as &dyn AnySetting], cx);
 }
 

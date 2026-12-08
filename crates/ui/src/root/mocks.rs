@@ -220,6 +220,11 @@ pub(crate) fn mocks() -> Vec<Mock> {
             )
         }),
         mock_window::mock("root", "clone", |w, cx| {
+            // The samples live under ~, so the Projects folder does too.
+            cx.set_global(model::Desktop {
+                home: Some("~".into()),
+                ..model::Desktop::default()
+            });
             window(
                 Some(PENSIVE),
                 Some(Tab::All),
@@ -227,6 +232,39 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 w,
                 cx,
             )
+        }),
+        mock_window::mock("root", "clone_keyword", |w, cx| {
+            window(
+                Some(PENSIVE),
+                Some(Tab::All),
+                |palette, cx| palette.set_keyword(Some(Keyword::Clone), cx),
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "cloning", |w, cx| {
+            let view = mock_window::pensive(Some(PENSIVE), w, cx);
+            view.update(cx, |pensive, _| pensive.show_cloning("zed"));
+            view.into()
+        }),
+        mock_window::mock("root", "clone_asked_again", |w, cx| {
+            let view = mock_window::pensive(Some(PENSIVE), w, cx);
+            view.update(cx, |pensive, _| pensive.show_cloning_asked_again("zed"));
+            view.into()
+        }),
+        mock_window::mock("root", "cloned", |w, cx| {
+            let view = mock_window::pensive(Some(PENSIVE), w, cx);
+            view.update(cx, |pensive, _| pensive.show_cloned("zed"));
+            view.into()
+        }),
+        mock_window::mock("root", "clone_failed", |w, cx| {
+            let view = mock_window::pensive(Some(PENSIVE), w, cx);
+            let error = "`git clone --quiet -- https://github.com/zed-industries/zed.git \
+                ~/Projects/zed` failed in ~/Projects: fatal: could not read Username for \
+                'https://github.com': terminal prompts disabled";
+            let url = "https://github.com/zed-industries/zed.git";
+            view.update(cx, |pensive, _| pensive.show_clone_failed(url, error));
+            view.into()
         }),
         mock_window::mock("root", "settings", |w, cx| {
             window(
