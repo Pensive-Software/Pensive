@@ -17,13 +17,14 @@ use anyhow::{Result, bail};
 use gpui::SharedString;
 
 use super::changes;
+use super::states::State;
 use crate::{
     Base, Branch, Changes, Checkout, FileKey, FileSource, FileVersions, FixtureGap, GitBackend,
     Merged, RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile, Trust, Upstream,
     Version, Worktree, WorktreeFiles, clock,
 };
-pub(super) use worktree::{Described, FakeWorktree, Recorded, set};
-use worktree::{SetAside, git_order};
+use worktree::git_order;
+pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
 
 /// The pensive sample's `.pensive/project.toml`. The other samples have none.
 pub(crate) const SAMPLE_PROJECT_FILE: &str = r#"[[run]]
@@ -242,6 +243,59 @@ impl FakeGit {
         });
         self.add_empty(path);
         Ok(())
+    }
+
+    /// Whether `folder` is one of `repository`'s worktrees, or a folder in one with files in it.
+    fn has_files(&self, repository: &Repository, folder: &Path) -> bool {
+        let worktrees = self.worktrees.lock().expect("not poisoned");
+        repository.worktrees.iter().any(|worktree| {
+            let Ok(inside) = folder.strip_prefix(&worktree.path) else {
+                return false;
+            };
+            let state = worktrees.get(&worktree.path);
+            let mut files = state.into_iter().flat_map(|state| state.disk.keys());
+            inside.as_os_str().is_empty() || files.any(|file| file.starts_with(inside))
+        })
+    }
+
+    /// A repository at `~/code/states` with its worktree in `state`, as the table of states has
+    /// it, with branches `main` and `side`.
+    pub fn in_state(state: State) -> (Self, PathBuf) {
+        let git = Self::clean();
+        let root = PathBuf::from("~/code/states");
+        let branch = |name: &str| Branch {
+            name: name.to_owned().into(),
+            last_commit: SystemTime::UNIX_EPOCH,
+        };
+        let branches = vec![branch("main"), branch("side")];
+        let when = SystemTime::UNIX_EPOCH;
+        git.make(&root, "main".into(), when, branches, Vec::new())
+            .expect("nothing is at the path");
+        if state == State::Detached {
+            let mut repositories = git.repositories.lock().expect("not poisoned");
+            let made = repositories.last_mut().expect("the repository was made");
+            made.worktrees[0].branch = None;
+        }
+        let (worktree, stashes) = state.seed();
+        git.worktrees
+            .lock()
+            .expect("not poisoned")
+            .insert(root.clone(), worktree);
+        let stashes = stashes.into_iter().map(|(message, files)| MadeStash {
+            stash: Stash {
+                sha: git.new_sha("57a5"),
+                branch: Some("main".into()),
+                message: message.into(),
+                made: when,
+            },
+            files,
+        });
+        let stashes = stashes.collect();
+        git.stashes
+            .lock()
+            .expect("not poisoned")
+            .insert(root.clone(), stashes);
+        (git, root)
     }
 
     /// Keeps a worktree at `path` with no files and no commits.
@@ -490,11 +544,12 @@ impl GitBackend for FakeGit {
     /// The worktree keeps its files, index and HEAD whichever branch it's on.
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
         trust.allow_write()?;
-        self.refuse_unless(
-            worktree,
-            Changes::can_switch,
-            "a merge or a conflict is left to finish",
-        )?;
+        // A new branch at HEAD leaves the index as it is, so conflicts come along.
+        let allows = match checkout {
+            Checkout::New(_) => Changes::can_start_branch,
+            _ => Changes::can_switch,
+        };
+        self.refuse_unless(worktree, allows, "a merge or a conflict is left to finish")?;
         let mut repositories = self.repositories.lock().expect("not poisoned");
         let repository = sample_mut(&mut repositories, worktree)?;
         let here = repository
@@ -526,7 +581,12 @@ impl GitBackend for FakeGit {
 
     fn abort_merge(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
-        self.in_worktree(worktree, FakeWorktree::abort_merge)
+        let refused = "there is no merge to abort (MERGE_HEAD missing)";
+        self.refuse_unless(worktree, Changes::can_abort_merge, refused)?;
+        self.in_worktree(worktree, |state| {
+            state.abort_merge();
+            Ok(())
+        })
     }
 
     /// The new worktree has no files and no commits.
@@ -540,7 +600,7 @@ impl GitBackend for FakeGit {
         trust.allow_write()?;
         let mut repositories = self.repositories.lock().expect("not poisoned");
         let repository = sample_mut(&mut repositories, worktree)?;
-        if repository.worktrees.iter().any(|it| it.path == folder) {
+        if self.has_files(repository, folder) {
             bail!("{} already exists and has files in it", folder.display());
         }
         let branch = repository.branch_for(checkout, worktree, false)?;
@@ -740,8 +800,11 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_git_contract_mid_merge() {
-        contract::git(&FakeGit::default(), Path::new(HARBOR_ROOT));
+    fn keeps_the_table_of_states() {
+        contract::states(&mut |state, check| {
+            let (git, worktree) = FakeGit::in_state(state);
+            check(&git, &worktree);
+        });
     }
 
     #[test]

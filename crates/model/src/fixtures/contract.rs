@@ -9,12 +9,17 @@ use std::{
 use futures::{StreamExt, executor::block_on};
 use text::{Rope, SourceId, SourceStamp, TextSnapshot};
 
+use gpui::SharedString;
+
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
-    FileVersions, GitBackend, LanguageServerBackend, Merged, RecentBackend, RecentProject, Restore,
-    Restored, SessionFile, Source, Staging, Started, TokenRole, TomlFile, Trust, Version,
+    FileVersions, GitBackend, InProgress, LanguageServerBackend, Merged, RecentBackend,
+    RecentProject, Restore, Restored, SessionFile, Source, Staging, Started, TokenRole, TomlFile,
+    Trust, Version, WorktreeFiles,
 };
 use Trust::{Restricted, Trusted};
+
+use super::states::{self, Outcome, State};
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
@@ -45,6 +50,101 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     a_committed_new_file_leaves_the_uncommitted_files(backend, worktree);
     a_stash_sets_a_created_file_aside_and_brings_it_back(backend, worktree);
     a_folder_lists_its_toml_files_as_last_written(backend, worktree);
+}
+
+/// Checks every cell of the table in [`states`]. `set_up` makes a backend with a worktree in the
+/// state given, then calls back with them, once for each action, so each starts afresh. A write
+/// must go ahead exactly when the table says Git allows it, and a refused one must leave the
+/// worktree as it was. Where `Changes` has a rule for the action, it must agree with the table.
+pub fn states(set_up: &mut dyn FnMut(State, &mut Check)) {
+    for (state, outcomes) in states::TABLE {
+        for (action, outcome) in states::ACTIONS.into_iter().zip(outcomes) {
+            set_up(state, &mut |backend, worktree| {
+                a_write_goes_ahead_as_the_table_says(backend, worktree, state, action, outcome);
+            });
+        }
+    }
+}
+
+fn a_write_goes_ahead_as_the_table_says(
+    backend: &dyn GitBackend,
+    worktree: &Path,
+    state: State,
+    action: states::Action,
+    outcome: Outcome,
+) {
+    let at = format!("{action:?} in {state:?}");
+    let changes = backend.changes(worktree, Trusted, 0, None).unwrap();
+    let repository = backend.repository(worktree, Trusted).unwrap();
+    let (files, merging) = state.reads_as();
+    let read: Vec<_> = (changes.uncommitted.iter())
+        .map(|file| (file.path.to_str().unwrap(), file.status(), file.staging()))
+        .collect();
+    assert_eq!(read, files, "{state:?} reads as another state");
+    assert_eq!(changes.merging().is_some(), merging, "{state:?}'s merge");
+    let detached = repository.worktrees[0].branch.is_none();
+    assert_eq!(detached, state == State::Detached, "{state:?}'s branch");
+
+    let allowed = outcome != Outcome::Refused;
+    if let Some(rule) = action.rule() {
+        assert_eq!(rule(&changes), allowed, "{at}: the rule disagrees with Git");
+    }
+    if let Some(offered) = action.offered() {
+        let expected = outcome == Outcome::Allowed;
+        assert_eq!(offered(&changes), expected, "{at}: Pensive's offer");
+    }
+    let before = Snapshot::of(backend, worktree, Trusted);
+    match action.run(backend, worktree, &changes, &repository) {
+        Ok(()) => assert!(allowed, "{at} went ahead, though Git refuses it"),
+        Err(error) => {
+            assert!(!allowed, "{at} was refused, though Git allows it: {error}");
+            let after = Snapshot::of(backend, worktree, Trusted);
+            assert_eq!(after, before, "{at} was refused, but changed the worktree");
+        }
+    }
+}
+
+/// Checks a backend with a worktree in it.
+pub type Check<'a> = dyn FnMut(&dyn GitBackend, &Path) + 'a;
+
+/// What a refused write must leave as it was: the repository's worktrees and branches, and the
+/// worktree's changes and files.
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    worktrees: Vec<(PathBuf, Option<SharedString>)>,
+    branches: Vec<SharedString>,
+    remote_branches: Vec<String>,
+    uncommitted: Vec<(PathBuf, FileStatus, Staging, Version)>,
+    commits: Vec<SharedString>,
+    in_progress: Option<InProgress>,
+    stashes: Vec<SharedString>,
+    files: WorktreeFiles,
+}
+
+impl Snapshot {
+    fn of(backend: &dyn GitBackend, worktree: &Path, trust: Trust) -> Self {
+        let repository = backend.repository(worktree, trust).unwrap();
+        let changes = backend.changes(worktree, trust, 0, None).unwrap();
+        let uncommitted = changes.uncommitted.iter().map(|file| {
+            let text = backend.read_file(worktree, &file.path).unwrap();
+            (file.path.clone(), file.status(), file.staging(), text)
+        });
+        let shas = |commits: Vec<crate::Commit>| commits.into_iter().map(|it| it.sha).collect();
+        Self {
+            worktrees: (repository.worktrees.iter())
+                .map(|it| (it.path.clone(), it.branch.clone()))
+                .collect(),
+            branches: repository.branches.into_iter().map(|it| it.name).collect(),
+            remote_branches: (repository.remote_branches.iter())
+                .map(|it| it.full_name().to_string())
+                .collect(),
+            uncommitted: uncommitted.collect(),
+            commits: shas(changes.commits),
+            in_progress: changes.in_progress,
+            stashes: changes.stashes.into_iter().map(|it| it.sha).collect(),
+            files: backend.files(worktree, trust).unwrap(),
+        }
+    }
 }
 
 /// Checks `backend` before anything is stored in it. For `ConfigFolder` that's a folder that
@@ -463,29 +563,12 @@ fn a_base_the_repository_lacks_is_reported_and_guessed(backend: &dyn GitBackend,
 /// A restricted repository reads as it does trusted, and every call that would change it fails
 /// and leaves it as it was.
 fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Path) {
-    let read = |trust| {
-        let changes = backend.changes(worktree, trust, 0, None).unwrap();
-        let files = changes.uncommitted.iter();
-        let staging: Vec<_> = files
-            .map(|file| (file.path.clone(), file.staging()))
-            .collect();
-        let commits: Vec<_> = changes
-            .commits
-            .into_iter()
-            .map(|commit| commit.sha)
-            .collect();
-        let root = backend.repository(worktree, trust).unwrap().root;
-        (
-            staging,
-            commits,
-            root,
-            backend.files(worktree, trust).unwrap(),
-        )
-    };
+    let read = |trust| Snapshot::of(backend, worktree, trust);
     let before = read(Trusted);
     assert_eq!(read(Restricted), before);
 
-    let all: Vec<_> = before.0.iter().map(|(path, _)| path.clone()).collect();
+    let all: Vec<_> = before.uncommitted.iter().map(|it| it.0.clone()).collect();
+    let root = backend.repository(worktree, Trusted).unwrap().root;
     let branch = Checkout::New("restricted".into());
     let refused = [
         (
@@ -518,7 +601,7 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
         (
             "adding a worktree",
             backend
-                .add_worktree(worktree, Restricted, &before.2.join("restricted"), &branch)
+                .add_worktree(worktree, Restricted, &root.join("restricted"), &branch)
                 .map(drop),
         ),
         (
@@ -779,7 +862,7 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
     let allowed = backend.changes(worktree, Trusted, 0, None).unwrap();
     let new = Checkout::New("contract/new".into());
     let created = backend.check_out(worktree, Trusted, &new);
-    if !as_ruled(created, allowed.can_switch(), "switching branch") {
+    if !as_ruled(created, allowed.can_start_branch(), "making a branch") {
         return;
     }
     assert_eq!(branch().as_deref(), Some("contract/new"));

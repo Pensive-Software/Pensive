@@ -556,24 +556,6 @@ mod tests {
     }
 
     #[test]
-    fn a_full_folder_is_refused_before_git_makes_the_branch() {
-        let repo = Repo::new();
-        repo.commit_all_empty("on main");
-        let folder = repo.dir.path().join("full");
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("left-behind"), "").unwrap();
-        let new = Checkout::New("feat".into());
-        let added = GitCli::from_env().add_worktree(&repo.path(), Trust::Trusted, &folder, &new);
-        assert!(added.is_err());
-        assert!(
-            repo.read()
-                .branches
-                .iter()
-                .all(|branch| branch.name != "feat")
-        );
-    }
-
-    #[test]
     fn a_merge_stopped_on_a_conflict_is_aborted_or_finished_by_a_commit() {
         let repo = Repo::new();
         repo.write("a.rs", "a\n");
@@ -593,10 +575,6 @@ mod tests {
         assert_eq!(merging.from, "side");
         assert_eq!(merging.message, "Merge branch 'side'");
         assert_eq!(changes.conflicted_count(), 1);
-        assert!(
-            cli.merge(&path, Trust::Trusted, "side").is_err(),
-            "merged again with a merge left to finish"
-        );
         cli.abort_merge(&path, Trust::Trusted).unwrap();
         assert_eq!(repo.changes().merging(), None);
         assert_eq!(fs::read_to_string(path.join("a.rs")).unwrap(), "main\n");
@@ -1159,6 +1137,26 @@ mod tests {
             .set_staged(&[PathBuf::from("missing.rs")], true)
             .unwrap_err();
         assert!(error.to_string().contains("missing.rs"), "{error}");
+    }
+
+    /// The table of states, each made by its recipe in a new repository.
+    #[test]
+    fn keeps_the_table_of_states() {
+        use model::fixtures::states::Step;
+        model::fixtures::contract::states(&mut |state, check| {
+            let repo = Repo::new();
+            for step in state.recipe() {
+                match step {
+                    Step::Write(path, text) => repo.write(path, text),
+                    Step::Git(args) => repo.run(args),
+                    Step::Stops(args) => {
+                        let stopped = repo.command().args(args).output().unwrap();
+                        assert!(!stopped.status.success(), "{args:?} went ahead");
+                    }
+                }
+            }
+            check(&GitCli::from_env(), &repo.path());
+        });
     }
 
     #[test]

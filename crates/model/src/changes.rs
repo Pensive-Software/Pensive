@@ -271,6 +271,17 @@ impl Changes {
         self.conflicted_count() == 0
     }
 
+    /// Whether there's a merge for Git to abort.
+    pub fn can_abort_merge(&self) -> bool {
+        self.merging().is_some()
+    }
+
+    /// Whether Git can check out a new branch at HEAD: nothing is in progress. Conflicts a stash
+    /// left come along, since the index stays as it is.
+    pub fn can_start_branch(&self) -> bool {
+        self.in_progress.is_none()
+    }
+
     /// Whether Git can check out another branch here: nothing is conflicted or in progress.
     pub fn can_switch(&self) -> bool {
         self.conflicted_count() == 0 && self.in_progress.is_none()
@@ -377,59 +388,6 @@ impl Changes {
 mod tests {
     use super::*;
     use crate::fixtures;
-
-    /// What Git allows in each state, as a scratch repository showed: commit, stash, apply a
-    /// stash, switch branch, merge. Then whether Pensive offers a stash, which it doesn't where
-    /// Git's would drop a merge.
-    #[test]
-    fn the_rules_follow_git_in_each_state() {
-        let modified = fixtures::changes().uncommitted[3].clone();
-        let conflicted = FileChange {
-            worktree: Some(FileStatus::Conflicted),
-            ..modified.clone()
-        };
-        let merge = Some(InProgress::Merge(Merging {
-            from: "main".into(),
-            message: "Merge branch 'main'".into(),
-        }));
-        let state = |in_progress: &Option<InProgress>, files: &[&FileChange]| Changes {
-            in_progress: in_progress.clone(),
-            uncommitted: files.iter().copied().cloned().collect(),
-            ..Changes::default()
-        };
-        let rules = |changes: &Changes| {
-            [
-                changes.can_commit(),
-                changes.can_stash(),
-                changes.can_apply_stash(),
-                changes.can_switch(),
-                changes.can_merge(),
-                changes.offers_stash(),
-            ]
-        };
-        let cases = [
-            (
-                "nothing changed",
-                state(&None, &[]),
-                [false, false, true, true, true, false],
-            ),
-            (
-                "a file changed",
-                state(&None, &[&modified]),
-                [false, true, true, true, true, true],
-            ),
-            ("conflicts left", state(&merge, &[&conflicted]), [false; 6]),
-            (
-                "resolved",
-                state(&merge, &[&modified]),
-                [true, true, true, false, false, false],
-            ),
-            ("stash conflicts", state(&None, &[&conflicted]), [false; 6]),
-        ];
-        for (name, changes, allowed) in cases {
-            assert_eq!(rules(&changes), allowed, "{name}");
-        }
-    }
 
     #[test]
     fn staging_a_conflicted_file_resolves_it() {
