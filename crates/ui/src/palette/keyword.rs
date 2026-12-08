@@ -2,9 +2,10 @@
 
 use components::PaletteChip;
 use model::{ProjectId, Projects};
+use strum::EnumCount;
 
 /// A keyword narrowing the results. While one is set, no tab is selected.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, EnumCount)]
 pub enum Keyword {
     /// One project's branches and worktrees, or the project list until one is picked.
     Project(Option<ProjectId>),
@@ -33,8 +34,8 @@ struct Definition {
 }
 
 impl Keyword {
-    /// Each keyword as its prefix sets it. A test checks every one parses back.
-    pub(super) const TYPED: [Keyword; 8] = [
+    /// Each keyword as its prefix sets it, one per variant.
+    pub(super) const TYPED: [Keyword; Keyword::COUNT] = [
         Keyword::Project(None),
         Keyword::Branch,
         Keyword::Setting,
