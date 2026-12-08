@@ -11,7 +11,7 @@ use gpui::SharedString;
 
 use crate::{
     Base, Changes, Commit, FileChange, FileKey, FileOrigin, FileSource, FileStatus, FileVersions,
-    LineDiff, Merging, Source, Upstream, Version,
+    InProgress, LineDiff, Source, Upstream, Version,
 };
 
 /// Each file's contents, by its path.
@@ -30,8 +30,8 @@ pub(crate) struct FakeWorktree {
     pub earlier: Vec<Commit>,
     pub base: Option<Base>,
     pub upstream: Option<Upstream>,
-    pub merging: Option<Merging>,
-    /// Files with a conflict left to resolve. Staging one keeps its conflict until the merge ends.
+    pub in_progress: Option<InProgress>,
+    /// Files with a conflict left to resolve, until they're staged or unstaged.
     pub conflicts: BTreeSet<PathBuf>,
     /// Folders `.gitignore` leaves out whole.
     pub ignored_folders: Vec<PathBuf>,
@@ -67,7 +67,7 @@ impl FakeWorktree {
             uncommitted: self.uncommitted(),
             commits: self.commits.iter().map(|it| it.commit.clone()).collect(),
             earlier: self.earlier.iter().take(earlier).cloned().collect(),
-            merging: self.merging.clone(),
+            in_progress: self.in_progress.clone(),
             stashes: Vec::new(),
         }
     }
@@ -191,7 +191,8 @@ impl FakeWorktree {
         Ok(())
     }
 
-    /// Copies each file at `paths` into the index from the disk, or back from HEAD.
+    /// Copies each file at `paths` into the index from the disk, or back from HEAD, which
+    /// resolves its conflict either way.
     pub fn set_staged(&mut self, paths: &[PathBuf], staged: bool) -> Result<()> {
         let from = if staged { &self.disk } else { &self.head };
         let mut index = self.index.clone();
@@ -205,13 +206,20 @@ impl FakeWorktree {
             set(&mut index, path, from.get(path).cloned());
         }
         self.index = index;
+        for path in paths {
+            self.conflicts.remove(path);
+        }
         Ok(())
     }
 
     /// Commits what's staged as the commit `sha`, with `message`'s first line as its title.
     pub fn commit(&mut self, sha: SharedString, message: &str) -> Result<()> {
-        if !self.conflicts.is_empty() {
-            bail!("a conflict is left to resolve");
+        let changes = self.changes(0);
+        if !changes.can_commit() {
+            match changes.conflicted_count() {
+                0 => bail!("nothing is staged"),
+                _ => bail!("a conflict is left to resolve"),
+            }
         }
         let message = message.trim();
         let (title, description) = message.split_once('\n').unwrap_or((message, ""));
@@ -219,10 +227,6 @@ impl FakeWorktree {
             bail!("the commit message is empty");
         }
         let staged = tree_changes(&self.head, &self.index, true);
-        // Git commits a merge whose files all match the branch's.
-        if staged.is_empty() && self.merging.is_none() {
-            bail!("nothing is staged");
-        }
         let (files, versions) = staged
             .into_iter()
             .map(|(path, renamed_from, status)| {
@@ -247,32 +251,28 @@ impl FakeWorktree {
         };
         self.commits.insert(0, Recorded { commit, versions });
         self.head = self.index.clone();
-        self.merging = None;
+        self.in_progress = None;
         Ok(())
     }
 
     /// Puts each conflicted file back as HEAD has it, and ends the merge.
     pub fn abort_merge(&mut self) -> Result<()> {
-        if self.merging.is_none() {
+        let Some(InProgress::Merge(_)) = self.in_progress else {
             bail!("there is no merge to abort (MERGE_HEAD missing)");
-        }
+        };
         for path in std::mem::take(&mut self.conflicts) {
             let committed = self.head.get(&path).cloned();
             set(&mut self.index, &path, committed.clone());
             set(&mut self.disk, &path, committed);
         }
-        self.merging = None;
+        self.in_progress = None;
         Ok(())
     }
 
-    /// Whether a merge or a conflict is left to finish.
-    pub fn mid_merge(&self) -> bool {
-        self.merging.is_some() || !self.conflicts.is_empty()
-    }
-
     /// Every changed file, untracked ones too, with what the index and the disk had, leaving each
-    /// as HEAD has it.
+    /// as HEAD has it, and no merge in progress, as Git's stash leaves it.
     pub fn set_aside(&mut self) -> Vec<SetAside> {
+        self.in_progress = None;
         let changed = self.changed_paths();
         let mut set_aside = Vec::with_capacity(changed.len());
         for path in changed {

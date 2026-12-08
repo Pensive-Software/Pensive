@@ -89,7 +89,7 @@ pub(crate) fn changes(
         uncommitted,
         commits,
         earlier,
-        merging: merge::merging(cli),
+        in_progress: merge::in_progress(cli),
         stashes: stash::list(cli)?,
     })
 }
