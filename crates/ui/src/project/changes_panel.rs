@@ -394,8 +394,7 @@ impl ProjectView {
             .child(self.header(changes, cx))
             .children(
                 changes
-                    .merging
-                    .as_ref()
+                    .merging()
                     .map(|merging| merging_strip(merging, changes.conflicted_count(), cx)),
             )
             .child(
@@ -560,7 +559,7 @@ impl ProjectView {
             )
             // Each stays while its outcome shows, though its count is gone by then.
             .when(
-                behind > 0 || self.notice.on(Control::Pull).is_some(),
+                (behind > 0 && changes.can_merge()) || self.notice.on(Control::Pull).is_some(),
                 |header| {
                     header.child(
                         self.with_notice(
@@ -675,7 +674,7 @@ impl ProjectView {
                         )
                     }),
             )
-            .child(self.stash_button(total > 0, cx))
+            .children(self.stash_button(changes.offers_stash(), cx))
             .child(
                 SegmentedControl::icons(
                     "file-layout",
@@ -821,7 +820,7 @@ impl ProjectView {
         let committing = self.is_running(Control::Commit, cx);
         let label = match staged {
             _ if committing => "Committing…".to_string(),
-            _ if changes.merging.is_some() => "Commit merge".to_string(),
+            _ if changes.merging().is_some() => "Commit merge".to_string(),
             0 => "Nothing staged".to_string(),
             1 => "Commit 1 file".to_string(),
             staged => format!("Commit {staged} files"),

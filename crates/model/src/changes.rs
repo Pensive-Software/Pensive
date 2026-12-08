@@ -103,9 +103,13 @@ impl FileChange {
         }
     }
 
-    /// Moves the whole change into the index, or all of it back out.
+    /// Moves the whole change into the index, or all of it back out. Either resolves a conflict,
+    /// as Git's add and reset do.
     fn set_staged(&mut self, staged: bool) {
-        let status = self.status();
+        let status = match self.status() {
+            FileStatus::Conflicted => FileStatus::Modified,
+            status => status,
+        };
         if staged {
             self.index = Some(match status {
                 FileStatus::Untracked => FileStatus::Added,
@@ -176,6 +180,12 @@ pub struct Base {
     pub named: bool,
 }
 
+/// Something Git stopped partway through, which a commit or an abort finishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InProgress {
+    Merge(Merging),
+}
+
 /// A merge Git stopped partway through, which a commit finishes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Merging {
@@ -207,8 +217,8 @@ pub struct Changes {
     /// The base's commits from where the branch started, newest first, as many as were asked
     /// for.
     pub earlier: Vec<Commit>,
-    /// The merge left to finish, if any.
-    pub merging: Option<Merging>,
+    /// What Git stopped partway through, if anything.
+    pub in_progress: Option<InProgress>,
     /// Every stash in the repository, newest first, since its worktrees share them.
     pub stashes: Vec<Stash>,
 }
@@ -230,10 +240,45 @@ impl Changes {
         uncommitted.filter(|file| file.is_conflicted()).count()
     }
 
-    /// Whether a commit can be made: nothing is conflicted, and something is staged or a merge is
-    /// left to finish, which Git commits even when its files all match the branch's.
+    /// The merge left to finish, if that's what's in progress.
+    pub fn merging(&self) -> Option<&Merging> {
+        match &self.in_progress {
+            Some(InProgress::Merge(merging)) => Some(merging),
+            None => None,
+        }
+    }
+
+    /// Whether Git can commit: nothing is conflicted, and something is staged or a merge is left
+    /// to finish, which Git commits even when its files all match the branch's.
     pub fn can_commit(&self) -> bool {
-        self.conflicted_count() == 0 && (self.staged_count() > 0 || self.merging.is_some())
+        self.conflicted_count() == 0 && (self.staged_count() > 0 || self.merging().is_some())
+    }
+
+    /// Whether Git stashes the uncommitted work: something is uncommitted and nothing is
+    /// conflicted. A merge in progress is dropped, though its conflicts are all resolved.
+    pub fn can_stash(&self) -> bool {
+        self.conflicted_count() == 0 && !self.uncommitted.is_empty()
+    }
+
+    /// Whether Pensive offers to stash: Git would, and no merge is in progress for Git's stash to
+    /// drop.
+    pub fn offers_stash(&self) -> bool {
+        self.can_stash() && self.in_progress.is_none()
+    }
+
+    /// Whether Git can apply a stash: nothing is conflicted. A merge left to finish stays.
+    pub fn can_apply_stash(&self) -> bool {
+        self.conflicted_count() == 0
+    }
+
+    /// Whether Git can check out another branch here: nothing is conflicted or in progress.
+    pub fn can_switch(&self) -> bool {
+        self.conflicted_count() == 0 && self.in_progress.is_none()
+    }
+
+    /// Whether Git can merge a branch in, or pull: nothing is conflicted or in progress.
+    pub fn can_merge(&self) -> bool {
+        self.can_switch()
     }
 
     /// Files with at least part of their change staged.
@@ -333,23 +378,68 @@ mod tests {
     use super::*;
     use crate::fixtures;
 
+    /// What Git allows in each state, as a scratch repository showed: commit, stash, apply a
+    /// stash, switch branch, merge. Then whether Pensive offers a stash, which it doesn't where
+    /// Git's would drop a merge.
     #[test]
-    fn a_merge_left_to_finish_commits_with_nothing_staged_once_nothing_is_conflicted() {
-        let merging = Merging {
+    fn the_rules_follow_git_in_each_state() {
+        let modified = fixtures::changes().uncommitted[3].clone();
+        let conflicted = FileChange {
+            worktree: Some(FileStatus::Conflicted),
+            ..modified.clone()
+        };
+        let merge = Some(InProgress::Merge(Merging {
             from: "main".into(),
             message: "Merge branch 'main'".into(),
+        }));
+        let state = |in_progress: &Option<InProgress>, files: &[&FileChange]| Changes {
+            in_progress: in_progress.clone(),
+            uncommitted: files.iter().copied().cloned().collect(),
+            ..Changes::default()
         };
-        let mut changes = Changes::default();
-        assert!(!changes.can_commit(), "committed with nothing staged");
-        changes.merging = Some(merging);
-        assert!(changes.can_commit());
-        // Harbor's sample is partway through a merge with a conflict.
-        let git = fixtures::FakeGit::default();
-        let harbor = std::path::Path::new("~/code/harbor");
-        let harbor = crate::GitBackend::changes(&git, harbor, crate::Trust::Trusted, 0, None);
-        let harbor = harbor.unwrap();
-        assert!(harbor.merging.is_some());
-        assert!(!harbor.can_commit(), "committed with a conflict left");
+        let rules = |changes: &Changes| {
+            [
+                changes.can_commit(),
+                changes.can_stash(),
+                changes.can_apply_stash(),
+                changes.can_switch(),
+                changes.can_merge(),
+                changes.offers_stash(),
+            ]
+        };
+        let cases = [
+            (
+                "nothing changed",
+                state(&None, &[]),
+                [false, false, true, true, true, false],
+            ),
+            (
+                "a file changed",
+                state(&None, &[&modified]),
+                [false, true, true, true, true, true],
+            ),
+            ("conflicts left", state(&merge, &[&conflicted]), [false; 6]),
+            (
+                "resolved",
+                state(&merge, &[&modified]),
+                [true, true, true, false, false, false],
+            ),
+            ("stash conflicts", state(&None, &[&conflicted]), [false; 6]),
+        ];
+        for (name, changes, allowed) in cases {
+            assert_eq!(rules(&changes), allowed, "{name}");
+        }
+    }
+
+    #[test]
+    fn staging_a_conflicted_file_resolves_it() {
+        let mut file = fixtures::changes().uncommitted[3].clone();
+        file.worktree = Some(FileStatus::Conflicted);
+        file.set_staged(true);
+        assert_eq!(file.index, Some(FileStatus::Modified));
+        file.worktree = Some(FileStatus::Conflicted);
+        file.set_staged(false);
+        assert_eq!(file.worktree, Some(FileStatus::Modified));
     }
 
     #[test]

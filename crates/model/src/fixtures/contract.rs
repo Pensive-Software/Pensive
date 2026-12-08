@@ -206,14 +206,19 @@ fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
     }
 }
 
+/// Uses a folder of its own, since a worktree's root can already hold `.toml` files, such as the
+/// pensive sample's `Cargo.toml`.
 fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, worktree: &Path) {
-    let listed = |folder: &str| backend.toml_files(worktree, Path::new(folder)).unwrap();
-    assert_eq!(listed("no-such-folder"), []);
+    let folder = Path::new("contract-toml");
+    let listed = |folder: &Path| backend.toml_files(worktree, folder).unwrap();
+    assert_eq!(listed(folder), []);
     for text in ["b = 1\n", "a = 2\n"] {
         for file in ["listed.toml", "listed.txt"] {
-            backend.write_file(worktree, Path::new(file), text).unwrap();
+            backend
+                .write_file(worktree, &folder.join(file), text)
+                .unwrap();
         }
-        assert_eq!(listed(""), [TomlFile::new("listed", text)]);
+        assert_eq!(listed(folder), [TomlFile::new("listed", text)]);
     }
 }
 
@@ -296,10 +301,6 @@ fn a_committed_new_file_leaves_the_uncommitted_files(backend: &dyn GitBackend, w
         backend.create_file(worktree, created).unwrap();
     }
     let before = backend.changes(worktree, Trusted, 0, None).unwrap();
-    let conflicted = before
-        .uncommitted
-        .iter()
-        .any(|file| file.status() == FileStatus::Conflicted);
     let unstage = paths(&before.uncommitted, false);
     backend
         .set_staged(worktree, Trusted, &unstage, false)
@@ -308,12 +309,11 @@ fn a_committed_new_file_leaves_the_uncommitted_files(backend: &dyn GitBackend, w
     backend
         .set_staged(worktree, Trusted, &staged, true)
         .unwrap();
+    let allowed = backend.changes(worktree, Trusted, 0, None).unwrap();
     let committed = backend.commit(worktree, Trusted, "Commit a created file");
-    if conflicted {
-        assert!(committed.is_err(), "committed with a conflict left");
+    if !as_ruled(committed, allowed.can_commit(), "committing") {
         return;
     }
-    committed.unwrap();
 
     let after = backend.changes(worktree, Trusted, 0, None).unwrap();
     let commit = &after.commits[0];
@@ -350,15 +350,11 @@ fn a_stash_sets_a_created_file_aside_and_brings_it_back(backend: &dyn GitBackend
     backend.create_file(worktree, path).unwrap();
     let read = || backend.changes(worktree, Trusted, 0, None).unwrap();
     let listed = || backend.files(worktree, Trusted).unwrap().files;
-    let before = read();
-    let mid_merge = before.merging.is_some()
-        || (before.uncommitted.iter()).any(|file| file.status() == FileStatus::Conflicted);
+    let allowed = read().can_stash();
     let stashed = backend.stash(worktree, Trusted, "Stash a created file");
-    if mid_merge {
-        assert!(stashed.is_err(), "stashed with a merge left to finish");
+    if !as_ruled(stashed, allowed, "stashing") {
         return;
     }
-    stashed.unwrap();
     assert_eq!(backend.read_file(worktree, path).unwrap(), Version::Missing);
     assert!(
         read().file(path).is_none(),
@@ -604,17 +600,11 @@ fn stashed_work_comes_back_as_it_was(backend: &dyn GitBackend, worktree: &Path) 
             (file.path.clone(), versions.old)
         })
         .collect();
-    let conflicted = before
-        .uncommitted
-        .iter()
-        .any(|file| file.status() == FileStatus::Conflicted);
     let stashed = backend.stash(worktree, Trusted, "Stashed by the contract");
-    if conflicted {
-        assert!(stashed.is_err(), "stashed with a conflict left");
+    if !as_ruled(stashed, before.can_stash(), "stashing") {
         assert_eq!(files(&read()), files(&before));
         return;
     }
-    stashed.unwrap();
     let after = read();
     assert_eq!(files(&after), [], "files left uncommitted");
     let read_now = committed.iter().map(|(path, _)| {
@@ -654,8 +644,8 @@ fn stashed_work_comes_back_as_it_was(backend: &dyn GitBackend, worktree: &Path) 
     assert_eq!(after.stashes, before.stashes, "popping kept the stash");
 }
 
-/// A commit takes the staged file and leaves the others uncommitted. It's refused with nothing
-/// staged, with an empty message, and while a conflict is left to resolve.
+/// A commit takes the staged file and leaves the others uncommitted. It's refused with an empty
+/// message, and whenever the changes say it can't be made, as with nothing staged outside a merge.
 fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
     let uncommitted = backend
         .changes(worktree, Trusted, 0, None)
@@ -664,15 +654,16 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
     backend
         .set_staged(worktree, Trusted, &paths(&uncommitted, false), false)
         .unwrap();
-    assert!(
-        backend.commit(worktree, Trusted, "Nothing staged").is_err(),
-        "committed with nothing staged"
+    let unstaged = backend.changes(worktree, Trusted, 0, None).unwrap();
+    as_ruled(
+        backend.commit(worktree, Trusted, "Nothing staged"),
+        unstaged.can_commit(),
+        "committing nothing staged",
     );
     let uncommitted = backend
         .changes(worktree, Trusted, 0, None)
         .unwrap()
         .uncommitted;
-    let conflicted = uncommitted.iter().any(FileChange::is_conflicted);
     let first = uncommitted
         .iter()
         .find(|file| !file.is_conflicted())
@@ -697,11 +688,9 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
         Trusted,
         "Commit from the contract\n\nIts description.\n",
     );
-    if conflicted {
-        assert!(committed.is_err(), "committed with a conflict left");
+    if !as_ruled(committed, before.can_commit(), "committing") {
         return;
     }
-    committed.unwrap();
     let after = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert_eq!(after.commits.len(), before.commits.len() + 1);
     let commit = &after.commits[0];
@@ -723,20 +712,17 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
 }
 
 /// After a fetch and a push, the branch has an upstream with every commit. A pull then leaves
-/// nothing behind, unless a merge is left to finish, when it's refused.
+/// nothing behind, when the changes allow a merge.
 fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree: &Path) {
     backend.fetch(worktree, Trusted).unwrap();
     backend.push(worktree, Trusted).unwrap();
     let changes = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert!(changes.upstream.is_some(), "the push set up no upstream");
     assert_eq!(changes.ahead_of_upstream(), 0, "commits left unpushed");
-    let conflicted = changes.uncommitted.iter().any(FileChange::is_conflicted);
     let pulled = backend.pull(worktree, Trusted);
-    if conflicted {
-        assert!(pulled.is_err(), "pulled with a merge left to finish");
+    if !as_ruled(pulled, changes.can_merge(), "pulling") {
         return;
     }
-    pulled.unwrap();
     let upstream = backend
         .changes(worktree, Trusted, 0, None)
         .unwrap()
@@ -783,29 +769,19 @@ fn a_clone_and_a_new_repository_open_where_they_were_made(
 
 /// A new branch is checked out where it starts, and switching back returns to the first one. A
 /// taken name and a branch checked out in another worktree are refused, and so is any change of
-/// branch while a merge is left to finish.
+/// branch the changes don't allow.
 fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, worktree: &Path) {
     let branch = || {
         let repository = backend.repository(worktree, Trusted).unwrap();
         repository.worktrees[0].branch.clone()
     };
     let first = branch().expect("the worktree is on a branch");
-    let conflicted = backend
-        .changes(worktree, Trusted, 0, None)
-        .unwrap()
-        .uncommitted
-        .iter()
-        .any(FileChange::is_conflicted);
+    let allowed = backend.changes(worktree, Trusted, 0, None).unwrap();
     let new = Checkout::New("contract/new".into());
     let created = backend.check_out(worktree, Trusted, &new);
-    if conflicted {
-        assert!(
-            created.is_err(),
-            "changed branch with a merge left to finish"
-        );
+    if !as_ruled(created, allowed.can_switch(), "switching branch") {
         return;
     }
-    created.unwrap();
     assert_eq!(branch().as_deref(), Some("contract/new"));
     assert!(
         backend.check_out(worktree, Trusted, &new).is_err(),
@@ -882,7 +858,8 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
     add(&Checkout::Existing(free.name.clone())).unwrap();
 }
 
-/// While a merge is left to finish, another is refused, and aborting it leaves no conflict.
+/// A merge goes ahead when the changes allow one. Aborting a merge left to finish leaves no
+/// conflict.
 /// Merging the branch the worktree is on brings nothing in, so it's done with no merge left, and
 /// aborting then fails.
 fn a_merge_left_to_finish_is_aborted_and_a_merge_of_nothing_new_is_done(
@@ -893,21 +870,20 @@ fn a_merge_left_to_finish_is_aborted_and_a_merge_of_nothing_new_is_done(
     let repository = backend.repository(worktree, Trusted).unwrap();
     let own = repository.worktrees[0].branch.clone();
     let own = own.expect("the worktree is on a branch");
-    if changes().merging.is_some() {
-        assert!(
-            backend.merge(worktree, Trusted, &own).is_err(),
-            "merged with a merge left to finish"
-        );
+    let allowed = changes().can_merge();
+    as_ruled(backend.merge(worktree, Trusted, &own), allowed, "merging");
+    if changes().merging().is_some() {
         backend.abort_merge(worktree, Trusted).unwrap();
         let aborted = changes();
-        assert_eq!(aborted.merging, None);
+        assert_eq!(aborted.merging(), None);
         assert_eq!(aborted.conflicted_count(), 0);
     }
+    assert!(changes().can_merge(), "a merge is refused after the abort");
     assert_eq!(
         backend.merge(worktree, Trusted, &own).unwrap(),
         Merged::Done
     );
-    assert_eq!(changes().merging, None);
+    assert_eq!(changes().merging(), None);
     assert!(
         backend.abort_merge(worktree, Trusted).is_err(),
         "aborted a merge that wasn't there"
@@ -967,6 +943,19 @@ fn checked_versions(
         FileStatus::Modified | FileStatus::Conflicted => {}
     }
     versions
+}
+
+/// Checks that `result` went ahead exactly when the changes' rule `allowed` it, and says whether
+/// it did.
+fn as_ruled<T>(result: anyhow::Result<T>, allowed: bool, what: &str) -> bool {
+    match result {
+        Ok(_) => assert!(allowed, "{what} went ahead, though the changes refuse it"),
+        Err(error) => assert!(
+            !allowed,
+            "{what} failed, though the changes allow it: {error}"
+        ),
+    }
+    allowed
 }
 
 /// Each file is all staged when `staged` says so, and else all unstaged.

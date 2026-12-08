@@ -652,6 +652,7 @@ impl ProjectView {
     ) -> impl IntoElement {
         let notice = self.notice.tooltip(control);
         div()
+            .debug_selector(|| format!("{control:?}"))
             .relative()
             .child(element)
             .children(notice.map(|tooltip| {
@@ -684,7 +685,7 @@ impl ProjectView {
             return self.show_notice(Control::Commit, Notice::hint(hint), cx);
         }
         let typed = self.message.read(cx).text().to_string();
-        let message = match &changes.merging {
+        let message = match changes.merging() {
             _ if !typed.trim().is_empty() => typed,
             Some(merging) => merging.message.to_string(),
             None => {
@@ -825,7 +826,7 @@ impl ProjectView {
     /// Says how many conflicts the merge stopped on, and offers Git's message to commit it with.
     pub(crate) fn merge_stopped(&mut self, cx: &mut Context<Self>) {
         let changes = self.changes(cx);
-        let Some(merging) = changes.merging.clone() else {
+        let Some(merging) = changes.merging().cloned() else {
             return;
         };
         let conflicts = changes.conflicted_count();
@@ -854,7 +855,7 @@ impl ProjectView {
             return;
         }
         let worktree = self.worktree.clone();
-        let merge_message = self.changes(cx).merging.clone().map(|it| it.message);
+        let merge_message = self.changes(cx).merging().map(|it| it.message.clone());
         let abort = self
             .projects
             .update(cx, |projects, cx| projects.abort_merge(&worktree, cx));
