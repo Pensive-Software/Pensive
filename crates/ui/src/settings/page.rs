@@ -14,7 +14,10 @@ use super::{
     outline::Category,
     search::{Hit, Hits},
 };
-use crate::{setting_control::setting_control, view_callback_with};
+use crate::{
+    setting_control::{SettingMenus, setting_control},
+    view_callback_with,
+};
 
 impl SettingsView {
     /// The search results, the home category's first.
@@ -111,7 +114,13 @@ impl SettingsView {
 
     /// `setting`'s row in the scope shown, tagged with the project's name when the project changes
     /// it.
-    fn row(&self, setting: &'static dyn AnySetting, hit: Option<&Hit>, cx: &App) -> SettingRow {
+    fn row(
+        &self,
+        setting: &'static dyn AnySetting,
+        hit: Option<&Hit>,
+        menus: &SettingMenus,
+        cx: &App,
+    ) -> SettingRow {
         let scope = self.scope;
         let (note, file, warning) = match setting.note(scope, cx) {
             Some(Note::Info(note)) => (Some(note), None, None),
@@ -125,7 +134,7 @@ impl SettingsView {
             setting.key(),
             setting.name(),
             setting.description(),
-            setting_control(setting, &setting.state(scope, cx), scope, scope),
+            setting_control(setting, &setting.state(scope, cx), scope, scope, menus),
         )
         .matches(hit.map(|hit| hit.matches.clone()).unwrap_or_default())
         .note(note)
@@ -154,6 +163,7 @@ impl SettingsView {
         let Some(entry) = outline.get(category) else {
             return Vec::new();
         };
+        let menus = SettingMenus::new(&self.menus, cx);
         entry
             .pages
             .iter()
@@ -167,7 +177,7 @@ impl SettingsView {
                 let rows = page.settings.iter().enumerate().map(|(place, setting)| {
                     div()
                         .relative()
-                        .child(self.row(*setting, None, cx))
+                        .child(self.row(*setting, None, &menus, cx))
                         .when(tracked, |row| row.child(self.setting_marker(spot, place)))
                 });
                 let block = div()
@@ -215,8 +225,12 @@ impl SettingsView {
                     .into_any_element(),
             )];
         }
+        let menus = SettingMenus::new(&self.menus, cx);
         let card = |id: &'static str, hits: &[&Hit], cx: &App| {
-            Card::new(id).rows(hits.iter().map(|hit| self.row(hit.setting, Some(hit), cx)))
+            let rows = hits
+                .iter()
+                .map(|hit| self.row(hit.setting, Some(hit), &menus, cx));
+            Card::new(id).rows(rows)
         };
         let mut blocks = Vec::new();
         if !hits.here.is_empty() {

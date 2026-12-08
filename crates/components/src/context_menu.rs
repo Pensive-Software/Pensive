@@ -1,5 +1,5 @@
 //! A menu of actions on something right-clicked, each with an icon, at the pointer and above every
-//! pane. It closes on a click outside it.
+//! pane. It asks to close on a click outside it or on an item.
 
 use std::rc::Rc;
 
@@ -7,7 +7,7 @@ use gpui::{App, Pixels, Point, SharedString, Window, anchored, deferred, prelude
 
 use crate::{
     Callback, IconName, callback,
-    menu::{Leading, Opened, menu_row, menu_surface},
+    menu::{Leading, Opened, menu_row, menu_surface, pick},
 };
 
 #[derive(IntoElement)]
@@ -16,7 +16,7 @@ pub struct ContextMenu {
     position: Option<Point<Pixels>>,
     opened: Opened,
     on_pick: Option<Callback<usize>>,
-    on_dismiss: Option<Callback<()>>,
+    on_close: Option<Callback<()>>,
 }
 
 impl ContextMenu {
@@ -29,7 +29,7 @@ impl ContextMenu {
             position: None,
             opened: Opened::default(),
             on_pick: None,
-            on_dismiss: None,
+            on_close: None,
         }
     }
 
@@ -52,9 +52,9 @@ impl ContextMenu {
         self
     }
 
-    /// Called on a click outside the menu.
-    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_dismiss = Some(callback(handler));
+    /// Called to close it: on a click outside it, and after an item is picked.
+    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(callback(handler));
         self
     }
 }
@@ -66,32 +66,14 @@ impl RenderOnce for ContextMenu {
             .into_iter()
             .enumerate()
             .map(|(index, (icon, label))| {
-                let on_pick = self.on_pick.clone();
                 let highlighted = self.opened.highlighted == Some(index);
                 menu_row(index, Leading::Icon(icon), highlighted, cx)
                     .child(label)
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        if let Some(handler) = &on_pick {
-                            handler(index, window, cx)
-                        }
-                    })
+                    .on_click(pick(index, &self.on_pick, &self.on_close))
                     .into_any_element()
             })
             .collect();
-        let on_dismiss = self.on_dismiss;
-        let surface = menu_surface(
-            rows,
-            move |window, cx| {
-                if let Some(handler) = &on_dismiss {
-                    handler((), window, cx)
-                }
-            },
-            cx,
-        )
-        .when_some(self.opened.focus, |surface, focus| {
-            surface.track_focus(&focus)
-        });
+        let surface = menu_surface(rows, self.opened.focus, self.on_close, cx);
         match self.position {
             Some(position) => deferred(
                 anchored()
@@ -118,11 +100,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     "States",
                     [("Resting", None), ("New file hovered", Some(0))].map(|(name, hovered)| {
                         let items = [(IconName::File, "New file"), (IconName::Copy, "Copy path")];
-                        let opened = Opened {
-                            highlighted: hovered,
-                            ..Opened::default()
-                        };
-                        let menu = ContextMenu::new(items).opened(opened);
+                        let menu = ContextMenu::new(items).opened(Opened::highlighting(hovered));
                         (name, div().w(dp(200.)).child(menu).into_any_element())
                     }),
                 )

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use components::{ContextMenu, IconName};
-use gpui::{AnyElement, ClipboardItem, Context, Pixels, Point, Window, prelude::*};
+use gpui::{AnyElement, ClipboardItem, Context, Pixels, Point, Window, div, prelude::*};
 
 use super::ProjectView;
 use crate::{
@@ -98,8 +98,9 @@ impl ProjectView {
             .position(menu.position)
             .opened(opened)
             .on_pick(view_callback_with(cx, Self::pick))
-            .on_dismiss(popover::dismiss(cx));
-        Some(popover::layer(menu, cx).into_any_element())
+            .on_close(popover::dismiss(cx));
+        let menu = div().on_action(popover::close_on_escape(cx)).child(menu);
+        Some(menu.into_any_element())
     }
 
     /// Opens the menu on the row at `path` with `highlighted` filled, as if it had been

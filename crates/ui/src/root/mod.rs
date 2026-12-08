@@ -41,6 +41,7 @@ use crate::{
     key_binding,
     notices::NoticeOverlay,
     palette::{Keyword, OPEN_ON, PaletteEvent, PaletteView, Tab, scrim},
+    popover::{self, Popover, PopoverHost},
     project::{ProjectView, TrustWanted},
     rail_gear::GearClicked,
     settings::{SettingsEvent, SettingsView},
@@ -101,6 +102,8 @@ pub struct Pensive {
     settings: Option<ShownSettings>,
     notices: Entity<NoticeOverlay>,
     run_notice: ControlNotice<RunControl>,
+    /// The Run button's picker.
+    run_menu: Popover<()>,
     made_notice: ControlNotice<Made>,
     /// New repositories this window asked for, until Git has made them.
     creating: Vec<PathBuf>,
@@ -199,6 +202,7 @@ impl Pensive {
             settings: None,
             notices,
             run_notice: ControlNotice::default(),
+            run_menu: Popover::default(),
             made_notice: ControlNotice::default(),
             creating: Vec::new(),
             made_claims: Vec::new(),
@@ -831,6 +835,11 @@ impl Pensive {
             .collect();
         let selected = (shown.run_choice < choices.len()).then_some(shown.run_choice);
         RunButton::new(choices, selected)
+            .opened(self.run_menu.opened(&()))
+            .on_open(view_callback(cx, |this: &mut Self, window, cx| {
+                this.open_popover((), window, cx)
+            }))
+            .on_close(popover::dismiss(cx))
             .notice(
                 self.run_notice
                     .tooltip(RunControl)
@@ -989,6 +998,7 @@ impl Render for Pensive {
             .flex_col()
             .size_full()
             .track_focus(&self.focus_handle)
+            .on_action(popover::close_on_escape(cx))
             .bg(theme.colors.surface_app)
             .text_color(theme.colors.text)
             .font_family(theme.fonts.ui.clone())
@@ -1045,5 +1055,19 @@ impl Render for Pensive {
         } else {
             root.into_any_element()
         }
+    }
+}
+
+impl Focusable for Pensive {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl PopoverHost for Pensive {
+    type Key = ();
+
+    fn popover(&mut self) -> &mut Popover<()> {
+        &mut self.run_menu
     }
 }

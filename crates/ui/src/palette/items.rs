@@ -7,7 +7,7 @@ use gpui::SharedString;
 use model::{Branch, Checkout, Project, RemoteBranch, Stash, Work, WorkKind};
 use settings::ControlState;
 
-use crate::{age::age, fuzzy::Fuzzy, project::StashVerb, setting_control::setting_control};
+use crate::{age::age, fuzzy::Fuzzy, project::StashVerb};
 
 use super::{
     Action, Confirm, ConfirmSecondary, Keyword,
@@ -249,11 +249,11 @@ fn stash_item(
     }
 }
 
-/// A setting with its control. Clicking the control changes the setting too.
+/// A setting. The palette adds its control as it draws the row, since it keeps the control's
+/// menu.
 fn setting_item(query: &Query, row: &SettingRow, matches: Vec<Range<usize>>) -> Item {
     let setting = row.setting;
     let id = setting.key();
-    let control = setting_control(setting, &row.state, row.shown, row.scope);
     let hint = match &row.state {
         ControlState::Toggle(_) => query.hint(&Confirm, "Toggle"),
         ControlState::Folder { .. } => query.hint(&Confirm, "Choose"),
@@ -265,7 +265,6 @@ fn setting_item(query: &Query, row: &SettingRow, matches: Vec<Range<usize>>) -> 
         entry: PaletteEntry::new(setting.name())
             .description(setting.description())
             .matches(matches)
-            .control(control)
             .hints(hint.into_iter().chain(show)),
         action: Action::Step(id),
         secondary: Action::ShowSetting(id),
