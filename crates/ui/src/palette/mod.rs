@@ -11,8 +11,8 @@ use std::path::PathBuf;
 
 use components::{CommandPalette, IconButton, IconName, PaletteChip, PaletteSection};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription,
-    Window, actions, div, prelude::*,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString,
+    Subscription, Window, actions, div, prelude::*,
 };
 use model::{Checkout, Desktop, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
@@ -20,8 +20,10 @@ use settings::{AnySetting, ControlState, Scope, Settings};
 
 use crate::{
     key_binding,
+    popover::{self, Popover, PopoverHost},
     project::{Control, StashVerb, worktree_folder::worktree_parent},
     projects_folder::ProjectsFolder,
+    setting_control::{SettingMenus, setting_control},
     settings::Place,
     smooth_scroll::SmoothScroll,
     text_editing,
@@ -253,6 +255,8 @@ pub struct PaletteView {
     keyword: Option<Keyword>,
     selected: usize,
     scroll: SmoothScroll,
+    /// The menu of the setting dropdown that's open, by the setting's key.
+    menus: Popover<&'static str>,
     overlay: bool,
     _subscription: Subscription,
 }
@@ -273,6 +277,7 @@ impl PaletteView {
             keyword: None,
             selected: 0,
             scroll: SmoothScroll::new(),
+            menus: Popover::default(),
             overlay: false,
             _subscription: subscription,
         };
@@ -381,8 +386,6 @@ impl PaletteView {
                     section: page.category.name(),
                     setting,
                     state: setting.state(shown, cx),
-                    shown,
-                    scope: settings.owner(shown, setting.key()),
                 })
             })
             .collect();
@@ -633,6 +636,20 @@ fn find_setting(key: &str, cx: &App) -> Option<&'static dyn AnySetting> {
     cx.try_global::<Settings>()?.find(key)
 }
 
+/// The control of the setting with `key`, in the scope of this window's project.
+fn setting_control_for(
+    palette: &PaletteView,
+    key: &str,
+    menus: &SettingMenus,
+    cx: &App,
+) -> Option<AnyElement> {
+    let setting = find_setting(key, cx)?;
+    let shown = palette.scope();
+    let scope = cx.global::<Settings>().owner(shown, key);
+    let state = setting.state(shown, cx);
+    Some(setting_control(setting, &state, shown, scope, menus))
+}
+
 /// Drops the stash with `sha`, from its row.
 fn drop_button(sha: SharedString, cx: &mut Context<PaletteView>) -> IconButton {
     IconButton::new("drop", IconName::Trash2)
@@ -640,6 +657,14 @@ fn drop_button(sha: SharedString, cx: &mut Context<PaletteView>) -> IconButton {
         .on_click(view_callback(cx, move |_: &mut PaletteView, _, cx| {
             cx.emit(PaletteEvent::Stashed(StashVerb::Drop, sha.clone()))
         }))
+}
+
+impl PopoverHost for PaletteView {
+    type Key = &'static str;
+
+    fn popover(&mut self) -> &mut Popover<&'static str> {
+        &mut self.menus
+    }
 }
 
 impl Focusable for PaletteView {
@@ -693,7 +718,14 @@ impl Render for PaletteView {
             .fill()
             .input(self.input.clone())
             .scroll(self.scroll.handle().clone())
-            .on_wheel(self.scroll.wheel_listener(cx))
+            .on_wheel({
+                let close = popover::close_on_scroll(cx);
+                let wheel = self.scroll.wheel_listener(cx);
+                move |event, window, cx| {
+                    close(event, window, cx);
+                    wheel(event, window, cx)
+                }
+            })
             .tabs(tabs.iter().copied(), tab)
             .on_tab(on_tab)
             .on_activate(on_activate)
@@ -708,11 +740,16 @@ impl Render for PaletteView {
         if let Some((title, detail)) = results.empty {
             palette = palette.empty(title, detail);
         }
+        let menus = SettingMenus::new(&self.menus, cx);
         for section in results.sections {
             let mut palette_section = PaletteSection::new(
                 section.label,
                 section.items.into_iter().map(|item| match item.action {
                     Action::Stashed(_, sha) => item.entry.hover_control(drop_button(sha, cx)),
+                    Action::Step(key) => match setting_control_for(self, key, &menus, cx) {
+                        Some(control) => item.entry.control(control),
+                        None => item.entry,
+                    },
                     _ => item.entry,
                 }),
             );
@@ -745,6 +782,7 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::confirm_secondary))
             .on_action(cx.listener(Self::confirm_create))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(popover::close_on_escape(cx))
             .capture_action(cx.listener(Self::narrow))
             .capture_action(cx.listener(Self::previous_choice))
             .capture_action(cx.listener(Self::remove_keyword))

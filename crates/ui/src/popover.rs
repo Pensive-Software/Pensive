@@ -1,21 +1,18 @@
 //! A popover a view shows, such as a menu: focused while it's open, closed by Escape, a click
 //! outside it, losing the focus or a scroll under it, and handing the focus back when it closes.
 
-use components::Opened;
+use components::{MENU_CONTEXT, Opened};
 use gpui::{
-    App, Context, Div, FocusHandle, Focusable, ScrollEvent, Subscription, WeakFocusHandle, Window,
-    actions, div, prelude::*,
+    App, Context, FocusHandle, Focusable, ScrollEvent, Subscription, WeakFocusHandle, Window,
+    actions,
 };
 
 use crate::{key_binding, view_callback};
 
 actions!(popover, [ClosePopover]);
 
-/// The key context a popover has while it's focused.
-const CONTEXT: &str = "Popover";
-
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([key_binding("escape", ClosePopover, Some(CONTEXT), cx)]);
+    cx.bind_keys([key_binding("escape", ClosePopover, Some(MENU_CONTEXT), cx)]);
 }
 
 /// The one popover a view has open, if any, and what it's open on.
@@ -53,6 +50,15 @@ impl<K> Popover<K> {
     /// What it's open on.
     pub fn key(&self) -> Option<&K> {
         self.open.as_ref().map(|open| &open.key)
+    }
+
+    /// How it shows, while it's open on `key`.
+    pub fn opened(&self, key: &K) -> Option<Opened>
+    where
+        K: PartialEq,
+    {
+        let (open_on, opened) = self.shown()?;
+        (open_on == key).then_some(opened)
     }
 
     /// Fills the row at `highlighted` as if the pointer were on it, for a mock.
@@ -104,19 +110,14 @@ pub(crate) trait PopoverHost: Focusable + Sized + 'static {
     }
 }
 
-/// Wraps the popover `element` so Escape closes it.
-pub(crate) fn layer<V: PopoverHost>(element: impl IntoElement, cx: &Context<V>) -> Div {
-    div()
-        .key_context(CONTEXT)
-        .on_action(
-            cx.listener(|view: &mut V, _: &ClosePopover, window, cx| {
-                view.close_popover(window, cx)
-            }),
-        )
-        .child(element)
+/// Closes the popover on Escape, for any element the popover is drawn inside.
+pub(crate) fn close_on_escape<V: PopoverHost>(
+    cx: &Context<V>,
+) -> impl Fn(&ClosePopover, &mut Window, &mut App) + 'static {
+    cx.listener(|view: &mut V, _: &ClosePopover, window, cx| view.close_popover(window, cx))
 }
 
-/// Closes the popover, for a click outside it.
+/// Closes the popover, for a click outside it or a row picked.
 pub(crate) fn dismiss<V: PopoverHost>(cx: &Context<V>) -> impl Fn(&mut Window, &mut App) + 'static {
     view_callback(cx, V::close_popover)
 }
@@ -133,8 +134,8 @@ pub(crate) fn close_on_scroll<V: PopoverHost>(
 mod tests {
     use components::{ContextMenu, IconName};
     use gpui::{
-        Entity, KeyBinding, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
-        VisualTestContext, point,
+        Entity, KeyBinding, Modifiers, MouseButton, ScrollDelta, TestAppContext, VisualTestContext,
+        div, point, prelude::*,
     };
     use theme::dp;
 
@@ -177,14 +178,14 @@ mod tests {
                 .shown()
                 .filter(|_| self.drawn)
                 .map(|(_, opened)| {
-                    let menu = ContextMenu::new([(IconName::File, "New file")])
+                    ContextMenu::new([(IconName::File, "New file")])
                         .position(point(dp(300.).to_pixels(rem), dp(20.).to_pixels(rem)))
                         .opened(opened)
-                        .on_dismiss(dismiss(cx));
-                    layer(menu, cx)
+                        .on_close(dismiss(cx))
                 });
             div()
                 .size_full()
+                .on_action(close_on_escape(cx))
                 .child(
                     div()
                         .id("scroller")

@@ -9,7 +9,10 @@ use gpui::{TestAppContext, VisualTestContext, point, px};
 use model::fixtures::{self, FakeGit, HARBOR, PENSIVE, PENSIVE_ROOT, RefusedWrite};
 
 use super::*;
-use crate::test_support::{click, pensive_window, secondary};
+use crate::{
+    popover::PopoverHost,
+    test_support::{click, pensive_window, secondary},
+};
 
 fn palette_open(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
     view.read_with(cx, |pensive, _| pensive.palette_open())
@@ -1027,4 +1030,76 @@ fn a_conflict_hides_what_git_would_refuse(cx: &mut TestAppContext) {
         files[0].worktree = Some(model::FileStatus::Conflicted);
     };
     assert_eq!(shown(conflicted, cx), [false; 3]);
+}
+
+fn menu_open<V: PopoverHost>(view: &Entity<V>, cx: &mut VisualTestContext) -> bool {
+    view.update(cx, |view, _| view.popover().key().is_some())
+}
+
+/// A window on the pensive sample that reports focus changes, as one the user is looking at.
+fn active_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
+    let (view, cx) = pensive_window(cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (view, cx)
+}
+
+#[gpui::test]
+fn escape_closes_a_settings_menu_in_the_palette_before_the_palette(cx: &mut TestAppContext) {
+    let (view, cx) = active_window(cx);
+    cx.dispatch_action(OpenPalette);
+    cx.simulate_input("theme");
+    let palette = view.read_with(cx, |pensive, _| pensive.palette.clone());
+    palette.update_in(cx, |palette, window, cx| {
+        palette.open_popover("theme", window, cx)
+    });
+    cx.run_until_parked();
+    assert!(menu_open(&palette, cx));
+
+    cx.simulate_keystrokes("escape");
+    assert!(!menu_open(&palette, cx));
+    assert!(
+        palette_open(&view, cx),
+        "Escape closed the palette with the menu"
+    );
+    assert!(input_focused(&view, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!palette_open(&view, cx));
+}
+
+#[gpui::test]
+fn escape_closes_a_settings_menu_before_settings(cx: &mut TestAppContext) {
+    let (view, cx) = active_window(cx);
+    cx.dispatch_action(OpenSettings);
+    let settings = view.read_with(cx, |pensive, _| {
+        pensive.settings.as_ref().unwrap().view.clone()
+    });
+    settings.update_in(cx, |settings, window, cx| {
+        settings.open_popover("theme", window, cx)
+    });
+    cx.run_until_parked();
+    assert!(menu_open(&settings, cx));
+
+    cx.simulate_keystrokes("escape");
+    assert!(!menu_open(&settings, cx));
+    let settings_open =
+        |cx: &mut VisualTestContext| view.read_with(cx, |pensive, _| pensive.settings.is_some());
+    assert!(settings_open(cx), "Escape closed Settings with the menu");
+    cx.simulate_keystrokes("escape");
+    assert!(!settings_open(cx));
+}
+
+#[gpui::test]
+fn escape_closes_the_run_picker_and_gives_the_focus_back(cx: &mut TestAppContext) {
+    let (view, cx) = active_window(cx);
+    let before = cx.update(|window, cx| window.focused(cx)).unwrap();
+    view.update_in(cx, |pensive, window, cx| {
+        pensive.open_popover((), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(menu_open(&view, cx));
+
+    cx.simulate_keystrokes("escape");
+    assert!(!menu_open(&view, cx));
+    cx.update(|window, _| assert!(before.is_focused(window)));
 }

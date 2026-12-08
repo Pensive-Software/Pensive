@@ -1,13 +1,17 @@
-//! A raised list of options that closes on a click outside it. A dropdown's opens under the control
-//! that owns it, with a check on the current option, and a context menu's opens at the pointer.
+//! A raised list of options that asks to close on a click outside it. A dropdown's opens under the
+//! control that owns it, with a check on the current option, and a context menu's opens at the
+//! pointer.
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FocusHandle, SharedString, Stateful, Window, anchored,
-    deferred, div, prelude::*,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, SharedString, Stateful, Window,
+    anchored, deferred, div, prelude::*,
 };
 use theme::{ActiveTheme, Dp, IconSize, Shadow, Typeset, dp};
 
-use crate::{Icon, IconName};
+use crate::{Callback, Icon, IconName};
+
+/// The key context of a menu, which has it while it's focused. Its owner binds the keys.
+pub const MENU_CONTEXT: &str = "Menu";
 
 /// Wide enough for a dropdown's options and the controls that open it to line up.
 pub(crate) const MIN_WIDTH: Dp = dp(160.);
@@ -25,26 +29,39 @@ pub struct Opened {
     pub highlighted: Option<usize>,
 }
 
-/// The menu under its control, which must be `relative`. `on_dismiss` runs on a click outside.
+impl Opened {
+    /// Open with the row at `highlighted` filled and no focus, as a mock shows it.
+    pub fn highlighting(highlighted: Option<usize>) -> Self {
+        Self {
+            focus: None,
+            highlighted,
+        }
+    }
+}
+
+/// The menu under its control, which must be `relative`. `on_close` runs on a click outside.
 pub(crate) fn menu(
     rows: impl IntoIterator<Item = AnyElement>,
-    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    focus: Option<FocusHandle>,
+    on_close: Option<Callback<()>>,
     cx: &App,
 ) -> impl IntoElement {
     div().absolute().top_full().left_0().mt_1().child(
         deferred(
             anchored()
                 .snap_to_window()
-                .child(menu_surface(rows, on_dismiss, cx)),
+                .child(menu_surface(rows, focus, on_close, cx)),
         )
         .priority(1),
     )
 }
 
-/// The raised box a menu's rows sit in, wherever it's placed. `on_dismiss` runs on a click outside.
+/// The raised box a menu's rows sit in, wherever it's placed, holding `focus` while it's open.
+/// `on_close` runs on a click outside.
 pub(crate) fn menu_surface(
     rows: impl IntoIterator<Item = AnyElement>,
-    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    focus: Option<FocusHandle>,
+    on_close: Option<Callback<()>>,
     cx: &App,
 ) -> Stateful<Div> {
     let colors = &cx.theme().colors;
@@ -62,7 +79,32 @@ pub(crate) fn menu_surface(
         .shadow(Shadow::Medium.layers(cx))
         .typeset(density.body)
         .children(rows)
-        .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
+        .key_context(MENU_CONTEXT)
+        .when_some(focus, |surface, focus| surface.track_focus(&focus))
+        .on_mouse_down_out(move |_, window, cx| {
+            if let Some(on_close) = &on_close {
+                on_close((), window, cx)
+            }
+        })
+}
+
+/// A click on a row: `on_pick` with `value`, then `on_close`.
+pub(crate) fn pick<T: Clone + 'static>(
+    value: T,
+    on_pick: &Option<Callback<T>>,
+    on_close: &Option<Callback<()>>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let on_pick = on_pick.clone();
+    let on_close = on_close.clone();
+    move |_, window, cx| {
+        cx.stop_propagation();
+        if let Some(on_pick) = &on_pick {
+            on_pick(value.clone(), window, cx)
+        }
+        if let Some(on_close) = &on_close {
+            on_close((), window, cx)
+        }
+    }
 }
 
 /// What leads an option, in a column of its own so the labels line up.
