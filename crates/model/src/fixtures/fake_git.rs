@@ -261,11 +261,10 @@ impl FakeGit {
         format!("{prefix}{made:036x}").into()
     }
 
-    /// Refuses, as Git does, to change branch, merge or stash while a merge or a conflict is left
-    /// to finish.
-    fn refuse_mid_merge(&self, worktree: &Path) -> Result<()> {
-        if self.in_worktree(worktree, |state| Ok(state.mid_merge()))? {
-            bail!("a merge is left to finish");
+    /// Refuses, as Git does, unless the worktree's changes say it `allows` this.
+    fn refuse_unless(&self, worktree: &Path, allows: fn(&Changes) -> bool) -> Result<()> {
+        if !self.in_worktree(worktree, |state| Ok(allows(&state.changes(0))))? {
+            bail!("a merge or a conflict is left to finish");
         }
         Ok(())
     }
@@ -459,7 +458,7 @@ impl GitBackend for FakeGit {
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        self.refuse_unless(worktree, Changes::can_merge)?;
         self.in_worktree(worktree, |state| {
             let Some(upstream) = &mut state.upstream else {
                 bail!("the branch has no upstream to pull from");
@@ -486,7 +485,7 @@ impl GitBackend for FakeGit {
     /// The worktree keeps its files, index and HEAD whichever branch it's on.
     fn check_out(&self, worktree: &Path, trust: Trust, checkout: &Checkout) -> Result<()> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        self.refuse_unless(worktree, Changes::can_switch)?;
         let mut repositories = self.repositories.lock().expect("not poisoned");
         let repository = sample_mut(&mut repositories, worktree)?;
         let here = repository
@@ -502,7 +501,7 @@ impl GitBackend for FakeGit {
     /// The samples share one history, so a merge has nothing to bring in.
     fn merge(&self, worktree: &Path, trust: Trust, branch: &str) -> Result<Merged> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        self.refuse_unless(worktree, Changes::can_merge)?;
         let repository = self.sample(worktree)?;
         let mut branches = repository
             .branches
@@ -546,7 +545,7 @@ impl GitBackend for FakeGit {
 
     fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        self.refuse_unless(worktree, Changes::can_stash)?;
         let repository = self.sample(worktree)?;
         let files = self.in_worktree(worktree, |state| Ok(state.set_aside()))?;
         if files.is_empty() {
@@ -577,7 +576,7 @@ impl GitBackend for FakeGit {
         restore: Restore,
     ) -> Result<Restored> {
         trust.allow_write()?;
-        self.refuse_mid_merge(worktree)?;
+        self.refuse_unless(worktree, Changes::can_apply_stash)?;
         let root = self.sample(worktree)?.root;
         let mut stashes = self.stashes.lock().expect("not poisoned");
         let stashes = stashes.entry(root).or_default();

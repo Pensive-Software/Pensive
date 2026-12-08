@@ -7,7 +7,7 @@ use std::{
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
-use model::{Checkout, Desktop, ProjectId, Projects, Work};
+use model::{Changes, Checkout, Desktop, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState, Scope};
 
 use super::{
@@ -66,12 +66,12 @@ impl Query<'_> {
         self.projects.branch(project, worktree)
     }
 
-    /// Whether the worktree this window shows has a merge left to finish.
-    fn merging(&self) -> bool {
+    /// The changes in the worktree this window shows, once they're read.
+    fn changes(&self) -> Option<&Changes> {
         let changes = self
             .shown_worktree()
             .and_then(|it| self.projects.changes(it));
-        changes.is_some_and(|changes| changes.merging.is_some())
+        changes.map(|changes| &**changes)
     }
 
     /// A hint that the keys bound to `action` do `label`, unless nothing binds them.
@@ -618,7 +618,7 @@ fn clone(query: &Query, repo: Repo) -> Results {
 }
 
 fn available_commands(query: &Query) -> Vec<(Listed, Command)> {
-    commands(query.branch(), query.merging(), query.keymap)
+    commands(query.branch(), query.changes(), query.keymap)
 }
 
 /// `entry` showing `keys` at its end, when there are some.

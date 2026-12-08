@@ -4,6 +4,7 @@ mod changes;
 mod checkout;
 mod command;
 mod commit;
+mod conflicts;
 mod create;
 mod files;
 mod find;
@@ -21,7 +22,7 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use model::{
     Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, Repository,
     Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
@@ -201,8 +202,13 @@ impl GitBackend for GitCli {
         merge::abort(&self.writing(worktree, trust)?)
     }
 
+    /// Refused, too, while a merge is left to finish, which Git's stash would drop.
     fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
-        stash::stash(&self.writing(worktree, trust)?, message)
+        let cli = self.writing(worktree, trust)?;
+        if !changes::changes(&cli, 0, None)?.can_stash() {
+            bail!("a merge or a conflict is left to finish");
+        }
+        stash::stash(&cli, message)
     }
 
     fn restore_stash(
@@ -551,7 +557,7 @@ mod tests {
 
         assert_eq!(merge(), Merged::Conflicted);
         let changes = repo.changes();
-        let merging = changes.merging.as_ref().unwrap();
+        let merging = changes.merging().unwrap();
         assert_eq!(merging.from, "side");
         assert_eq!(merging.message, "Merge branch 'side'");
         assert_eq!(changes.conflicted_count(), 1);
@@ -560,7 +566,7 @@ mod tests {
             "merged again with a merge left to finish"
         );
         cli.abort_merge(&path, Trust::Trusted).unwrap();
-        assert_eq!(repo.changes().merging, None);
+        assert_eq!(repo.changes().merging(), None);
         assert_eq!(fs::read_to_string(path.join("a.rs")).unwrap(), "main\n");
 
         assert_eq!(merge(), Merged::Conflicted);
@@ -568,8 +574,35 @@ mod tests {
         repo.set_staged(&[PathBuf::from("a.rs")], true).unwrap();
         cli.commit(&path, Trust::Trusted, "Merge branch 'side'")
             .unwrap();
-        assert_eq!(repo.changes().merging, None);
+        assert_eq!(repo.changes().merging(), None);
         assert_eq!(repo.rev_parse("HEAD^2"), repo.rev_parse("side"));
+    }
+
+    /// Git would stash a merge whose conflicts are all resolved, and drop the merge doing it.
+    #[test]
+    fn a_merge_with_its_conflicts_resolved_is_kept_from_a_stash() {
+        let repo = Repo::new();
+        repo.write("a.rs", "a\n");
+        repo.commit_all("first");
+        repo.run(&["checkout", "-q", "-b", "side"]);
+        repo.write("a.rs", "side\n");
+        repo.commit_all("on side");
+        repo.run(&["checkout", "-q", "main"]);
+        repo.write("a.rs", "main\n");
+        repo.commit_all("on main");
+        let (cli, path) = (GitCli::from_env(), repo.path());
+        assert_eq!(
+            cli.merge(&path, Trust::Trusted, "side").unwrap(),
+            Merged::Conflicted
+        );
+        repo.write("a.rs", "both\n");
+        repo.set_staged(&[PathBuf::from("a.rs")], true).unwrap();
+        assert!(!repo.changes().can_stash());
+        assert!(cli.stash(&path, Trust::Trusted, "Stash").is_err());
+        assert!(
+            repo.changes().merging().is_some(),
+            "the stash dropped the merge"
+        );
     }
 
     #[cfg(unix)]

@@ -23,8 +23,8 @@ use super::{
     },
 };
 use crate::{
-    Base, Changes, Commit, FileChange, FileStatus, Merging, PROJECT_FILE, ProjectId, Staging,
-    Symbol, SymbolKind, Upstream, Version, WorktreeFiles,
+    Base, Changes, Commit, FileChange, FileStatus, InProgress, Merging, PROJECT_FILE, ProjectId,
+    Staging, Symbol, SymbolKind, Upstream, Version, WorktreeFiles,
 };
 
 /// Pensive's: seven uncommitted files, two staged and one partly staged, then two unpushed commits
@@ -117,7 +117,7 @@ impl WorktreeSamples {
             uncommitted: changes(self.uncommitted),
             commits: commits(self.commits),
             earlier: commits(self.earlier),
-            merging,
+            in_progress: merging.map(InProgress::Merge),
             stashes: Vec::new(),
         }
     }
@@ -162,7 +162,7 @@ impl WorktreeSamples {
         if !changed {
             return state;
         }
-        state.merging = self.merging();
+        state.in_progress = self.merging().map(InProgress::Merge);
         for sample in self.uncommitted {
             sample.apply(&mut state);
         }

@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Result, bail};
 use model::{Restore, Restored, Stash};
 
-use crate::command::Runner;
+use crate::{command::Runner, conflicts};
 
 /// Every stash in the repository, newest first.
 pub(crate) fn list(cli: &Runner<'_>) -> Result<Vec<Stash>> {
@@ -63,11 +63,7 @@ pub(crate) fn stash(cli: &Runner<'_>, message: &str) -> Result<()> {
 pub(crate) fn restore(cli: &Runner<'_>, sha: &str, restore: Restore) -> Result<Restored> {
     // Git applies a stash that was dropped, as long as its commit is still around.
     position(cli, sha)?;
-    let unmerged = || {
-        cli.git(&["ls-files", "--unmerged"])
-            .map(|out| !out.is_empty())
-    };
-    let already_unmerged = unmerged()?;
+    let conflicted = conflicts::any(cli)?;
     let status = || cli.git(&["status", "--porcelain=v2", "-z"]);
     let before = status()?;
     // `--index` unstages what's staged on its way to refusing.
@@ -90,7 +86,7 @@ pub(crate) fn restore(cli: &Runner<'_>, sha: &str, restore: Restore) -> Result<R
             }
             Ok(Restored::Clean)
         }
-        Err(_) if !already_unmerged && unmerged()? => Ok(Restored::Conflicted),
+        Err(_) if conflicts::stopped_on(cli, conflicted)? => Ok(Restored::Conflicted),
         Err(error) => Err(error),
     }
 }

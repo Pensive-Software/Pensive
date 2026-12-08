@@ -529,7 +529,7 @@ fn abort_merge_in_the_palette_ends_the_merge(cx: &mut TestAppContext) {
                 .changes(worktree)
                 .cloned()
                 .unwrap();
-            (changes.merging.is_some(), changes.conflicted_count())
+            (changes.merging().is_some(), changes.conflicted_count())
         })
     };
     assert_eq!(merging(cx), (true, 1));
