@@ -9,7 +9,7 @@ use gpui::{
 };
 use theme::{ActiveTheme, ColorRole, Density, Dp, HAIRLINE, Typeset, dp};
 
-use crate::{Callback, Icon, IconName, callback};
+use crate::{Callback, Icon, IconName, Tone, callback};
 
 #[derive(IntoElement)]
 pub struct ListRow {
@@ -19,6 +19,7 @@ pub struct ListRow {
     disclosure: Option<Disclosure>,
     leading: Option<AnyElement>,
     label: SharedString,
+    field: Option<Field>,
     label_color: Option<ColorRole>,
     code: bool,
     muted: bool,
@@ -31,6 +32,12 @@ pub struct ListRow {
     on_click: Option<Callback<usize>>,
     on_disclosure: Option<Callback<()>>,
     on_hover: Option<Callback<bool>>,
+}
+
+/// A field shown in place of the label, outlined in its tone.
+struct Field {
+    field: AnyElement,
+    tone: Tone,
 }
 
 /// What fills the arrow's slot.
@@ -49,6 +56,7 @@ impl ListRow {
             disclosure: None,
             leading: None,
             label: label.into(),
+            field: None,
             label_color: None,
             code: false,
             muted: false,
@@ -103,6 +111,16 @@ impl ListRow {
     /// A mark before the label, such as a status ring or an icon, centered in one step.
     pub fn leading(mut self, leading: impl IntoElement) -> Self {
         self.leading = Some(leading.into_any_element());
+        self
+    }
+
+    /// `field` in an outline in place of the label, such as for naming a new file. A neutral
+    /// `tone` draws the focus outline, and the others say how what was typed went.
+    pub fn field(mut self, field: impl IntoElement, tone: Tone) -> Self {
+        self.field = Some(Field {
+            field: field.into_any_element(),
+            tone,
+        });
         self
     }
 
@@ -287,7 +305,25 @@ impl RenderOnce for ListRow {
                         density.body
                     })
                     .text_color(label_color)
-                    .child(self.label),
+                    .map(|label| match self.field {
+                        Some(Field { field, tone }) => label.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(height - dp(6.))
+                                .px_1p5()
+                                .rounded(density.radius_sm)
+                                .border_1()
+                                .border_color(match tone {
+                                    Tone::Neutral => colors.border_focus,
+                                    tone => tone.outline(colors),
+                                })
+                                .bg(colors.surface_app)
+                                .text_color(colors.text_strong)
+                                .child(field),
+                        ),
+                        None => label.child(self.label),
+                    }),
             )
             .children(
                 self.trailing
@@ -431,8 +467,24 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             .into_any_element(),
                     )],
                 )
+                .section(
+                    "With a field for its name",
+                    [
+                        ("Naming", Tone::Neutral),
+                        ("Hint", Tone::Warning),
+                        ("Refused", Tone::Error),
+                    ]
+                    .map(|(name, tone)| {
+                        let field = ListRow::new(name, "")
+                            .depth(1)
+                            .disclosure_space()
+                            .leading(crate::Icon::new(IconName::File).size(IconSize::Medium))
+                            .field("row.rs", tone);
+                        (name, column(vec![field]))
+                    }),
+                )
                 .into_any_element()
         })
-        .size(960., 980.),
+        .size(960., 1160.),
     ]
 }

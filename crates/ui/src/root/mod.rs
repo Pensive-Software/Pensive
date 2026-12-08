@@ -631,6 +631,12 @@ impl Pensive {
             PaletteEvent::Commit => {
                 self.close_palette_for(window, cx, ProjectView::focus_commit_message)
             }
+            PaletteEvent::NewFile => {
+                self.close_palette(window, cx);
+                if let Some(view) = self.project_view() {
+                    view.update(cx, |view, cx| view.new_file(window, cx));
+                }
+            }
             PaletteEvent::Sync(control) => {
                 self.close_palette_for(window, cx, |view, _, cx| view.sync(control, cx))
             }

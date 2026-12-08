@@ -112,6 +112,17 @@ pub(crate) fn commands(
             (
                 Listed::Tab,
                 command(
+                    IconName::File,
+                    "New file…",
+                    // Ctrl N makes a branch while the palette is open, so it isn't shown here.
+                    None,
+                    "Files",
+                    Action::NewFile,
+                ),
+            ),
+            (
+                Listed::Tab,
+                command(
                     IconName::Archive,
                     "Stash changes",
                     None,
