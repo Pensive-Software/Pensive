@@ -21,7 +21,7 @@ impl Pensive {
             None => {
                 let browser = cx.new(MockBrowser::new);
                 let subscription = cx.subscribe_in(&browser, window, Self::on_mock_browser_event);
-                self.mocks = Some(MockMode::new(browser, subscription, cx));
+                self.mocks = Some(MockMode::new(browser, subscription, window, cx));
                 self.screen.close_palette();
             }
             Some(mode) if mode.shown.is_some() => mode.restore(cx),

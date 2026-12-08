@@ -11,7 +11,7 @@ use gpui::{
 use mock::{Mock, grid};
 use model::Notices;
 use settings::Settings;
-use theme::{ActiveTheme, Density, IconSize, Theme, Typeset, dp};
+use theme::{ActiveTheme, Density, IconSize, Theme, Typeset, WindowTheme, dp};
 
 use crate::{
     key_binding, shortcut::shortcut, smooth_scroll::SmoothScroll, text_editing,
@@ -494,10 +494,10 @@ struct SavedApp {
 }
 
 impl SavedApp {
-    fn new(cx: &mut App) -> Self {
+    fn new(window: &Window, cx: &mut App) -> Self {
         Self {
-            theme: cx.theme().clone(),
-            density: cx.density().clone(),
+            theme: window.theme(cx).clone(),
+            density: window.density(cx).clone(),
             notices: Notices::global(cx),
             settings: cx.default_global::<Settings>().source().to_string(),
         }
@@ -514,11 +514,16 @@ impl SavedApp {
 }
 
 impl MockMode {
-    pub fn new(browser: Entity<MockBrowser>, subscription: Subscription, cx: &mut App) -> Self {
+    pub fn new(
+        browser: Entity<MockBrowser>,
+        subscription: Subscription,
+        window: &Window,
+        cx: &mut App,
+    ) -> Self {
         Self {
             browser,
             shown: None,
-            saved: SavedApp::new(cx),
+            saved: SavedApp::new(window, cx),
             _subscription: subscription,
         }
     }

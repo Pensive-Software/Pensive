@@ -23,7 +23,7 @@ use gpui::{
 use hover::{HOVER_DELAY, HoverState};
 use model::{Document, LinesStamp, Rope, SyntaxViewport};
 use settings::Scope;
-use theme::ActiveTheme;
+use theme::WindowTheme;
 
 pub use definition::OpenDefinition;
 pub(crate) use keys::bind_keys;
@@ -333,7 +333,11 @@ impl Editor {
     /// Text rows that fit in the viewport, for Page Up and Page Down.
     fn page(&self, window: &Window, cx: &App) -> isize {
         let height = self.list.viewport_bounds().size.height;
-        let line_height = cx.density().code.line_height.to_pixels(window.rem_size());
+        let line_height = window
+            .density(cx)
+            .code
+            .line_height
+            .to_pixels(window.rem_size());
         ((height / line_height) as isize - 1).max(1)
     }
 
@@ -563,7 +567,11 @@ impl Editor {
     /// Scrolls the text sideways. The wheel layer glides it up and down.
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_hover(cx);
-        let line_height = cx.density().code.line_height.to_pixels(window.rem_size());
+        let line_height = window
+            .density(cx)
+            .code
+            .line_height
+            .to_pixels(window.rem_size());
         let delta = event.delta.pixel_delta(line_height);
         let sideways = if event.modifiers.shift && delta.x == Pixels::ZERO {
             delta.y
