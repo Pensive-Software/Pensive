@@ -9,7 +9,8 @@ use anyhow::Result;
 use gpui::SharedString;
 
 use crate::{
-    Branch, Changes, FileKey, FileVersions, TomlFile, Trust, Version, Worktree, WorktreeFiles,
+    Branch, Changes, FileKey, FileVersions, RemoteBranch, TomlFile, Trust, Version, Worktree,
+    WorktreeFiles,
 };
 
 /// Calls block, so models run them off the UI thread. Each call that runs Git takes the
@@ -203,10 +204,8 @@ pub struct Repository {
     /// The worktrees that are checked out, the main one first.
     pub worktrees: Vec<Worktree>,
     pub branches: Vec<Branch>,
-    /// The branches fetched from remotes, each named `remote/branch`.
-    pub remote_branches: Vec<Branch>,
-    /// The remotes' names, such as `origin`.
-    pub remotes: Vec<SharedString>,
+    /// The branches fetched from remotes.
+    pub remote_branches: Vec<RemoteBranch>,
     pub identity: Identity,
 }
 
@@ -229,30 +228,22 @@ impl Repository {
         holding.map(|worktree| worktree.path.as_path())
     }
 
-    /// The local branch the remote branch `remote_branch` copies: its name after the remote's.
-    /// A remote's name can have a `/` in it, so the longest that fits wins.
-    pub fn local_name<'a>(&self, remote_branch: &'a str) -> Option<&'a str> {
-        let remotes = self.remotes.iter();
-        let local = remotes.filter_map(|remote| {
-            let rest = remote_branch.strip_prefix(remote.as_ref())?;
-            rest.strip_prefix('/')
-        });
-        local.min_by_key(|local| local.len())
-    }
-
     /// Where new work from the base branch `name` starts: the newest of the local branch and its
     /// copies on `remote`, the upstream's when there is one, and on `origin`, since any of them
     /// may be ahead.
     pub fn base_start(&self, name: &str, remote: Option<&str>) -> Option<SharedString> {
-        let remote = remote.unwrap_or("origin");
-        let copies = [format!("{remote}/{name}"), format!("origin/{name}")];
+        let remotes = [remote.unwrap_or("origin"), "origin"];
         let local = self.branches.iter().filter(|branch| branch.name == name);
-        let remote = self.remote_branches.iter();
-        let copies = remote.filter(|branch| copies.contains(&branch.name.to_string()));
+        let local = local.map(|branch| (branch.last_commit, &branch.name));
+        let copies = self
+            .remote_branches
+            .iter()
+            .filter(|branch| branch.name() == name && remotes.contains(&branch.remote()));
+        let copies = copies.map(|branch| (branch.last_commit, branch.full_name()));
         local
             .chain(copies)
-            .max_by_key(|branch| branch.last_commit)
-            .map(|branch| branch.name.clone())
+            .max_by_key(|(last_commit, _)| *last_commit)
+            .map(|(_, name)| name.clone())
     }
 
     /// Where a new worktree for `branch` goes: in `parent`, or else in a folder beside the
@@ -351,33 +342,31 @@ mod tests {
 
     #[test]
     fn new_work_on_the_base_starts_from_its_newest_copy() {
+        let at =
+            |seconds| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
         let branch = |name: &str, seconds| Branch {
             name: name.to_string().into(),
-            last_commit: std::time::SystemTime::UNIX_EPOCH
-                + std::time::Duration::from_secs(seconds),
+            last_commit: at(seconds),
         };
+        let remote = |remote, seconds| RemoteBranch::new(remote, "main", at(seconds));
         let repository = Repository {
             branches: vec![branch("main", 20), branch("dev", 10)],
-            remote_branches: vec![branch("origin/main", 30), branch("fork/main", 40)],
+            remote_branches: vec![
+                remote("origin", 30),
+                remote("fork", 40),
+                remote("team/mirror", 50),
+            ],
             ..Repository::default()
         };
         let start = |name, remote| repository.base_start(name, remote);
         assert_eq!(start("main", None).as_deref(), Some("origin/main"));
         assert_eq!(start("main", Some("fork")).as_deref(), Some("fork/main"));
+        assert_eq!(
+            start("main", Some("team/mirror")).as_deref(),
+            Some("team/mirror/main")
+        );
         assert_eq!(start("dev", None).as_deref(), Some("dev"));
         assert_eq!(start("gone", None), None);
-    }
-
-    #[test]
-    fn a_remote_branch_copies_the_branch_named_after_its_remote() {
-        let repository = Repository {
-            remotes: vec!["origin".into(), "team".into(), "team/ui".into()],
-            ..Repository::default()
-        };
-        assert_eq!(repository.local_name("origin/fix/crash"), Some("fix/crash"));
-        assert_eq!(repository.local_name("team/ui/fix"), Some("fix"));
-        assert_eq!(repository.local_name("team/fix"), Some("fix"));
-        assert_eq!(repository.local_name("gone/fix"), None);
     }
 
     #[test]

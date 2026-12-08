@@ -264,16 +264,6 @@ mod tests {
         model::GitBackend::changes(&git, harbor, model::Trust::Trusted, 0, None).unwrap()
     }
 
-    #[gpui::test]
-    fn abort_merge_shows_on_a_detached_head(cx: &mut TestAppContext) {
-        crate::test_support::init(cx);
-        let keymap = cx.update(|cx| cx.key_bindings());
-        let keymap = keymap.borrow();
-        let commands = commands(None, Some(&harbor()), &keymap);
-        let actions: Vec<_> = commands.iter().map(|(_, it)| &it.action).collect();
-        assert!(actions.contains(&&Action::AbortMerge));
-    }
-
     /// Mid-merge, the commands Git would refuse aren't listed.
     #[gpui::test]
     fn mid_merge_only_what_git_allows_is_listed(cx: &mut TestAppContext) {

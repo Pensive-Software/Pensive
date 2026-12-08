@@ -4,34 +4,32 @@
 use std::ops::Range;
 
 use gpui::SharedString;
-use model::{Branch, Project, ProjectId};
+use model::{Project, ProjectId};
 
 use super::{
     Action, Confirm,
-    items::{Candidate, branch_entry, rank},
+    items::{Candidate, ListedBranch, branch_entry, rank},
     results::{Item, Query, Results, Section, section},
 };
 
 /// A branch to merge in.
 pub(super) struct MergeFrom<'a> {
     project: ProjectId,
-    branch: &'a Branch,
-    remote: bool,
+    branch: ListedBranch<'a>,
 }
 
 impl MergeFrom<'_> {
     pub fn label(&self) -> &str {
-        &self.branch.name
+        self.branch.label()
     }
 
     pub fn item(self, query: &Query, matches: Vec<Range<usize>>) -> Item {
-        let entry = branch_entry(query, self.branch, self.remote, matches)
-            .hints(query.hint(&Confirm, "Merge"));
+        let entry = branch_entry(query, self.branch, matches).hints(query.hint(&Confirm, "Merge"));
         Item {
             entry,
             action: Action::Merge {
                 project: self.project,
-                branch: self.branch.name.clone(),
+                branch: self.branch.label().clone(),
             },
             secondary: Action::None,
             narrow: None,
@@ -39,27 +37,29 @@ impl MergeFrom<'_> {
     }
 }
 
-pub(super) fn results(query: &Query) -> Results {
+pub(super) fn results<'a>(query: &Query<'a>) -> Results {
     let Some(project) = query.current().and_then(|id| query.projects.project(id)) else {
         return Results::default();
     };
     let into = query.branch();
-    let from = |branches: &[Branch], remote| {
-        let branches = branches.iter().filter(|branch| Some(&branch.name) != into);
-        let candidates = branches.map(|branch| {
+    let from = |branches: Vec<ListedBranch<'a>>| {
+        let candidates = branches.into_iter().map(|branch| {
             Candidate::MergeFrom(MergeFrom {
                 project: project.id,
                 branch,
-                remote,
             })
         });
         rank(query, candidates)
     };
+    let repository = &project.repository;
+    let local = repository.branches.iter();
+    let local = local.filter(|branch| Some(&branch.name) != into);
+    let remote = repository.remote_branches.iter();
     let mut sections: Vec<Section> = [
-        section("Branches", from(&project.repository.branches, false)),
+        section("Branches", from(local.map(ListedBranch::Local).collect())),
         section(
             "Remote branches",
-            from(&project.repository.remote_branches, true),
+            from(remote.map(ListedBranch::Remote).collect()),
         ),
     ]
     .into_iter()
