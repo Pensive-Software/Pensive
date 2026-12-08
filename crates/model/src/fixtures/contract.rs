@@ -206,14 +206,19 @@ fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
     }
 }
 
+/// Uses a folder of its own, since a worktree's root can already hold `.toml` files, such as the
+/// pensive sample's `Cargo.toml`.
 fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, worktree: &Path) {
-    let listed = |folder: &str| backend.toml_files(worktree, Path::new(folder)).unwrap();
-    assert_eq!(listed("no-such-folder"), []);
+    let folder = Path::new("contract-toml");
+    let listed = |folder: &Path| backend.toml_files(worktree, folder).unwrap();
+    assert_eq!(listed(folder), []);
     for text in ["b = 1\n", "a = 2\n"] {
         for file in ["listed.toml", "listed.txt"] {
-            backend.write_file(worktree, Path::new(file), text).unwrap();
+            backend
+                .write_file(worktree, &folder.join(file), text)
+                .unwrap();
         }
-        assert_eq!(listed(""), [TomlFile::new("listed", text)]);
+        assert_eq!(listed(folder), [TomlFile::new("listed", text)]);
     }
 }
 
