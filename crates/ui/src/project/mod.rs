@@ -41,7 +41,7 @@ use self::{changes_panel::ChangesPanel, files_panel::FilesPanel};
 use crate::{
     PANEL, clear_after,
     control_notice::ControlNotice,
-    editor::{Editor, OpenDefinition},
+    editor::{Editor, Mode, OpenDefinition},
     key_binding,
     rail_gear::{GearClicked, rail_gear},
     text_input::TextInput,
@@ -462,11 +462,28 @@ impl ProjectView {
         }
     }
 
-    /// Shows the selected file in `mode`, as its switcher does.
-    #[cfg(feature = "mocks")]
-    pub fn set_editor_mode(&mut self, mode: crate::editor::Mode, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |editor, cx| editor.set_mode(mode, cx));
+    /// Picks how the shown panel shows files, as the mode switcher does. The other panel keeps
+    /// its own mode.
+    fn set_editor_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        *self.panel_editor_mode() = mode;
+        self.show_panel_editor_mode(cx);
+    }
+
+    fn panel_editor_mode(&mut self) -> &mut Mode {
+        match self.panel {
+            Panel::Files => &mut self.files_panel.editor_mode,
+            // Pull requests is never the shown panel yet.
+            Panel::Changes | Panel::PullRequests => &mut self.changes_panel.editor_mode,
+        }
+    }
+
+    fn show_panel_editor_mode(&mut self, cx: &mut Context<Self>) {
+        let mode = *self.panel_editor_mode();
+        self.editor.update(cx, |editor, cx| {
+            if editor.mode() != mode {
+                editor.set_mode(mode, cx)
+            }
+        });
     }
 
     /// Focuses the editor and types `text` at the start of the selected file once it's open.
@@ -950,6 +967,7 @@ impl ProjectView {
                     self.files_panel.menu = None;
                 }
                 self.panel = panel;
+                self.show_panel_editor_mode(cx);
                 cx.notify();
             }
             Panel::PullRequests => self.use_control(Control::Panel(panel), cx),
@@ -1344,6 +1362,59 @@ mod tests {
             });
         }
         assert_eq!(width(cx), PANEL);
+    }
+
+    fn editor_mode(view: &Entity<ProjectView>, cx: &mut VisualTestContext) -> Mode {
+        view.read_with(cx, |view, cx| view.editor.read(cx).mode())
+    }
+
+    fn open_from_files(view: &Entity<ProjectView>, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| {
+            view.show_panel(Panel::Files, cx);
+            view.open_file(fixtures::LANGUAGE_SAMPLE.into(), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_file_opened_from_the_files_panel_shows_whole(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = project_window(cx).await;
+        open_from_files(&view, cx);
+        view.read_with(cx, |view, cx| {
+            let document = view.editor.read(cx).document().expect("the file opened");
+            assert_eq!(
+                document.read(cx).key().path,
+                Path::new(fixtures::LANGUAGE_SAMPLE)
+            );
+        });
+        assert_eq!(editor_mode(&view, cx), Mode::File);
+    }
+
+    #[gpui::test]
+    async fn a_file_opened_from_the_changes_panel_shows_its_changes(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = project_window(cx).await;
+        open_from_files(&view, cx);
+        view.update(cx, |view, cx| {
+            view.show_panel(Panel::Changes, cx);
+            view.select_first(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(editor_mode(&view, cx), Mode::Changes);
+    }
+
+    #[gpui::test]
+    async fn each_panel_keeps_the_mode_picked_in_it(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = project_window(cx).await;
+        open_from_files(&view, cx);
+        view.update(cx, |view, cx| view.set_editor_mode(Mode::Plain, cx));
+        view.update(cx, |view, cx| view.show_panel(Panel::Changes, cx));
+        assert_eq!(editor_mode(&view, cx), Mode::Changes);
+
+        view.update(cx, |view, cx| view.set_editor_mode(Mode::File, cx));
+        view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
+        assert_eq!(editor_mode(&view, cx), Mode::Plain);
+        view.update(cx, |view, cx| view.show_panel(Panel::Changes, cx));
+        assert_eq!(editor_mode(&view, cx), Mode::File);
     }
 
     #[gpui::test]

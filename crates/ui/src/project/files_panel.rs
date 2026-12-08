@@ -29,6 +29,7 @@ use super::{
     tree_menu::TreeMenu,
 };
 use crate::{
+    editor::Mode,
     shortcut::shortcut,
     smooth_scroll::SmoothScroll,
     text_input::{Changed, TextInput},
@@ -46,6 +47,9 @@ pub(super) struct FilesPanel {
     pub new_file: Option<NewFileRow>,
     /// The right-click menu, while it's open.
     pub menu: Option<TreeMenu>,
+    /// How the editor shows files while this panel is shown: whole, until another mode is picked
+    /// here.
+    pub editor_mode: Mode,
     /// Draws the panel again as the filter is typed in.
     _filtered: Subscription,
 }
@@ -65,6 +69,7 @@ impl FilesPanel {
             tree: FileTree::default(),
             new_file: None,
             menu: None,
+            editor_mode: Mode::File,
         }
     }
 

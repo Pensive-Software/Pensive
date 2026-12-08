@@ -20,8 +20,8 @@ use super::{
     files::{FileRow, file_rows},
 };
 use crate::{
-    list_splice::splice_keyed, shortcut::shortcut, smooth_scroll::SmoothScroll, view_callback,
-    view_callback_with,
+    editor::Mode, list_splice::splice_keyed, shortcut::shortcut, smooth_scroll::SmoothScroll,
+    view_callback, view_callback_with,
 };
 
 /// How far past the panel the timeline lays out rows, so scrolling doesn't show gaps.
@@ -44,6 +44,9 @@ pub(super) struct ChangesPanel {
     /// Files whose symbols are hidden in the symbol layout.
     folded: Vec<FileKey>,
     timeline: Timeline,
+    /// How the editor shows files while this panel is shown: their changes, until another mode
+    /// is picked here.
+    pub editor_mode: Mode,
 }
 
 impl ChangesPanel {
@@ -63,6 +66,7 @@ impl ChangesPanel {
             hovered_commit: None,
             folded: Vec::new(),
             timeline: Timeline::new(),
+            editor_mode: Mode::Changes,
         }
     }
 
