@@ -256,17 +256,13 @@ impl FakeWorktree {
     }
 
     /// Puts each conflicted file back as HEAD has it, and ends the merge.
-    pub fn abort_merge(&mut self) -> Result<()> {
-        let Some(InProgress::Merge(_)) = self.in_progress else {
-            bail!("there is no merge to abort (MERGE_HEAD missing)");
-        };
+    pub fn abort_merge(&mut self) {
         for path in std::mem::take(&mut self.conflicts) {
             let committed = self.head.get(&path).cloned();
             set(&mut self.index, &path, committed.clone());
             set(&mut self.disk, &path, committed);
         }
         self.in_progress = None;
-        Ok(())
     }
 
     /// Every changed file, untracked ones too, with what the index and the disk had, leaving each

@@ -7,6 +7,7 @@ mod fake_config;
 mod fake_git;
 mod fake_language_server;
 mod fake_recent;
+pub mod states;
 
 pub use changes::changes;
 pub use fake_config::FakeConfig;
