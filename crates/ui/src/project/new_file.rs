@@ -43,17 +43,27 @@ pub(super) struct NewFileRow {
 }
 
 impl ProjectView {
-    /// Shows the Files panel with a row to name a new file in, in the open file's folder, or at
-    /// the root when no file is open, its folder isn't in the tree or the files aren't listed yet.
+    /// Starts naming a new file in the open file's folder, or at the root when no file is open.
     pub(crate) fn new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A row already open would otherwise cancel the new one as its field loses focus.
-        self.files_panel.new_file = None;
-        self.show_panel(Panel::Files, cx);
         let folder = self
             .selected_uncommitted()
             .and_then(Path::parent)
             .map(Path::to_path_buf)
             .unwrap_or_default();
+        self.new_file_in(folder, window, cx);
+    }
+
+    /// Shows the Files panel with a row to name a new file in `folder`, relative to the root, or
+    /// at the root when the tree doesn't show `folder` or the files aren't listed yet.
+    pub(super) fn new_file_in(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A row already open would otherwise cancel the new one as its field loses focus.
+        self.files_panel.new_file = None;
+        self.show_panel(Panel::Files, cx);
         let files = self.files(cx);
         let folder = self.files_panel.reveal_folder(folder, files.as_deref(), cx);
         let input = cx.new(TextInput::new);
@@ -166,6 +176,8 @@ impl ProjectView {
                     .disclosure_space()
                     .leading(FileIcon::file(&name).mono(icons == FileIcons::Mono))
             })
+            // Not the menu for the space under the rows, which a right click would otherwise reach.
+            .on_secondary_click(|_, _, _| {})
             .when_some(self.notice_on(Control::NewFile), |field, notice| {
                 field.below(notices::tooltip(notice))
             });

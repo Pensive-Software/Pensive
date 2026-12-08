@@ -14,6 +14,7 @@ mod new_file;
 mod side_panel;
 mod stash;
 mod tree;
+mod tree_menu;
 pub(crate) mod worktree_folder;
 
 use std::{
@@ -66,6 +67,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-p", FilterFiles, Some(CONTEXT), cx),
     ]);
     new_file::bind_keys(cx);
+    tree_menu::bind_keys(cx);
 }
 
 /// How the Changes panel lays out files, for the uncommitted work and any commit that's open.
@@ -816,6 +818,9 @@ impl ProjectView {
     pub fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         match panel {
             Panel::Changes | Panel::Files => {
+                if panel != Panel::Files {
+                    self.files_panel.menu = None;
+                }
                 self.panel = panel;
                 cx.notify();
             }
@@ -910,7 +915,7 @@ impl Render for ProjectView {
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext,
+        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext,
         VisualTestContext, point,
     };
     use model::{
@@ -1290,6 +1295,80 @@ mod tests {
         });
         let kept = git.read_file(Path::new(PENSIVE_ROOT), &unlisted).unwrap();
         assert_eq!(kept, model::Version::Text("kept\n".into()));
+    }
+
+    #[gpui::test]
+    async fn the_tree_menu_names_a_new_file_in_the_folder_clicked_or_beside_the_file(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, _, _, cx) = project_window(cx).await;
+        for (path, folder, expected) in [
+            ("crates/theme/src", true, "crates/theme/src"),
+            ("crates/theme/src/colors.rs", false, "crates/theme/src"),
+        ] {
+            view.update_in(cx, |view, window, cx| {
+                view.open_tree_menu(path.into(), folder, Point::default(), window, cx);
+                view.pick(0, window, cx);
+            });
+            assert_eq!(
+                new_file_folder(&view, cx),
+                Some(expected.into()),
+                "from {path}"
+            );
+        }
+    }
+
+    /// Right-clicks down the Files panel until a row opens the menu on itself, and returns its
+    /// path. The space under the rows opens it on the root, which is closed and passed over.
+    fn right_click_a_row(view: &Entity<ProjectView>, cx: &mut VisualTestContext) -> PathBuf {
+        let rem = cx.update(|window, _| window.rem_size());
+        let at = |y: f32| point(theme::dp(120.).to_pixels(rem), theme::dp(y).to_pixels(rem));
+        (0..100)
+            .find_map(|step| {
+                let position = at(step as f32 * 8.);
+                cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+                cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+                cx.run_until_parked();
+                let path = view.read_with(cx, |view, _| {
+                    view.files_panel.menu.as_ref().map(|menu| menu.path.clone())
+                });
+                view.update_in(cx, |view, window, cx| {
+                    if path
+                        .as_ref()
+                        .is_some_and(|path| path.as_os_str().is_empty())
+                    {
+                        view.close_tree_menu(window, cx)
+                    }
+                });
+                path.filter(|path| !path.as_os_str().is_empty())
+            })
+            .expect("no row opened the menu")
+    }
+
+    #[gpui::test]
+    async fn escape_closes_a_menu_opened_over_the_naming_row_and_gives_back_the_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, _, _, cx) = project_window(cx).await;
+        // An inactive window reports no change of focus, so the field would never lose it.
+        cx.update(|window, _| window.activate_window());
+        view.update_in(cx, |view, window, cx| window.focus(&view.focus_handle, cx));
+        cx.simulate_keystrokes(&crate::test_support::secondary("n"));
+        assert!(new_file_folder(&view, cx).is_some());
+
+        right_click_a_row(&view, cx);
+        assert_eq!(new_file_folder(&view, cx), None, "the row kept its field");
+        cx.simulate_keystrokes("escape");
+        view.update_in(cx, |view, window, cx| {
+            assert!(view.files_panel.menu.is_none(), "Escape left the menu open");
+            assert!(view.focus_handle(cx).is_focused(window));
+        });
+
+        let path = right_click_a_row(&view, cx);
+        view.update_in(cx, |view, window, cx| view.pick(1, window, cx));
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(path.display().to_string()));
+        view.read_with(cx, |view, _| assert!(view.files_panel.menu.is_none()));
     }
 
     #[gpui::test]

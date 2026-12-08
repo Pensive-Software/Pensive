@@ -177,7 +177,7 @@ impl RenderOnce for RunButton {
                 .into_any_element(),
             );
             let close = opened.clone();
-            menu(rows, move |cx| close.write(cx, false), cx)
+            menu(rows, move |_, cx| close.write(cx, false), cx)
         });
         let theme = cx.theme();
         let colors = &theme.colors;

@@ -5,7 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, HoverListenerMode, SharedString, Window, deferred, div, prelude::*,
+    AnyElement, App, ElementId, HoverListenerMode, MouseButton, Pixels, Point, SharedString,
+    Window, deferred, div, prelude::*,
 };
 use theme::{ActiveTheme, ColorRole, Density, Dp, HAIRLINE, Typeset, dp};
 
@@ -30,6 +31,7 @@ pub struct ListRow {
     selected: bool,
     hovered: bool,
     on_click: Option<Callback<usize>>,
+    on_secondary_click: Option<Callback<Point<Pixels>>>,
     on_disclosure: Option<Callback<()>>,
     on_hover: Option<Callback<bool>>,
 }
@@ -67,6 +69,7 @@ impl ListRow {
             selected: false,
             hovered: false,
             on_click: None,
+            on_secondary_click: None,
             on_disclosure: None,
             on_hover: None,
         }
@@ -179,6 +182,16 @@ impl ListRow {
     /// Called with the click count, so a view can act on the second click.
     pub fn on_click(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called with the pointer's place in the window when the row is right-clicked, such as to
+    /// open a context menu there.
+    pub fn on_secondary_click(
+        mut self,
+        handler: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_secondary_click = Some(Rc::new(handler));
         self
     }
 
@@ -341,6 +354,12 @@ impl RenderOnce for ListRow {
                 row.on_click(move |event, window, cx| {
                     cx.stop_propagation();
                     handler(event.click_count(), window, cx)
+                })
+            })
+            .when_some(self.on_secondary_click, |row, handler| {
+                row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    cx.stop_propagation();
+                    handler(event.position, window, cx)
                 })
             })
             .when_some(self.on_hover, |row, handler| {
