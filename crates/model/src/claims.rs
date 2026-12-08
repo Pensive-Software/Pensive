@@ -1,5 +1,11 @@
 //! Claims that controls on screen hold on the failures they'd show, so a failure one of them
 //! shows doesn't also toast.
+//!
+//! A claim says someone is looking at the control. One the user can come back to later, such as
+//! a Git button or a title bar, claims while it's drawn in the active window, from one frame to
+//! the next. A control whose call answers at once, such as creating a file or opening
+//! `settings.toml`, may instead claim until the call answers, for as long as it's there: the
+//! user clicked it a moment ago and is still looking at that window.
 
 use std::{
     cell::RefCell,

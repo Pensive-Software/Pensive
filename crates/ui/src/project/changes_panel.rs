@@ -47,6 +47,13 @@ pub(super) struct ChangesPanel {
 }
 
 impl ChangesPanel {
+    /// Scrolls the timeline to its last row, as the wheel would.
+    #[cfg(test)]
+    pub(super) fn scroll_timeline_to_end(&self) {
+        let list = &self.timeline.list;
+        list.scroll_to_reveal_item(list.item_count().saturating_sub(1));
+    }
+
     pub(super) fn new() -> Self {
         Self {
             layout: FileLayout::List,
@@ -519,6 +526,7 @@ impl ProjectView {
             .map_or(0, |upstream| upstream.behind);
         let ahead = changes.ahead_of_upstream();
         div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -592,6 +600,7 @@ impl ProjectView {
                     )
                 },
             )
+            .children(self.header_tooltip())
     }
 
     fn on_sync(

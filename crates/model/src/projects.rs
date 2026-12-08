@@ -184,8 +184,8 @@ pub struct Projects {
     writes: Queue,
     /// Work started for a view, which runs to the end even if the view goes.
     running: HashSet<Operation>,
-    /// Held by each window's title bar while it shows how clones and new repositories went.
-    made_claims: Claims,
+    /// Held by the window title bars that show how clones and new repositories went.
+    made_claims: Claims<operations::Made>,
     /// Held by the controls on screen that show how Git work in a worktree went.
     git_claims: Claims<(PathBuf, GitWork)>,
     /// The projects remembered for the next launch, once [`Self::launch`] gives a backend.

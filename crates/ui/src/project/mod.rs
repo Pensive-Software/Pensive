@@ -26,8 +26,8 @@ use std::{
 
 use components::{Button, IconName, Rail, RailItem};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Task, Window, actions, deferred, div, prelude::*,
+    Anchor, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    SharedString, Subscription, Task, Window, actions, anchored, deferred, div, prelude::*,
 };
 use model::{
     Changes, Checkout, Claim, FileChange, FileKey, Finished, GitWork, Load, Merged, Notice,
@@ -162,27 +162,28 @@ impl Control {
         }
     }
 
+    /// Whether it's in the Changes header, whose tooltip shows under the header's right edge.
+    fn in_header(self) -> bool {
+        matches!(self, Control::Fetch | Control::Pull | Control::Push)
+    }
+
     /// The Git work it starts, for a control that runs Git.
     fn work(self) -> Option<GitWork> {
-        match self {
-            Control::Fetch => Some(GitWork::Fetch),
-            Control::Pull => Some(GitWork::Pull),
-            Control::Push => Some(GitWork::Push),
-            Control::Commit => Some(GitWork::Commit),
-            Control::Stash => Some(GitWork::Stash),
-            Control::Stashed(StashVerb::Pop) => Some(GitWork::PopStash),
-            Control::Stashed(StashVerb::Apply) => Some(GitWork::ApplyStash),
-            Control::Stashed(StashVerb::Drop) => Some(GitWork::DropStash),
-            Control::NewFile | Control::Panel(_) => None,
-        }
+        GitWork::ALL
+            .into_iter()
+            .find(|&work| Control::starting(work) == self)
     }
 
     /// The Git work whose results it shows. The Stashed row's button shows any stash's.
     fn shows(self) -> Vec<GitWork> {
-        match self {
-            Control::Stashed(_) => vec![GitWork::PopStash, GitWork::ApplyStash, GitWork::DropStash],
-            control => control.work().into_iter().collect(),
-        }
+        let shows = |work| match (Control::starting(work), self) {
+            (Control::Stashed(_), Control::Stashed(_)) => true,
+            (starting, control) => starting == control,
+        };
+        GitWork::ALL
+            .into_iter()
+            .filter(|&work| shows(work))
+            .collect()
     }
 
     /// The control that starts `work`.
@@ -654,16 +655,20 @@ impl ProjectView {
         rest: impl Into<SharedString>,
     ) -> Button {
         let severity = self.notice.on(control).map(|notice| notice.severity);
+        // Only the failure whose tooltip shows says so, so two fit side by side.
         let label: SharedString = match (severity, control.work()) {
             (Some(Severity::Success), Some(work)) => work.done().into(),
-            (Some(Severity::Error), Some(work)) => work.failed().into(),
+            (Some(Severity::Error), Some(work)) if self.notice.says_why(control) => {
+                work.failed().into()
+            }
             _ => rest.into(),
         };
         Button::new(id, label).outcome(self.notice.tone(control))
     }
 
-    /// `control` with its notice in a tooltip, right-aligned to it: below in the header, above at
-    /// the bottom of the panel. Drawing it claims the results it shows.
+    /// `control` with its notice in a tooltip, right-aligned above it at the foot of the panel or
+    /// beside it in a row. The header's controls share [`Self::header_tooltip`]. Drawing it
+    /// claims the results it shows.
     pub(super) fn with_notice(
         &self,
         control: Control,
@@ -678,7 +683,10 @@ impl ProjectView {
                 .map(|work| projects.claim(&self.worktree, work));
             self.claims.borrow_mut().extend(claims);
         }
-        let notice = self.notice.tooltip(control);
+        let notice = self
+            .notice
+            .tooltip(control)
+            .filter(|_| !control.in_header());
         div()
             .id(SharedString::from(format!("notice-{control:?}")))
             .relative()
@@ -700,6 +708,26 @@ impl ProjectView {
                     })
                     .child(deferred(tooltip).priority(1))
             }))
+    }
+
+    /// The tooltip of the header control that says why, under the header's right edge, so it
+    /// stays in the panel however tight the header is.
+    pub(super) fn header_tooltip(&self) -> Option<impl IntoElement + use<>> {
+        let says_why = |control: Control| control.in_header() && self.notice.says_why(control);
+        let (control, _) = self.notice.newest(says_why)?;
+        let tooltip = self.notice.tooltip(control)?;
+        Some(
+            div().absolute().right_2().top_full().mt_1().child(
+                // A tooltip wider than the panel reaches over the rail, but never past the window.
+                deferred(
+                    anchored()
+                        .anchor(Anchor::TopRight)
+                        .snap_to_window()
+                        .child(tooltip),
+                )
+                .priority(1),
+            ),
+        )
     }
 
     /// Commits what's staged with the message typed, then clears the message. With nothing
@@ -1024,7 +1052,7 @@ mod tests {
     };
     use model::{
         GitBackend, Trust,
-        fixtures::{self, FailingRead, FakeGit, PENSIVE, PENSIVE_ROOT},
+        fixtures::{self, FailingRead, FakeGit, PENSIVE, PENSIVE_ROOT, RefusedWrite},
     };
 
     use super::*;
@@ -1052,28 +1080,14 @@ mod tests {
         Arc<FakeGit>,
         &mut VisualTestContext,
     ) {
-        project_window_at(git, PENSIVE_ROOT, cx).await
-    }
-
-    /// [`project_window_on`] showing the sample at `root`.
-    async fn project_window_at<'a>(
-        git: FakeGit,
-        root: &str,
-        cx: &'a mut TestAppContext,
-    ) -> (
-        Entity<ProjectView>,
-        Entity<Projects>,
-        Arc<FakeGit>,
-        &'a mut VisualTestContext,
-    ) {
         crate::test_support::init(cx);
         let git = Arc::new(git);
         // Trusted, so the tests can stage, commit and push.
         let projects = cx.new(|_| fixtures::trusting(git.clone()));
-        let open = projects.update(cx, |projects, cx| projects.open(root.into(), cx));
+        let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
         let project = open.await.unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            ProjectView::new(projects.clone(), project, root.into(), window, cx)
+            ProjectView::new(projects.clone(), project, PENSIVE_ROOT.into(), window, cx)
         });
         cx.run_until_parked();
         (view, projects, git, cx)
@@ -1232,19 +1246,11 @@ mod tests {
     }
 
     #[test]
-    fn each_git_work_is_started_by_the_control_that_shows_it() {
-        let every = [
-            GitWork::Fetch,
-            GitWork::Pull,
-            GitWork::Push,
-            GitWork::Commit,
-            GitWork::Stash,
-            GitWork::PopStash,
-            GitWork::ApplyStash,
-            GitWork::DropStash,
-        ];
-        for work in every {
-            assert_eq!(Control::starting(work).work(), Some(work));
+    fn each_git_work_is_started_and_shown_by_one_control() {
+        for work in GitWork::ALL {
+            let control = Control::starting(work);
+            assert_eq!(control.work(), Some(work));
+            assert!(control.shows().contains(&work));
         }
     }
 
@@ -1545,96 +1551,141 @@ mod tests {
         })
     }
 
-    const HARBOR_ROOT: &str = "~/code/harbor";
-
-    /// The harbor sample, which is behind its upstream, so Pull shows, but has a merge left to
-    /// finish, so Git refuses to pull.
-    async fn harbor_window(
+    /// The pensive sample, in which Git refuses `write`.
+    async fn refusing(
+        write: RefusedWrite,
         cx: &mut TestAppContext,
     ) -> (Entity<ProjectView>, &mut VisualTestContext) {
-        let (view, _, _, cx) = project_window_at(FakeGit::default(), HARBOR_ROOT, cx).await;
+        let git = FakeGit::default();
+        git.refuse_writes(Some(write));
+        let (view, _, _, cx) = project_window_on(git, cx).await;
         (view, cx)
     }
 
-    /// Pulls in harbor, which Git refuses.
-    fn refused_pull(view: &Entity<ProjectView>, cx: &mut VisualTestContext) {
-        view.update(cx, |view, cx| view.sync(Control::Pull, cx));
+    /// Starts Git work with `start` and waits for its answer.
+    fn answer(
+        view: &Entity<ProjectView>,
+        cx: &mut VisualTestContext,
+        start: impl FnOnce(&mut ProjectView, &mut Context<ProjectView>),
+    ) {
+        view.update(cx, start);
         cx.run_until_parked();
+    }
+
+    fn push(view: &mut ProjectView, cx: &mut Context<ProjectView>) {
+        view.sync(Control::Push, cx)
+    }
+
+    fn claims(view: &Entity<ProjectView>, cx: &mut VisualTestContext) -> usize {
+        view.read_with(cx, |view, _| view.claims.borrow().len())
     }
 
     #[gpui::test]
     async fn an_active_window_claims_the_changes_panels_controls_it_draws(cx: &mut TestAppContext) {
         let (view, _, _, cx) = project_window(cx).await;
-        let claims =
-            |cx: &mut VisualTestContext| view.read_with(cx, |it, _| it.claims.borrow().len());
         view.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        assert_eq!(claims(cx), 0, "the window isn't active");
+        assert_eq!(claims(&view, cx), 0, "the window isn't active");
 
         activate(&view, cx);
         // Fetch, Pull and Push in the header, Commit at the foot, and Stash on the Uncommitted
         // row, which the list draws as it lays out.
-        assert_eq!(claims(cx), 5);
+        assert_eq!(claims(&view, cx), 5);
         view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
         cx.run_until_parked();
-        assert_eq!(claims(cx), 0);
+        assert_eq!(claims(&view, cx), 0);
     }
 
     #[gpui::test]
-    async fn a_refused_pull_says_why_on_its_button(cx: &mut TestAppContext) {
-        let (view, cx) = harbor_window(cx).await;
+    async fn a_refused_push_says_why_on_its_button(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
         activate(&view, cx);
 
-        refused_pull(&view, cx);
+        answer(&view, cx, push);
         view.read_with(cx, |view, cx| {
-            let notice = view.notice.on(Control::Pull).unwrap();
-            assert_eq!(notice.title, "Couldn't pull");
-            assert!(!view.is_running(Control::Pull, cx));
+            let notice = view.notice.on(Control::Push).unwrap();
+            assert_eq!(notice.title, "Couldn't push");
+            assert!(!view.is_running(Control::Push, cx));
         });
         // The button already says why, so the failure goes to the badge without a toast.
         assert_eq!(toasts_and_errors(cx), (0, 1));
     }
 
     #[gpui::test]
-    async fn a_refused_pull_in_an_inactive_window_toasts(cx: &mut TestAppContext) {
-        let (view, cx) = harbor_window(cx).await;
+    async fn a_refused_push_in_a_window_never_active_toasts(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
         view.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
 
-        refused_pull(&view, cx);
-        let shown = view.read_with(cx, |view, _| view.notice.on(Control::Pull).cloned());
-        assert_eq!(shown.unwrap().title, "Couldn't pull");
+        answer(&view, cx, push);
+        let shown = view.read_with(cx, |view, _| view.notice.on(Control::Push).cloned());
+        assert_eq!(shown.unwrap().title, "Couldn't push");
         assert_eq!(toasts_and_errors(cx), (1, 1));
     }
 
     #[gpui::test]
-    async fn a_refused_pull_from_the_palette_with_the_files_panel_open_toasts(
+    async fn a_window_that_loses_focus_lets_go_of_its_claims(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
+        activate(&view, cx);
+        assert!(claims(&view, cx) > 0);
+
+        cx.deactivate_window();
+        cx.run_until_parked();
+        assert_eq!(claims(&view, cx), 0);
+        answer(&view, cx, push);
+        assert_eq!(toasts_and_errors(cx), (1, 1));
+    }
+
+    #[gpui::test]
+    async fn a_refused_push_from_the_palette_with_the_files_panel_open_toasts(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = harbor_window(cx).await;
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
         view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
         activate(&view, cx);
 
-        refused_pull(&view, cx);
+        answer(&view, cx, push);
         assert_eq!(toasts_and_errors(cx), (1, 1));
     }
 
     #[gpui::test]
-    async fn a_refused_pull_and_a_fetch_just_after_both_show(cx: &mut TestAppContext) {
-        let (view, cx) = harbor_window(cx).await;
+    async fn a_refused_push_and_a_fetch_just_after_both_show(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Push, cx).await;
         activate(&view, cx);
 
-        refused_pull(&view, cx);
+        answer(&view, cx, push);
         cx.executor().advance_clock(Duration::from_millis(200));
-        view.update(cx, |view, cx| view.sync(Control::Fetch, cx));
-        cx.run_until_parked();
+        answer(&view, cx, |view, cx| view.sync(Control::Fetch, cx));
         view.read_with(cx, |view, _| {
             assert_eq!(
-                view.notice.on(Control::Pull).unwrap().title,
-                "Couldn't pull"
+                view.notice.on(Control::Push).unwrap().title,
+                "Couldn't push"
             );
             assert_eq!(view.notice.on(Control::Fetch).unwrap().title, "Fetched");
         });
         assert_eq!(toasts_and_errors(cx), (0, 1));
+    }
+
+    #[gpui::test]
+    #[expect(clippy::disallowed_methods, reason = "a window's size is in pixels")]
+    async fn a_refused_stash_with_its_button_scrolled_away_toasts(cx: &mut TestAppContext) {
+        let (view, cx) = refusing(RefusedWrite::Stash, cx).await;
+        // Short enough that the timeline scrolls.
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(300.)));
+        activate(&view, cx);
+        let before = claims(&view, cx);
+
+        view.update(cx, |view, cx| {
+            view.changes_panel.scroll_timeline_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            claims(&view, cx),
+            before - 1,
+            "the Stash button still claims"
+        );
+        answer(&view, cx, |view, cx| view.stash(cx));
+        assert_eq!(toasts_and_errors(cx), (1, 1));
     }
 }

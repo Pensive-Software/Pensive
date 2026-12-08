@@ -152,7 +152,7 @@ mod tests {
         let notices = cx.update(Notices::global);
         let toasts = |cx: &mut TestAppContext| notices.read_with(cx, |it, _| it.toasts().len());
 
-        let claim = projects.read_with(cx, |projects, _| projects.claim_made());
+        let claim = projects.read_with(cx, |projects, _| projects.claim_clones());
         assert!(refused_clone(cx).await.is_err());
         assert_eq!(toasts(cx), 0);
         drop(claim);

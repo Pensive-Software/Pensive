@@ -102,8 +102,11 @@ pub struct Pensive {
     notices: Entity<NoticeOverlay>,
     run_notice: ControlNotice<RunControl>,
     made_notice: ControlNotice<Made>,
-    /// The title bar's claim on how clones and new repositories went, while the window is active.
-    made_claim: Option<Claim>,
+    /// New repositories this window asked for, until Git has made them.
+    creating: Vec<PathBuf>,
+    /// The title bar's claims on how clones and new repositories went, while the window is
+    /// active.
+    made_claims: Vec<Claim>,
     /// The trust dialog's, so Escape reaches it and typing doesn't reach the project behind.
     trust_focus: FocusHandle,
     /// Set while the window shows the mock browser, or a mock opened from it.
@@ -189,9 +192,6 @@ impl Pensive {
         })
         .detach();
         cx.subscribe(&projects, Self::made).detach();
-        // Only an active window claims what it shows, so a failure in another one toasts.
-        cx.observe_window_activation(window, |_, _, cx| cx.notify())
-            .detach();
         Self {
             projects,
             screen: Screen::Landing,
@@ -200,7 +200,8 @@ impl Pensive {
             notices,
             run_notice: ControlNotice::default(),
             made_notice: ControlNotice::default(),
-            made_claim: None,
+            creating: Vec::new(),
+            made_claims: Vec::new(),
             trust_focus: cx.focus_handle(),
             #[cfg(feature = "mocks")]
             mocks: None,
@@ -939,13 +940,11 @@ impl Render for Pensive {
         let mut project_drawn = false;
         let screen = match self.mock_screen(window, cx) {
             Some(mocks) => {
-                self.made_claim = None;
+                self.made_claims.clear();
                 mocks
             }
             None => {
-                self.made_claim = window
-                    .is_window_active()
-                    .then(|| self.projects.read(cx).claim_made());
+                self.claim_made(window, cx);
                 let title_bar = self.title_bar(window, cx);
                 let content = match (&self.settings, &self.screen) {
                     (Some(settings), _) => settings.view.clone().into_any_element(),

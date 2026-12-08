@@ -111,29 +111,34 @@ impl<C: Copy + PartialEq + 'static> ControlNotice<C> {
             .map_or(Tone::Neutral, |notice| notices::tone(notice.severity))
     }
 
-    /// What a failure or a hint on `control` says, beside it, if its tooltip is the one showing:
-    /// the hovered control's, or else the newest. A success shows on the control alone.
-    pub(crate) fn tooltip(&self, control: C) -> Option<Tooltip> {
-        let has_tooltip = |control| self.on(control).is_some_and(says_why);
+    /// Whether `control`'s tooltip is the one showing: the hovered control's, if it has a failure
+    /// or a hint, or else the newest one's. Its control alone gets the label that says so.
+    pub(crate) fn says_why(&self, control: C) -> bool {
+        let says_why = |control| self.on(control).is_some_and(has_reason);
+        let newest = || {
+            let shown = self.shown.iter().rev();
+            shown
+                .map(|shown| shown.control)
+                .find(|&shown| says_why(shown))
+        };
         let showing = self
             .hovered
-            .filter(|&hovered| has_tooltip(hovered))
-            .or_else(|| {
-                let newest = self
-                    .shown
-                    .iter()
-                    .rev()
-                    .find(|shown| says_why(&shown.notice));
-                newest.map(|shown| shown.control)
-            });
-        (showing == Some(control))
+            .filter(|&hovered| says_why(hovered))
+            .or_else(newest);
+        showing == Some(control)
+    }
+
+    /// What a failure or a hint on `control` says, if its tooltip is the one showing. A success
+    /// shows on the control alone.
+    pub(crate) fn tooltip(&self, control: C) -> Option<Tooltip> {
+        self.says_why(control)
             .then(|| self.on(control).map(notices::tooltip))
             .flatten()
     }
 }
 
 /// Whether `notice` has a tooltip that says why, as a failure or a hint does.
-fn says_why(notice: &Notice) -> bool {
+fn has_reason(notice: &Notice) -> bool {
     notice.severity != Severity::Success
 }
 

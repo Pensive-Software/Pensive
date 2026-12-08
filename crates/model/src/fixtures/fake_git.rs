@@ -84,6 +84,8 @@ pub struct FakeGit {
     project_ids: Mutex<HashMap<PathBuf, String>>,
     /// The read that fails, as Git does in a broken repository, if any.
     failing: Mutex<Option<FailingRead>>,
+    /// The write Git refuses, as a remote that's ahead refuses a push, if any.
+    refusing: Mutex<Option<RefusedWrite>>,
     /// The trust each worktree's changes, and each file's versions by its path, were last read
     /// with.
     read_with: Mutex<HashMap<(PathBuf, Option<PathBuf>), Trust>>,
@@ -103,6 +105,13 @@ pub enum FailingRead {
     Changes,
     /// Both versions of every file.
     Versions,
+}
+
+/// A write that [`FakeGit`] can refuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusedWrite {
+    Push,
+    Stash,
 }
 
 /// A commit made in a main worktree, with each of its files' versions as committed.
@@ -134,6 +143,7 @@ impl Default for FakeGit {
             merge_ended: Mutex::default(),
             project_ids: Mutex::default(),
             failing: Mutex::default(),
+            refusing: Mutex::default(),
             read_with: Mutex::default(),
         }
     }
@@ -159,6 +169,28 @@ impl FakeGit {
     /// Fails `read` from now on, or no read with `None`.
     pub fn fail(&self, read: Option<FailingRead>) {
         *self.failing.lock().expect("not poisoned") = read;
+    }
+
+    /// Refuses `write` from now on, or no write with `None`.
+    pub fn refuse_writes(&self, write: Option<RefusedWrite>) {
+        *self.refusing.lock().expect("not poisoned") = write;
+    }
+
+    /// Fails as Git does when `write` is the one refused.
+    fn refuse_write(&self, write: RefusedWrite, worktree: &Path) -> Result<()> {
+        if *self.refusing.lock().expect("not poisoned") != Some(write) {
+            return Ok(());
+        }
+        let worktree = worktree.display();
+        match write {
+            RefusedWrite::Push => {
+                bail!("`git push --quiet` failed in {worktree}: ! [rejected] (fetch first)")
+            }
+            RefusedWrite::Stash => bail!(
+                "`git stash push --include-untracked` failed in {worktree}: \
+                 error: could not write index"
+            ),
+        }
     }
 
     /// The trust the changes in `worktree` were last read with, or the versions of `file`.
@@ -745,6 +777,7 @@ impl GitBackend for FakeGit {
 
     fn push(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
+        self.refuse_write(RefusedWrite::Push, worktree)?;
         let changes = self.changes(worktree, trust, 0, None)?;
         self.pushed
             .lock()
@@ -824,6 +857,7 @@ impl GitBackend for FakeGit {
 
     fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {
         trust.allow_write()?;
+        self.refuse_write(RefusedWrite::Stash, worktree)?;
         self.refuse_mid_merge(worktree)?;
         let repository = self.sample(worktree)?;
         let files = self.changes(worktree, trust, 0, None)?.uncommitted;
