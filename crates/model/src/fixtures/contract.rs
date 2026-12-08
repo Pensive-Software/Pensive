@@ -876,7 +876,7 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
     let remote = remote.expect("the push made a remote branch");
     let from_remote = Checkout::NewFrom {
         branch: "contract/from-remote".into(),
-        start: remote.name,
+        start: remote.full_name().clone(),
     };
     add(&from_remote).unwrap();
 
