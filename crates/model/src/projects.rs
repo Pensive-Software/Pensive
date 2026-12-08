@@ -501,15 +501,10 @@ impl Projects {
                 },
                 last_change: worktree.last_change,
             }));
-            let checked_out = |branch: &Branch| {
-                worktrees
-                    .iter()
-                    .any(|worktree| worktree.branch.as_ref() == Some(&branch.name))
-            };
             work.extend(
                 branches
                     .iter()
-                    .filter(|branch| !checked_out(branch))
+                    .filter(|branch| project.repository.checked_out(&branch.name).is_none())
                     .map(|branch| Work {
                         project: project.id,
                         name: branch.name.clone(),
@@ -545,7 +540,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Identity, Notices,
+        Notices,
         fixtures::{self, FakeGit},
     };
 
@@ -572,8 +567,7 @@ mod tests {
                 branch: Some("main".into()),
                 last_change: opened,
             }],
-            branches: Vec::new(),
-            identity: Identity::default(),
+            ..Repository::default()
         };
         projects.add(repository, opened);
         let day = Duration::from_secs(24 * 60 * 60);
@@ -597,8 +591,7 @@ mod tests {
         let repository = Repository {
             root: "~/code/new".into(),
             worktrees: Vec::new(),
-            branches: Vec::new(),
-            identity: Identity::default(),
+            ..Repository::default()
         };
         let id = projects.add(repository, SystemTime::UNIX_EPOCH);
         assert!(!taken.contains(&id), "{id:?} was taken");
@@ -632,8 +625,7 @@ mod tests {
         let before = Repository {
             root: root.clone(),
             worktrees: Vec::new(),
-            branches: Vec::new(),
-            identity: Identity::default(),
+            ..Repository::default()
         };
         let project = projects.update(cx, |projects, _| projects.add(before, opened));
         projects.update(cx, |projects, cx| projects.refresh(project, root, cx));

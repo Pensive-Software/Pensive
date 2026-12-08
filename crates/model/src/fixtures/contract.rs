@@ -11,8 +11,8 @@ use text::{Rope, SourceId, SourceStamp, TextSnapshot};
 
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
-    FileVersions, GitBackend, LanguageServerBackend, RecentBackend, RecentProject, SessionFile,
-    Source, Staging, Started, TokenRole, TomlFile, Trust, Version,
+    FileVersions, GitBackend, LanguageServerBackend, Merged, RecentBackend, RecentProject, Restore,
+    Restored, SessionFile, Source, Staging, Started, TokenRole, TomlFile, Trust, Version,
 };
 use Trust::{Restricted, Trusted};
 
@@ -20,7 +20,8 @@ use Trust::{Restricted, Trusted};
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
 /// is one. Its repository needs a remote to push to. The checks write a file, change what's
-/// staged, commit, push, and create and switch branches.
+/// staged, stash, commit, push, create and switch branches, add worktrees beside the repository,
+/// and merge, aborting a merge left to finish.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     every_worktree_reads_the_project_id(backend, worktree);
@@ -32,12 +33,16 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     a_restricted_repository_is_only_read(backend, worktree);
     staging_shows_in_the_changes(backend, worktree);
     files_are_what_is_on_disk(backend, worktree);
+    stashed_work_comes_back_as_it_was(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
+    a_worktree_is_added_with_its_branch(backend, worktree);
+    a_merge_left_to_finish_is_aborted_and_a_merge_of_nothing_new_is_done(backend, worktree);
     // Last, as the files they write stay.
     a_created_file_is_untracked_and_empty(backend, worktree);
     a_committed_new_file_leaves_the_uncommitted_files(backend, worktree);
+    a_stash_sets_a_created_file_aside_and_brings_it_back(backend, worktree);
     a_folder_lists_its_toml_files_as_last_written(backend, worktree);
 }
 
@@ -337,6 +342,48 @@ fn a_committed_new_file_leaves_the_uncommitted_files(backend: &dyn GitBackend, w
     );
 }
 
+/// A stash sets an untracked file that was created aside with the rest, and popping it brings the
+/// file back, still untracked and empty.
+fn a_stash_sets_a_created_file_aside_and_brings_it_back(backend: &dyn GitBackend, worktree: &Path) {
+    let path = Path::new("created/stashed.txt");
+    backend.create_file(worktree, path).unwrap();
+    let read = || backend.changes(worktree, Trusted, 0, None).unwrap();
+    let listed = || backend.files(worktree, Trusted).unwrap().files;
+    let before = read();
+    let mid_merge = before.merging.is_some()
+        || (before.uncommitted.iter()).any(|file| file.status() == FileStatus::Conflicted);
+    let stashed = backend.stash(worktree, Trusted, "Stash a created file");
+    if mid_merge {
+        assert!(stashed.is_err(), "stashed with a merge left to finish");
+        return;
+    }
+    stashed.unwrap();
+    assert_eq!(backend.read_file(worktree, path).unwrap(), Version::Missing);
+    assert!(
+        read().file(path).is_none(),
+        "the created file is still uncommitted"
+    );
+    assert!(
+        !listed().contains(&path.to_path_buf()),
+        "the created file is still listed"
+    );
+
+    let sha = read().stashes[0].sha.clone();
+    backend
+        .restore_stash(worktree, Trusted, &sha, Restore::Pop)
+        .unwrap();
+    assert_eq!(
+        backend.read_file(worktree, path).unwrap(),
+        Version::Text("".into())
+    );
+    let status = read().file(path).map(FileChange::status);
+    assert_eq!(status, Some(FileStatus::Untracked));
+    assert!(
+        listed().contains(&path.to_path_buf()),
+        "the created file isn't listed"
+    );
+}
+
 /// An uncommitted file's new version is the file as it is on disk.
 fn uncommitted_versions_match_the_files(backend: &dyn GitBackend, worktree: &Path) {
     let uncommitted = backend
@@ -463,6 +510,34 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
             "switching branch",
             backend.check_out(worktree, Restricted, &branch),
         ),
+        (
+            "merging",
+            backend.merge(worktree, Restricted, "restricted").map(drop),
+        ),
+        (
+            "aborting a merge",
+            backend.abort_merge(worktree, Restricted),
+        ),
+        (
+            "adding a worktree",
+            backend
+                .add_worktree(worktree, Restricted, &before.2.join("restricted"), &branch)
+                .map(drop),
+        ),
+        (
+            "stashing",
+            backend.stash(worktree, Restricted, "Restricted"),
+        ),
+        (
+            "restoring a stash",
+            backend
+                .restore_stash(worktree, Restricted, "HEAD", Restore::Apply)
+                .map(drop),
+        ),
+        (
+            "dropping a stash",
+            backend.drop_stash(worktree, Restricted, "HEAD"),
+        ),
     ];
     for (call, result) in refused {
         assert!(
@@ -501,6 +576,83 @@ fn staging_shows_in_the_changes(backend: &dyn GitBackend, worktree: &Path) {
     assert_staged(&uncommitted, |file| file.path == first.path);
 }
 
+/// A stash leaves nothing uncommitted, every file as committed, and is listed first, on the
+/// worktree's branch. Applying it brings every file back as it was, staged or not, and keeps it,
+/// and applying it again over those files is refused, as is applying it once dropped. Popping
+/// drops it. Stashing nothing is refused, and so is stashing while a conflict is left to resolve.
+fn stashed_work_comes_back_as_it_was(backend: &dyn GitBackend, worktree: &Path) {
+    let read = || backend.changes(worktree, Trusted, 0, None).unwrap();
+    let files = |changes: &Changes| -> Vec<_> {
+        let files = changes.uncommitted.iter();
+        let file = |file: &FileChange| {
+            let text = backend.read_file(worktree, &file.path).unwrap();
+            (file.path.clone(), file.status(), file.staging(), text)
+        };
+        files.map(file).collect()
+    };
+    let before = read();
+    let committed: Vec<_> = before
+        .uncommitted
+        .iter()
+        .map(|file| {
+            let key = FileKey {
+                source: Source::Uncommitted,
+                path: file.path.clone(),
+            };
+            let versions = backend.versions(worktree, Trusted, &key, None).unwrap();
+            (file.path.clone(), versions.old)
+        })
+        .collect();
+    let conflicted = before
+        .uncommitted
+        .iter()
+        .any(|file| file.status() == FileStatus::Conflicted);
+    let stashed = backend.stash(worktree, Trusted, "Stashed by the contract");
+    if conflicted {
+        assert!(stashed.is_err(), "stashed with a conflict left");
+        assert_eq!(files(&read()), files(&before));
+        return;
+    }
+    stashed.unwrap();
+    let after = read();
+    assert_eq!(files(&after), [], "files left uncommitted");
+    let read_now = committed.iter().map(|(path, _)| {
+        let version = backend.read_file(worktree, path).unwrap();
+        (path.clone(), version)
+    });
+    assert_eq!(
+        read_now.collect::<Vec<_>>(),
+        committed,
+        "files left changed"
+    );
+    assert_eq!(after.stashes.len(), before.stashes.len() + 1);
+    let stash = after.stashes[0].clone();
+    assert_eq!(stash.message, "Stashed by the contract");
+    let repository = backend.repository(worktree, Trusted).unwrap();
+    assert_eq!(stash.branch, repository.worktrees[0].branch);
+    assert!(
+        backend.stash(worktree, Trusted, "Nothing").is_err(),
+        "stashed nothing"
+    );
+
+    let apply = |restore| backend.restore_stash(worktree, Trusted, &stash.sha, restore);
+    assert_eq!(apply(Restore::Apply).unwrap(), Restored::Clean);
+    assert_eq!(files(&read()), files(&before));
+    assert_eq!(read().stashes[0], stash, "applying dropped the stash");
+    assert!(apply(Restore::Pop).is_err(), "overwrote uncommitted files");
+    assert_eq!(files(&read()), files(&before));
+    backend.drop_stash(worktree, Trusted, &stash.sha).unwrap();
+    assert!(apply(Restore::Apply).is_err(), "applied a dropped stash");
+
+    backend.stash(worktree, Trusted, "Popped").unwrap();
+    let popped = read().stashes[0].sha.clone();
+    let pop = backend.restore_stash(worktree, Trusted, &popped, Restore::Pop);
+    assert_eq!(pop.unwrap(), Restored::Clean);
+    let after = read();
+    assert_eq!(files(&after), files(&before));
+    assert_eq!(after.stashes, before.stashes, "popping kept the stash");
+}
+
 /// A commit takes the staged file and leaves the others uncommitted. It's refused with nothing
 /// staged, with an empty message, and while a conflict is left to resolve.
 fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
@@ -519,12 +671,10 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
         .changes(worktree, Trusted, 0, None)
         .unwrap()
         .uncommitted;
-    let conflicted = uncommitted
-        .iter()
-        .any(|file| file.status() == FileStatus::Conflicted);
+    let conflicted = uncommitted.iter().any(FileChange::is_conflicted);
     let first = uncommitted
         .iter()
-        .find(|file| file.status() != FileStatus::Conflicted)
+        .find(|file| !file.is_conflicted())
         .expect("a file is uncommitted")
         .clone();
     backend
@@ -579,10 +729,7 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
     let changes = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert!(changes.upstream.is_some(), "the push set up no upstream");
     assert_eq!(changes.ahead_of_upstream(), 0, "commits left unpushed");
-    let conflicted = changes
-        .uncommitted
-        .iter()
-        .any(|file| file.status() == FileStatus::Conflicted);
+    let conflicted = changes.uncommitted.iter().any(FileChange::is_conflicted);
     let pulled = backend.pull(worktree, Trusted);
     if conflicted {
         assert!(pulled.is_err(), "pulled with a merge left to finish");
@@ -611,7 +758,7 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
         .unwrap()
         .uncommitted
         .iter()
-        .any(|file| file.status() == FileStatus::Conflicted);
+        .any(FileChange::is_conflicted);
     let new = Checkout::New("contract/new".into());
     let created = backend.check_out(worktree, Trusted, &new);
     if conflicted {
@@ -642,6 +789,92 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
     assert_eq!(branch(), Some(first));
     let branches = backend.repository(worktree, Trusted).unwrap().branches;
     assert!(branches.iter().any(|branch| branch.name == "contract/new"));
+}
+
+/// A worktree is added for a new branch, for one from a remote branch, and for one that isn't
+/// checked out, and is listed with its branch at the path the call returns. A branch checked out
+/// in another worktree is refused, and so is a folder that's already a worktree, without leaving
+/// the new branch behind.
+fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path) {
+    let repository = || backend.repository(worktree, Trusted).unwrap();
+    let folder = |branch: &str| repository().worktree_folder(branch, None);
+    let add = |checkout: &Checkout| {
+        let folder = folder(checkout.branch());
+        let added = backend.add_worktree(worktree, Trusted, &folder, checkout)?;
+        assert_eq!(resolved(&added), resolved(&folder));
+        let listed = repository()
+            .checked_out(checkout.branch())
+            .map(Path::to_path_buf);
+        assert_eq!(
+            listed,
+            Some(added),
+            "{} isn't listed where it was added",
+            checkout.branch()
+        );
+        anyhow::Ok(())
+    };
+
+    add(&Checkout::New("contract/worktree".into())).unwrap();
+    assert!(
+        add(&Checkout::Existing("contract/worktree".into())).is_err(),
+        "checked out contract/worktree in a second worktree"
+    );
+    let taken = Checkout::New("contract/taken".into());
+    let into_taken = backend.add_worktree(worktree, Trusted, &folder("contract/worktree"), &taken);
+    assert!(into_taken.is_err(), "added a worktree where there's one");
+    let branches = repository().branches;
+    assert!(
+        branches
+            .iter()
+            .all(|branch| branch.name != "contract/taken"),
+        "a refused worktree left its new branch behind"
+    );
+
+    let remote = repository().remote_branches.first().cloned();
+    let remote = remote.expect("the push made a remote branch");
+    let from_remote = Checkout::NewFrom {
+        branch: "contract/from-remote".into(),
+        start: remote.name,
+    };
+    add(&from_remote).unwrap();
+
+    let repository = repository();
+    let mut free = repository.branches.iter();
+    let free = free.find(|branch| repository.checked_out(&branch.name).is_none());
+    let free = free.expect("a branch is free");
+    add(&Checkout::Existing(free.name.clone())).unwrap();
+}
+
+/// While a merge is left to finish, another is refused, and aborting it leaves no conflict.
+/// Merging the branch the worktree is on brings nothing in, so it's done with no merge left, and
+/// aborting then fails.
+fn a_merge_left_to_finish_is_aborted_and_a_merge_of_nothing_new_is_done(
+    backend: &dyn GitBackend,
+    worktree: &Path,
+) {
+    let changes = || backend.changes(worktree, Trusted, 0, None).unwrap();
+    let repository = backend.repository(worktree, Trusted).unwrap();
+    let own = repository.worktrees[0].branch.clone();
+    let own = own.expect("the worktree is on a branch");
+    if changes().merging.is_some() {
+        assert!(
+            backend.merge(worktree, Trusted, &own).is_err(),
+            "merged with a merge left to finish"
+        );
+        backend.abort_merge(worktree, Trusted).unwrap();
+        let aborted = changes();
+        assert_eq!(aborted.merging, None);
+        assert_eq!(aborted.conflicted_count(), 0);
+    }
+    assert_eq!(
+        backend.merge(worktree, Trusted, &own).unwrap(),
+        Merged::Done
+    );
+    assert_eq!(changes().merging, None);
+    assert!(
+        backend.abort_merge(worktree, Trusted).is_err(),
+        "aborted a merge that wasn't there"
+    );
 }
 
 /// Both versions of `file`, checked against its status: a new file has no old version, a deleted

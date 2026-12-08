@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, Context, ListAlignment, ListState, Pixels, SharedString, Window, div, list,
     prelude::*, px,
 };
-use model::{Changes, Commit, FileKey, Load, Staging, short_sha};
+use model::{Changes, Commit, FileKey, Load, Merging, Staging, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
@@ -105,7 +105,13 @@ impl ChangesPanel {
 
     /// Lays out the timeline's rows again when what they show changed, and tells the list which
     /// ones to measure again.
-    fn update_timeline(&mut self, changes: &Arc<Changes>, window: &Window, cx: &App) {
+    fn update_timeline(
+        &mut self,
+        changes: &Arc<Changes>,
+        branch: Option<SharedString>,
+        window: &Window,
+        cx: &App,
+    ) {
         let metrics = RowMetrics::of(window, cx);
         if self
             .timeline
@@ -117,6 +123,7 @@ impl ChangesPanel {
         }
         let inputs = TimelineInputs {
             changes: changes.clone(),
+            branch,
             layout: self.layout,
             uncommitted_open: self.uncommitted_open,
             earlier_expanded: self.earlier_expanded,
@@ -126,17 +133,23 @@ impl ChangesPanel {
         if self.timeline.inputs.as_ref() == Some(&inputs) {
             return;
         }
-        let items = self.timeline_items(changes);
+        let items = self.timeline_items(changes, inputs.branch.as_deref());
         splice_keyed(&self.timeline.list, &self.timeline.items, &items);
         self.timeline.items = items;
         self.timeline.inputs = Some(inputs);
     }
 
-    /// The uncommitted work and its files, then HEAD, the branch's commits newest first with
-    /// origin where pushed work starts, then the base's from before the branch, as the line
-    /// fades out.
-    fn timeline_items(&self, changes: &Changes) -> Vec<Item> {
-        let mut items = vec![Item::Uncommitted];
+    /// The work stashed on `branch`, the uncommitted work and its files, then HEAD, the branch's
+    /// commits newest first with origin where pushed work starts, then the base's from before
+    /// the branch, as the line fades out.
+    fn timeline_items(&self, changes: &Changes, branch: Option<&str>) -> Vec<Item> {
+        let mut items = Vec::new();
+        if let Some(branch) = branch
+            && changes.stashes_on(branch).next().is_some()
+        {
+            items.push(Item::Stashed);
+        }
+        items.push(Item::Uncommitted);
         if self.uncommitted_open && !changes.uncommitted.is_empty() {
             items.extend(
                 file_rows(
@@ -212,6 +225,8 @@ impl ChangesPanel {
 /// only the rows that differ.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Item {
+    /// What's stashed on the branch, and Pop.
+    Stashed,
     /// The node that stages everything, the label that folds the files, and the layout switcher.
     Uncommitted,
     UncommittedFile(FileRow),
@@ -287,6 +302,8 @@ impl RowMetrics {
 /// a row looks.
 struct TimelineInputs {
     changes: Arc<Changes>,
+    /// The branch whose stashes show.
+    branch: Option<SharedString>,
     layout: FileLayout,
     uncommitted_open: bool,
     earlier_expanded: bool,
@@ -298,6 +315,7 @@ impl PartialEq for TimelineInputs {
     fn eq(&self, other: &Self) -> bool {
         // Changes are replaced, never changed in place, while anything else holds them.
         Arc::ptr_eq(&self.changes, &other.changes)
+            && self.branch == other.branch
             && self.layout == other.layout
             && self.uncommitted_open == other.uncommitted_open
             && self.earlier_expanded == other.earlier_expanded
@@ -361,7 +379,9 @@ impl ProjectView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        self.changes_panel.update_timeline(changes, window, cx);
+        let branch = self.branch(cx);
+        self.changes_panel
+            .update_timeline(changes, branch, window, cx);
         let colors = &cx.theme().colors;
         div()
             .flex()
@@ -372,6 +392,12 @@ impl ProjectView {
             .border_color(colors.border_subtle)
             .bg(colors.surface_panel)
             .child(self.header(changes, cx))
+            .children(
+                changes
+                    .merging
+                    .as_ref()
+                    .map(|merging| merging_strip(merging, changes.conflicted_count(), cx)),
+            )
             .child(
                 div()
                     .relative()
@@ -434,6 +460,7 @@ impl ProjectView {
         };
         let changes = self.changes(cx);
         match item {
+            Item::Stashed => self.stashed(&changes, cx),
             Item::Uncommitted => self.uncommitted(&changes, cx).into_any_element(),
             Item::UncommittedFile(row) => file_line(
                 TimelineLine::Dashed,
@@ -511,12 +538,14 @@ impl ProjectView {
                     .flex_1()
                     .min_w_0()
                     .ml_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
                     .typeset(density.small)
                     .text_color(colors.text_faint)
                     .children(changes.base.as_ref().map(|base| {
-                        format!("{} ahead of {}", changes.ahead_of_base(), base.branch)
+                        FadeText::new(format!(
+                            "{} ahead of {}",
+                            changes.ahead_of_base(),
+                            base.branch
+                        ))
                     })),
             )
             .child(
@@ -638,6 +667,7 @@ impl ProjectView {
                         )
                     }),
             )
+            .child(self.stash_button(total > 0, cx))
             .child(
                 SegmentedControl::icons(
                     "file-layout",
@@ -783,6 +813,7 @@ impl ProjectView {
         let committing = self.is_running(Control::Commit);
         let label = match staged {
             _ if committing => "Committing…".to_string(),
+            _ if changes.merging.is_some() => "Commit merge".to_string(),
             0 => "Nothing staged".to_string(),
             1 => "Commit 1 file".to_string(),
             staged => format!("Commit {staged} files"),
@@ -815,7 +846,7 @@ impl ProjectView {
                         Button::new("commit", label)
                             .style(ButtonStyle::Outline)
                             .when_some(shortcut(&super::CommitStaged, cx), Button::shortcut)
-                            .disabled(staged == 0 && !committing)
+                            .disabled(!changes.can_commit() && !committing)
                             .busy(committing)
                             .on_click(|window: &mut Window, cx| {
                                 window.dispatch_action(Box::new(super::CommitStaged), cx)
@@ -824,6 +855,62 @@ impl ProjectView {
                 ),
             )
     }
+}
+
+/// What a merge left to finish brings in, and how many conflicts are left before it can be
+/// committed. The name gets its own line, since a remote branch's is often long.
+fn merging_strip(merging: &Merging, conflicts: usize, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (colors, density) = (&theme.colors, cx.density());
+    let left = match conflicts {
+        0 => "Ready to commit".to_string(),
+        1 => "1 conflict".to_string(),
+        conflicts => format!("{conflicts} conflicts"),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_0p5()
+        .mx_2()
+        .mt_2()
+        .px_2()
+        .py_1p5()
+        .rounded(density.radius_md)
+        .border_1()
+        .border_color(colors.warning_outline)
+        .bg(colors.surface_raised)
+        .typeset(density.small)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(colors.diff_modified)
+                .child(
+                    Icon::new(IconName::GitMerge)
+                        .size(IconSize::Small)
+                        .color(colors.diff_modified),
+                )
+                .child("Merging")
+                .child(
+                    div()
+                        .ml_auto()
+                        .flex_none()
+                        .text_color(colors.text_faint)
+                        .child(left),
+                ),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .pl(density.icon_sm + dp(8.))
+                .font_family(theme.fonts.code.clone())
+                .text_color(colors.text_strong)
+                .child(
+                    FadeText::new(merging.from.clone()).background(|colors| colors.surface_raised),
+                ),
+        )
 }
 
 /// A row of a file list on the timeline, beside `line`.
