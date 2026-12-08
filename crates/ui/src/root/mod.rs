@@ -439,7 +439,8 @@ impl Pensive {
         };
         if trusted {
             self.projects
-                .update(cx, |projects, cx| projects.set_trust(project, true, cx));
+                .update(cx, |projects, cx| projects.set_trust(project, true, cx))
+                .detach();
         } else if let Some(shown) = self.screen.project_mut() {
             shown.not_now = true;
         }

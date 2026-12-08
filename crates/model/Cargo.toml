@@ -13,6 +13,7 @@ gpui.workspace = true
 imara-diff.workspace = true
 language.workspace = true
 serde.workspace = true
+sha2 = "0.10"
 text.workspace = true
 toml.workspace = true
 

@@ -66,6 +66,9 @@ pub struct FakeGit {
     shas_made: AtomicUsize,
     /// Project ids kept in each repository's Git config, by its root.
     project_ids: Mutex<HashMap<PathBuf, String>>,
+    /// Trust keys kept in each repository's Git config over the sample's, by its root. `None` is a
+    /// config with none, as another repository put at the same path has.
+    trust_keys: Mutex<HashMap<PathBuf, Option<String>>>,
     /// The read that fails, as Git does in a broken repository, if any.
     failing: Mutex<Option<FailingRead>>,
     /// The write Git refuses, as a remote that's ahead refuses a push, if any.
@@ -80,6 +83,8 @@ pub struct FakeGit {
 pub enum RefusedWrite {
     Push,
     Stash,
+    /// Keeping a trust key, as on a read-only mount.
+    TrustKey,
 }
 
 /// A stash made in a worktree, with the files it set aside.
@@ -139,6 +144,7 @@ impl FakeGit {
             stashes: Mutex::default(),
             shas_made: AtomicUsize::default(),
             project_ids: Mutex::default(),
+            trust_keys: Mutex::default(),
             failing: Mutex::default(),
             refusing: Mutex::default(),
             read_with: Mutex::default(),
@@ -148,6 +154,15 @@ impl FakeGit {
     /// Fails `read` from now on, or no read with `None`.
     pub fn fail(&self, read: Option<FailingRead>) {
         *self.failing.lock().expect("not poisoned") = read;
+    }
+
+    /// Puts another repository at `root`, as cloning into a folder the sample was deleted from
+    /// does: same path and history, but a Git config without the sample's trust key.
+    pub fn replace(&self, root: &Path) {
+        self.trust_keys
+            .lock()
+            .expect("not poisoned")
+            .insert(root.to_path_buf(), None);
     }
 
     /// Refuses `write` from now on, or no write with `None`.
@@ -168,6 +183,10 @@ impl FakeGit {
             RefusedWrite::Stash => bail!(
                 "`git stash push --include-untracked` failed in {worktree}: \
                  error: could not write index"
+            ),
+            RefusedWrite::TrustKey => bail!(
+                "`git config --local pensive.trust` failed in {worktree}: \
+                 error: could not lock config file .git/config: Read-only file system"
             ),
         }
     }
@@ -238,6 +257,9 @@ impl FakeGit {
             .unwrap()
             .get(&repository.root)
             .cloned();
+        if let Some(key) = self.trust_keys.lock().unwrap().get(&repository.root) {
+            repository.trust_key = key.clone();
+        }
         Ok(repository)
     }
 
@@ -272,6 +294,7 @@ impl FakeGit {
             branches,
             remote_branches,
             identity: Default::default(),
+            trust_key: None,
         });
         self.add_empty(path);
         Ok(())
@@ -366,6 +389,20 @@ impl GitBackend for FakeGit {
         let root = self.sample(path)?.root;
         self.project_ids.lock().unwrap().insert(root, id.into());
         Ok(())
+    }
+
+    fn make_trust_key(&self, path: &Path, _trust: Trust) -> Result<String> {
+        let repository = self.sample(path)?;
+        if let Some(key) = repository.trust_key {
+            return Ok(key);
+        }
+        self.refuse_write(RefusedWrite::TrustKey, &repository.root)?;
+        let key = format!("trust key made for {}", repository.root.display());
+        self.trust_keys
+            .lock()
+            .unwrap()
+            .insert(repository.root, Some(key.clone()));
+        Ok(key)
     }
 
     /// A named base the repository has a branch for only changes the base's name, since each

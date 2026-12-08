@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 disk.workspace = true
+getrandom = "0.4.3"
 model.workspace = true
 
 [dev-dependencies]

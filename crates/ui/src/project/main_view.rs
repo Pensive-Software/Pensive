@@ -86,9 +86,7 @@ impl ProjectView {
                         .on_select(view_callback_with(
                             cx,
                             move |this: &mut Self, index: usize, _, cx| {
-                                this.editor.update(cx, |editor, cx| {
-                                    editor.set_mode(Mode::VARIANTS[index], cx)
-                                })
+                                this.set_editor_mode(Mode::VARIANTS[index], cx)
                             },
                         )),
                     )

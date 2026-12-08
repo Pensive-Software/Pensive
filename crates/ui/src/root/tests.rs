@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use gpui::{TestAppContext, VisualTestContext, point, px};
-use model::fixtures::{HARBOR, PENSIVE};
+use model::fixtures::{self, FakeGit, HARBOR, PENSIVE, PENSIVE_ROOT, RefusedWrite};
 
 use super::*;
 use crate::test_support::{click, pensive_window, secondary};
@@ -198,6 +198,30 @@ fn trust_repository_trusts_it_and_the_dialog_closes(cx: &mut TestAppContext) {
     let trusted = view.read_with(cx, |pensive, cx| pensive.projects.read(cx).trusts(PENSIVE));
     assert_eq!(trusted, Some(true));
     assert!(cx.debug_bounds("restricted").is_none());
+}
+
+#[gpui::test]
+fn trust_that_cant_be_kept_keeps_asking(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    // Another repository where the sample was, on a mount Git can't write to.
+    let git = Arc::new(FakeGit::default());
+    git.replace(Path::new(PENSIVE_ROOT));
+    git.refuse_writes(Some(RefusedWrite::TrustKey));
+    let projects = cx.new(|_| fixtures::trusting(git));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| Pensive::new(projects.clone(), Some(PENSIVE), window, cx));
+    // Reading it again finds no key.
+    projects
+        .update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx))
+        .detach();
+    cx.run_until_parked();
+    assert!(asking_trust(&view, cx));
+
+    let trust = cx.debug_bounds("trust-repository").unwrap();
+    click(cx, trust.center());
+    assert!(asking_trust(&view, cx));
+    let focused = cx.update(|window, cx| view.read(cx).trust_focus.contains_focused(window, cx));
+    assert!(focused, "typing would reach the project behind the dialog");
 }
 
 #[gpui::test]

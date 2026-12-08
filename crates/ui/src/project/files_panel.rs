@@ -29,6 +29,7 @@ use super::{
     tree_menu::TreeMenu,
 };
 use crate::{
+    editor::Mode,
     popover::{self, Popover},
     shortcut::shortcut,
     smooth_scroll::SmoothScroll,
@@ -47,6 +48,9 @@ pub(super) struct FilesPanel {
     pub new_file: Option<NewFileRow>,
     /// The right-click menu, open or not.
     pub menu: Popover<TreeMenu>,
+    /// How the editor shows files while this panel is shown: whole, until another mode is picked
+    /// here.
+    pub editor_mode: Mode,
     /// Draws the panel again as the filter is typed in.
     _filtered: Subscription,
 }
@@ -66,6 +70,7 @@ impl FilesPanel {
             tree: FileTree::default(),
             new_file: None,
             menu: Popover::default(),
+            editor_mode: Mode::File,
         }
     }
 

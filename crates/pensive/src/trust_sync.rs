@@ -65,6 +65,10 @@ mod tests {
         (projects, files)
     }
 
+    fn pensive_trusted() -> TrustedRepositories {
+        TrustedRepositories::new([(PENSIVE_ROOT, model::fixtures::trust_key(PENSIVE_ROOT))])
+    }
+
     fn trusts_pensive(projects: &Entity<Projects>, cx: &TestAppContext) -> Option<bool> {
         projects.read_with(cx, |projects, _| projects.trusts(PENSIVE))
     }
@@ -75,20 +79,21 @@ mod tests {
         let (projects, files) = synced(&config, cx);
         assert_eq!(trusts_pensive(&projects, cx), Some(false));
 
-        config.edit_trusted(&TrustedRepositories::new([PENSIVE_ROOT]).to_text());
+        config.edit_trusted(&pensive_trusted().to_text());
         files.update(cx, |files, cx| files.reload(cx));
         cx.run_until_parked();
         assert_eq!(trusts_pensive(&projects, cx), Some(true));
     }
 
     #[gpui::test]
-    fn trusting_a_repository_saves_the_file(cx: &mut TestAppContext) {
+    async fn trusting_a_repository_saves_the_file(cx: &mut TestAppContext) {
         let config = Arc::new(FakeConfig::default());
         let (projects, _files) = synced(&config, cx);
-        projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, true, cx));
+        let trust = projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, true, cx));
+        trust.await.unwrap();
         cx.run_until_parked();
         let saved = TrustedRepositories::parse(&config.trusted()).unwrap();
-        assert_eq!(saved, TrustedRepositories::new([PENSIVE_ROOT]));
+        assert_eq!(saved, pensive_trusted());
     }
 
     #[gpui::test]

@@ -3080,6 +3080,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "disk",
+ "getrandom 0.4.3",
  "model",
  "tempfile",
 ]
@@ -4451,6 +4452,7 @@ dependencies = [
  "imara-diff",
  "language",
  "serde",
+ "sha2",
  "text",
  "toml 1.2.1+spec-1.1.0",
  "web-time",
