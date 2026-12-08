@@ -18,8 +18,8 @@ use super::changes;
 use crate::{
     Base, Branch, Changes, Checkout, Commit, FileChange, FileKey, FileOrigin, FileSource,
     FileStatus, FileVersions, FixtureGap, GitBackend, Merged, PROJECT_FILE, PROJECT_THEMES,
-    Repository, Restore, Restored, Source, Stash, TomlFile, Trust, Upstream, Version, Worktree,
-    WorktreeFiles, clock,
+    RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile, Trust, Upstream, Version,
+    Worktree, WorktreeFiles, clock,
 };
 
 /// A value for each file a sample worktree has one for, by worktree and path.
@@ -253,15 +253,14 @@ impl FakeGit {
     }
 
     /// Adds a repository at `path` with nothing changed, its worktree on `branch` as of `when`,
-    /// with `branches`, and `remote_branches` on origin when there are any, unless a sample is
-    /// there already.
+    /// with `branches` and `remote_branches`, unless a sample is there already.
     fn make(
         &self,
         path: &Path,
         branch: SharedString,
         when: SystemTime,
         branches: Vec<Branch>,
-        remote_branches: Vec<Branch>,
+        remote_branches: Vec<RemoteBranch>,
     ) -> Result<()> {
         let mut repositories = self.repositories.lock().expect("not poisoned");
         let taken = repositories.iter().any(|repository| {
@@ -282,10 +281,6 @@ impl FakeGit {
                 last_change: when,
             }],
             branches,
-            remotes: match remote_branches.is_empty() {
-                true => Vec::new(),
-                false => vec!["origin".into()],
-            },
             remote_branches,
             identity: Default::default(),
             trust_key: None,
@@ -825,11 +820,9 @@ impl GitBackend for FakeGit {
         trust.allow_write()?;
         self.refuse_mid_merge(worktree)?;
         let repository = self.sample(worktree)?;
-        let mut branches = repository
-            .branches
-            .iter()
-            .chain(&repository.remote_branches);
-        if !branches.any(|it| it.name == branch) {
+        let mut local = repository.branches.iter();
+        let mut remote = repository.remote_branches.iter();
+        if !local.any(|it| it.name == branch) && !remote.any(|it| it.full_name() == branch) {
             bail!("merge: {branch} - not something we can merge");
         }
         Ok(Merged::Done)
@@ -973,7 +966,7 @@ impl GitBackend for FakeGit {
             last_commit: when,
         };
         let branches = vec![branch_at(branch.to_string())];
-        let remote = vec![branch_at(format!("origin/{branch}"))];
+        let remote = vec![RemoteBranch::new("origin", &branch, when)];
         self.make(path, branch, when, branches, remote)
     }
 
@@ -1025,7 +1018,8 @@ impl Repository {
         }
         let last_commit = match checkout {
             Checkout::NewFrom { start, .. } => {
-                if !known(&self.branches, start) && !known(&self.remote_branches, start) {
+                let mut remote = self.remote_branches.iter();
+                if !known(&self.branches, start) && !remote.any(|it| it.full_name() == start) {
                     bail!("there's no branch named {start}");
                 }
                 self.branch_commit(start)
@@ -1044,9 +1038,12 @@ impl Repository {
 
     /// When the local or remote branch `name` was last committed to, or the epoch for none.
     fn branch_commit(&self, name: &str) -> SystemTime {
-        let mut branches = self.branches.iter().chain(&self.remote_branches);
-        let branch = branches.find(|branch| branch.name == name);
-        branch.map_or(SystemTime::UNIX_EPOCH, |branch| branch.last_commit)
+        let local = self.branches.iter().map(|it| (&it.name, it.last_commit));
+        let remote = self.remote_branches.iter();
+        let remote = remote.map(|it| (it.full_name(), it.last_commit));
+        let mut branches = local.chain(remote);
+        let branch = branches.find(|(branch, _)| *branch == name);
+        branch.map_or(SystemTime::UNIX_EPOCH, |(_, last_commit)| last_commit)
     }
 }
 

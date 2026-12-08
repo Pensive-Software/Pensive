@@ -24,8 +24,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, Repository,
-    Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, RemoteBranch,
+    Repository, Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -104,13 +104,10 @@ impl GitBackend for GitCli {
             .filter(|worktree| worktree.checked_out && worktree.path.is_dir())
             .collect();
         let git = self.at(&root, trust)?;
-        let remotes = git.git(&["remote"])?;
-        let remotes = String::from_utf8_lossy(&remotes);
         Ok(Repository {
             worktrees: worktrees(&git, listed)?,
-            branches: branches(&git, parse::BRANCHES)?,
-            remote_branches: branches(&git, parse::REMOTE_BRANCHES)?,
-            remotes: remotes.lines().map(|name| name.to_owned().into()).collect(),
+            branches: branches(&git)?,
+            remote_branches: remote_branches(&git)?,
             identity: identity(&git),
             trust_key: local_config(&git, TRUST_KEY),
             root,
@@ -279,13 +276,29 @@ fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktr
         .collect())
 }
 
-/// The branches `list` gives. A remote's `HEAD` only points at one of them.
-fn branches(git: &Runner<'_>, list: &[&str]) -> Result<Vec<Branch>> {
-    Ok(parse::named_times(&git.git(list)?)
-        .filter(|(name, _)| !name.ends_with("/HEAD"))
+fn branches(git: &Runner<'_>) -> Result<Vec<Branch>> {
+    Ok(parse::named_times(&git.git(parse::BRANCHES)?)
         .map(|(name, last_commit)| Branch {
             name: name.into(),
             last_commit,
+        })
+        .collect())
+}
+
+/// The branches fetched from the remotes Git lists. A remote's name can have a `/` in it, so each
+/// ref's remote is the longest that starts it. A remote's `HEAD` only points at one of its
+/// branches, and a ref no remote starts is left from one that was removed.
+fn remote_branches(git: &Runner<'_>) -> Result<Vec<RemoteBranch>> {
+    let remotes = git.git(&["remote"])?;
+    let remotes = String::from_utf8_lossy(&remotes);
+    Ok(parse::named_times(&git.git(parse::REMOTE_BRANCHES)?)
+        .filter_map(|(full_name, last_commit)| {
+            let split = remotes.lines().filter_map(|remote| {
+                let name = full_name.strip_prefix(remote)?.strip_prefix('/')?;
+                Some((remote, name))
+            });
+            let (remote, name) = split.min_by_key(|(_, name)| name.len())?;
+            (name != "HEAD").then(|| RemoteBranch::new(remote, name, last_commit))
         })
         .collect())
 }
@@ -515,6 +528,30 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_branch_belongs_to_the_longest_remote_name_that_starts_it() {
+        let repo = Repo::new();
+        repo.commit_all_empty("on main");
+        for remote in ["team", "team/mirror"] {
+            repo.run(&["config", &format!("remote.{remote}.url"), "../remote.git"]);
+        }
+        for name in ["team/fix", "team/mirror/fix/crash", "gone/fix"] {
+            repo.run(&["update-ref", &format!("refs/remotes/{name}"), "HEAD"]);
+        }
+        let mut remote: Vec<_> = repo
+            .read()
+            .remote_branches
+            .iter()
+            .map(|it| (it.remote().to_string(), it.name().to_string()))
+            .collect();
+        remote.sort();
+        let split = |remote: &str, name: &str| (remote.to_string(), name.to_string());
+        assert_eq!(
+            remote,
+            [split("team", "fix"), split("team/mirror", "fix/crash")]
+        );
+    }
+
+    #[test]
     fn a_worktree_from_a_remote_branch_doesnt_track_it() {
         let repo = Repo::new();
         repo.commit_all_empty("on main");
@@ -534,7 +571,7 @@ mod tests {
             .read()
             .remote_branches
             .into_iter()
-            .map(|it| it.name)
+            .map(|it| it.full_name().clone())
             .collect();
         assert_eq!(remote, ["origin/feat"]);
 
