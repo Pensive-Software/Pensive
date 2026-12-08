@@ -15,7 +15,7 @@ static FOLDER: Setting<Option<Folder>> = Setting {
     default: None,
     control: Control::Folder {
         pick: Folder::picked,
-        unset: |cx| {
+        unset: |_, cx| {
             default(cx).map_or("Not set".into(), |folder| {
                 Desktop::global(cx).shown(&folder)
             })

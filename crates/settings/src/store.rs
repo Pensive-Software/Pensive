@@ -34,9 +34,13 @@ pub struct Settings {
 pub struct SelectAction {
     /// An icon's file name, such as `copy`.
     pub icon: &'static str,
-    pub label: fn(&App) -> SharedString,
-    pub run: Rc<dyn Fn(&mut App)>,
+    /// Its label for the select as it shows in a scope.
+    pub label: fn(Scope, &App) -> SharedString,
+    /// Runs it for the select as it shows in a scope.
+    pub run: Rc<RunAction>,
 }
+
+type RunAction = dyn Fn(Scope, &mut App);
 
 impl Global for Settings {}
 
@@ -145,7 +149,7 @@ impl Settings {
                 .map(|key| format!("Two settings are declared with the key `{key}`"))
                 .collect();
             let mut file = std::mem::take(&mut settings.user);
-            problems.extend(settings.read(&mut file, source, false, cx));
+            problems.extend(settings.read(&mut file, source, Scope::Everywhere, cx));
             settings.user = file;
             problems
         })
@@ -157,7 +161,7 @@ impl Settings {
         cx.default_global::<Settings>();
         Settings::update_global(cx, |settings, cx| {
             let mut file = settings.projects.remove(&project).unwrap_or_default();
-            let problems = settings.read(&mut file, source, true, cx);
+            let problems = settings.read(&mut file, source, Scope::Project(project), cx);
             settings.projects.insert(project, file);
             problems
         })
@@ -189,19 +193,19 @@ impl Settings {
         edited
     }
 
-    /// Keeps `source` in `file`, and its values when it's valid TOML. A project's file names its
-    /// repository in its `PROJECT_TABLE`, which is left out.
-    fn read(&self, file: &mut File, source: &str, project: bool, cx: &App) -> Vec<String> {
+    /// Keeps `source` in `file`, the file of `scope`, and its values when it's valid TOML. A
+    /// project's file names its repository in its `PROJECT_TABLE`, which is left out.
+    fn read(&self, file: &mut File, source: &str, scope: Scope, cx: &App) -> Vec<String> {
         file.source = source.to_string();
         let mut problems = Vec::new();
         match source.parse::<toml::Table>() {
             Ok(mut table) => {
-                if project {
+                if scope != Scope::Everywhere {
                     table.remove(PROJECT_TABLE);
                 }
                 let mut values = HashMap::new();
-                self.read_table(table, "", &mut values, &mut problems, cx);
-                if !project {
+                self.read_table(table, "", scope, &mut values, &mut problems, cx);
+                if scope == Scope::Everywhere {
                     for key in &self.per_project {
                         if values.remove(key).is_some() {
                             problems.push(format!("`{key}` can only be set for a project"));
@@ -247,12 +251,13 @@ impl Settings {
         }
     }
 
-    /// Adds the entries of `table` that are valid settings to `values`, and reports the others in
-    /// `problems`.
+    /// Adds the entries of `table` that are valid settings in `scope` to `values`, and reports the
+    /// others in `problems`.
     fn read_table(
         &self,
         table: toml::Table,
         prefix: &str,
+        scope: Scope,
         values: &mut HashMap<&'static str, toml::Value>,
         problems: &mut Vec<String>,
         cx: &App,
@@ -265,14 +270,14 @@ impl Settings {
             // A quoted key with a dot in it is one key, and no setting has one.
             let setting = self.find(&path).filter(|_| !name.contains('.'));
             match (setting, value) {
-                (Some(setting), value) => match setting.check(&value, cx) {
+                (Some(setting), value) => match setting.check(&value, scope, cx) {
                     Ok(()) => {
                         values.insert(setting.key(), value);
                     }
                     Err(reason) => problems.push(bad_value(&path, reason)),
                 },
                 (None, toml::Value::Table(table)) if !name.contains('.') => {
-                    self.read_table(table, &path, values, problems, cx);
+                    self.read_table(table, &path, scope, values, problems, cx);
                 }
                 (None, _) => problems.push(format!("`{path}` isn't a setting")),
             }
@@ -385,7 +390,7 @@ mod tests {
         name: "Active",
         description: "",
         default: 7,
-        control: Control::Select(|_| vec![Choice::new(7, "7 days")]),
+        control: Control::Select(|_, _| vec![Choice::new(7, "7 days")]),
     };
 
     static SCRIM: Setting<u32> = Setting {
@@ -393,7 +398,7 @@ mod tests {
         name: "Scrim",
         description: "",
         default: 50,
-        control: Control::Segmented(|_| vec![Choice::new(0, "None"), Choice::new(50, "50%")]),
+        control: Control::Segmented(|_, _| vec![Choice::new(0, "None"), Choice::new(50, "50%")]),
     };
 
     static OPACITY: Setting<u32> = Setting {
@@ -401,7 +406,7 @@ mod tests {
         name: "Opacity",
         description: "",
         default: 100,
-        control: Control::Stepper(|_| vec![Choice::new(70, "70%"), Choice::new(100, "100%")]),
+        control: Control::Stepper(|_, _| vec![Choice::new(70, "70%"), Choice::new(100, "100%")]),
     };
 
     static DENSITY: Setting<String> = Setting {
@@ -409,7 +414,7 @@ mod tests {
         name: "Density",
         description: "",
         default: String::new(),
-        control: Control::Select(|_| Vec::new()),
+        control: Control::Select(|_, _| Vec::new()),
     };
 
     fn settings(source: &str, cx: &App) -> (Settings, Vec<String>) {
@@ -424,7 +429,7 @@ mod tests {
             ..Default::default()
         };
         let mut file = File::default();
-        let problems = settings.read(&mut file, source, false, cx);
+        let problems = settings.read(&mut file, source, Scope::Everywhere, cx);
         settings.user = file;
         (settings, problems)
     }
@@ -582,7 +587,7 @@ mod tests {
         cx.update(|cx| {
             let (mut settings, _) = settings("density = \"dense\"", cx);
             let mut file = std::mem::take(&mut settings.user);
-            let problems = settings.read(&mut file, "density = ", false, cx);
+            let problems = settings.read(&mut file, "density = ", Scope::Everywhere, cx);
             settings.user = file;
             assert_eq!(problems.len(), 1);
             assert_eq!(

@@ -16,24 +16,22 @@ pub(crate) fn setting_control(
     shown: Scope,
     scope: Scope,
 ) -> AnyElement {
-    let edit = move |cx: &mut App, change: &dyn Fn(&mut App)| {
-        shown.while_reading(cx, |cx| Settings::edit_in(scope, cx, change))
-    };
+    let edit = move |cx: &mut App, change: &dyn Fn(&mut App)| Settings::edit_in(scope, cx, change);
     let id = setting.key();
     let control = match state {
         ControlState::Toggle(on) => {
             return Toggle::new(id, *on)
-                .on_change(move |_, _, cx| edit(cx, &|cx| setting.step(1, cx)))
+                .on_change(move |_, _, cx| edit(cx, &|cx| setting.step(1, shown, cx)))
                 .into_any_element();
         }
         ControlState::Folder { label } => {
             return FolderField::new(id, label.clone())
-                .on_click(move |_, cx| pick_folder(setting, shown, scope, cx))
+                .on_click(move |_, cx| pick_folder(setting, scope, cx))
                 .into_any_element();
         }
         ControlState::Segmented { labels, selected } => {
             SegmentedControl::new(id, labels.clone(), *selected)
-                .on_select(move |index, _, cx| edit(cx, &|cx| setting.choose(index, cx)))
+                .on_select(move |index, _, cx| edit(cx, &|cx| setting.choose(index, shown, cx)))
                 .into_any_element()
         }
         ControlState::Select {
@@ -51,8 +49,8 @@ pub(crate) fn setting_control(
                     .filter_map(|(icon, label)| Some((icon_named(icon)?, label.clone())))
                     .collect(),
             )
-            .on_choose(move |index, _, cx| edit(cx, &|cx| setting.choose(index, cx)))
-            .on_action(move |index, _, cx| edit(cx, &|cx| setting.run_action(index, cx)))
+            .on_choose(move |index, _, cx| edit(cx, &|cx| setting.choose(index, shown, cx)))
+            .on_action(move |index, _, cx| edit(cx, &|cx| setting.run_action(index, shown, cx)))
             .into_any_element(),
         ControlState::Stepper {
             label,
@@ -60,11 +58,11 @@ pub(crate) fn setting_control(
             can_increase,
         } => Stepper::new(id, label.clone())
             .limits(*can_decrease, *can_increase)
-            .on_step(move |step, _, cx| edit(cx, &|cx| setting.step_clamped(step, cx)))
+            .on_step(move |step, _, cx| edit(cx, &|cx| setting.step_clamped(step, shown, cx)))
             .into_any_element(),
     };
     ScrollToChange::new(id, control)
-        .on_step(move |step, _, cx| edit(cx, &|cx| setting.step_clamped(step, cx)))
+        .on_step(move |step, _, cx| edit(cx, &|cx| setting.step_clamped(step, shown, cx)))
         .into_any_element()
 }
 
@@ -76,14 +74,9 @@ fn icon_named(name: &str) -> Option<IconName> {
         .find(|icon| <&str>::from(*icon) == name)
 }
 
-/// Asks for a folder with the system's dialog, then sets `setting` to it in `scope`, as read in
-/// `shown`. Closing the dialog leaves the setting as it was.
-pub(crate) fn pick_folder(
-    setting: &'static dyn AnySetting,
-    shown: Scope,
-    scope: Scope,
-    cx: &mut App,
-) {
+/// Asks for a folder with the system's dialog, then sets `setting` to it in `scope`. Closing the
+/// dialog leaves the setting as it was.
+pub(crate) fn pick_folder(setting: &'static dyn AnySetting, scope: Scope, cx: &mut App) {
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
@@ -102,11 +95,7 @@ pub(crate) fn pick_folder(
             Err(_) => None,
         };
         if let Some(folder) = folder {
-            cx.update(|cx| {
-                shown.while_reading(cx, |cx| {
-                    Settings::edit_in(scope, cx, |cx| setting.pick_folder(folder, cx))
-                })
-            });
+            cx.update(|cx| Settings::edit_in(scope, cx, |cx| setting.pick_folder(folder, cx)));
         }
     })
     .detach();
@@ -129,7 +118,7 @@ mod tests {
         default: None,
         control: Control::Folder {
             pick: Some,
-            unset: |_| "The user's cache".into(),
+            unset: |_, _| "The user's cache".into(),
         },
     };
 
@@ -139,7 +128,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(setting_control(
                 &CACHE,
-                &CACHE.state(cx),
+                &CACHE.state(Scope::Everywhere, cx),
                 Scope::Everywhere,
                 Scope::Everywhere,
             ))

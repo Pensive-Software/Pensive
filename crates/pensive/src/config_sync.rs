@@ -51,10 +51,10 @@ pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mu
     .detach();
     let duplicate = SelectAction {
         icon: "copy",
-        label: |cx| format!("Duplicate {}", theme::theme_name(cx)).into(),
+        label: |scope, cx| format!("Duplicate {}", theme::theme_name(scope, cx)).into(),
         run: Rc::new({
             let (files, projects) = (files.clone(), projects.clone());
-            move |cx| duplicate_theme(&files, &projects, cx)
+            move |scope, cx| duplicate_theme(scope, &files, &projects, cx)
         }),
     };
     Settings::add_action(theme::THEME.key, duplicate, cx);
@@ -68,15 +68,20 @@ pub fn init(backend: Arc<dyn ConfigBackend>, projects: Entity<Projects>, cx: &mu
     files.update(cx, |files, cx| files.load(cx));
 }
 
-/// Saves a theme file that extends the theme in use, then uses it: where edits go, or in the
+/// Saves a theme file that extends the theme `shown` uses, then uses it: where edits go, or in the
 /// project whose theme it extends.
-fn duplicate_theme(files: &Entity<ConfigFiles>, projects: &Entity<Projects>, cx: &mut App) {
+fn duplicate_theme(
+    shown: Scope,
+    files: &Entity<ConfigFiles>,
+    projects: &Entity<Projects>,
+    cx: &mut App,
+) {
     let ThemeCopy {
         key,
         file,
         text,
         project,
-    } = theme::copy_of_theme(cx);
+    } = theme::copy_of_theme(shown, cx);
     let (scope, added) = match project {
         Some(project) => {
             let added = projects.update(cx, |projects, cx| {
@@ -193,16 +198,17 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|cx| {
-            Scope::Project(PENSIVE.0).read(cx);
+            let project = Scope::Project(PENSIVE.0);
+            theme::install(project, cx);
             let theme = cx.global::<Settings>().find("theme").unwrap();
-            let settings::ControlState::Select { options, .. } = theme.state(cx) else {
+            let settings::ControlState::Select { options, .. } = theme.state(project, cx) else {
                 panic!("the theme is a select");
             };
             let dusk = options
                 .iter()
                 .position(|option| *option == "team-dusk")
                 .unwrap();
-            theme.choose(dusk, cx);
+            theme.choose(dusk, project, cx);
         });
         cx.run_until_parked();
         cx.update(|cx| assert_eq!(cx.theme().name, "project/team-dusk"));
@@ -220,7 +226,8 @@ mod tests {
         synced(&config, cx);
         cx.update(|cx| {
             let density = cx.global::<Settings>().find("density").unwrap();
-            Settings::edit_in(Scope::Project(PENSIVE.0), cx, |cx| density.step(1, cx));
+            let project = Scope::Project(PENSIVE.0);
+            Settings::edit_in(project, cx, |cx| density.step(1, project, cx));
         });
         cx.run_until_parked();
         let saved = config.read_projects().unwrap();
@@ -240,7 +247,7 @@ mod tests {
         synced(&config, cx);
         cx.update(|cx| {
             let density = cx.global::<Settings>().find("density").unwrap();
-            density.step(1, cx);
+            density.step(1, Scope::Everywhere, cx);
         });
         cx.run_until_parked();
         let saved = config.settings();
@@ -254,7 +261,7 @@ mod tests {
         synced(&config, cx);
         cx.update(|cx| {
             let theme = cx.global::<Settings>().find("theme").unwrap();
-            theme.run_action(0, cx);
+            theme.run_action(0, Scope::Everywhere, cx);
         });
         cx.run_until_parked();
         let themes = config.read_themes().unwrap();
@@ -272,9 +279,8 @@ mod tests {
             let project = Scope::Project(PENSIVE.0);
             let theme = cx.global::<Settings>().find("theme").unwrap();
             Settings::load_project(PENSIVE.0, "theme = \"pensive-paper\"\n", cx);
-            project.read(cx);
-            theme::install(cx);
-            Scope::Everywhere.while_reading(cx, |cx| theme.run_action(0, cx));
+            theme::install(project, cx);
+            theme.run_action(0, Scope::Everywhere, cx);
         });
         cx.run_until_parked();
         let TomlFile { name, text } = config.read_themes().unwrap().remove(0);
@@ -295,9 +301,7 @@ mod tests {
             let project = Scope::Project(PENSIVE.0);
             let theme = cx.global::<Settings>().find("theme").unwrap();
             Settings::load_project(PENSIVE.0, "theme = \"pensive-paper\"\n", cx);
-            project.while_reading(cx, |cx| {
-                Settings::edit_in(project, cx, |cx| theme.run_action(0, cx))
-            });
+            Settings::edit_in(project, cx, |cx| theme.run_action(0, project, cx));
         });
         cx.run_until_parked();
         assert_eq!(config.settings(), "");
@@ -324,7 +328,7 @@ mod tests {
             cx.update(|cx| {
                 let theme = cx.global::<Settings>().find("theme").unwrap();
                 Settings::load_project(PENSIVE.0, "theme = \"project/team-dusk\"\n", cx);
-                Scope::Project(PENSIVE.0).while_reading(cx, |cx| theme.run_action(0, cx));
+                theme.run_action(0, Scope::Project(PENSIVE.0), cx);
             });
             cx.run_until_parked();
         }
@@ -351,10 +355,9 @@ mod tests {
         let projects = synced(&config, cx);
         cx.update(|cx| {
             Settings::load_project(PENSIVE.0, "theme = \"project/gone\"\n", cx);
-            Scope::Project(PENSIVE.0).while_reading(cx, |cx| {
-                assert_eq!(theme::apply(cx), Vec::<String>::new());
-                assert_eq!(cx.theme().name, "Pensive Light");
-            });
+            theme::install(Scope::Project(PENSIVE.0), cx);
+            assert_eq!(theme::apply(cx), Vec::<String>::new());
+            assert_eq!(cx.theme().name, "Pensive Light");
         });
         projects.update(cx, |projects, cx| {
             projects.read_themes(PENSIVE, cx).detach()

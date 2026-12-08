@@ -380,7 +380,7 @@ impl PaletteView {
                 applies.map(move |(page, setting)| SettingRow {
                     section: page.category.name(),
                     setting,
-                    state: setting.state(cx),
+                    state: setting.state(shown, cx),
                     shown,
                     scope: settings.owner(shown, setting.key()),
                 })
@@ -557,12 +557,10 @@ impl PaletteView {
         };
         let shown = self.scope();
         let scope = cx.global::<Settings>().owner(shown, key);
-        if matches!(setting.state(cx), ControlState::Folder { .. }) {
-            crate::setting_control::pick_folder(setting, shown, scope, cx);
+        if matches!(setting.state(shown, cx), ControlState::Folder { .. }) {
+            crate::setting_control::pick_folder(setting, scope, cx);
         } else {
-            shown.while_reading(cx, |cx| {
-                Settings::edit_in(scope, cx, |cx| setting.step(step, cx))
-            });
+            Settings::edit_in(scope, cx, |cx| setting.step(step, shown, cx));
         }
         cx.notify();
     }
@@ -580,7 +578,7 @@ impl PaletteView {
         // A toggle flips and a folder opens a dialog, on Enter only.
         let fixed = find_setting(key, cx).is_some_and(|setting| {
             matches!(
-                setting.state(cx),
+                setting.state(self.scope(), cx),
                 ControlState::Toggle(_) | ControlState::Folder { .. }
             )
         });
@@ -801,6 +799,29 @@ mod tests {
                 "{}",
                 settings.source()
             );
+        });
+    }
+
+    #[gpui::test]
+    fn a_stepper_moves_from_the_value_the_windows_project_shows(cx: &mut TestAppContext) {
+        let (view, cx) = palette_window(cx);
+        let project = fixtures::PENSIVE;
+        cx.update(|_, cx| {
+            Settings::load_project(project.0, "density = \"dense\"\n", cx);
+        });
+        let dense = theme::DensityPreset::Dense.density().code.size.0 as u32;
+        view.update(cx, |view, cx| {
+            view.shown = Some((project, PathBuf::from(fixtures::PENSIVE_ROOT)));
+            view.step_setting("code_size", 1, cx);
+        });
+        cx.update(|_, cx| {
+            let state = find_setting("code_size", cx)
+                .unwrap()
+                .state(Scope::Project(project.0), cx);
+            let ControlState::Stepper { label, .. } = state else {
+                panic!("code size shows {state:?}");
+            };
+            assert_eq!(label, format!("{} px", dense + 1));
         });
     }
 

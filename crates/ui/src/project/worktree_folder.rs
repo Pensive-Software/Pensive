@@ -6,7 +6,7 @@ use gpui::{App, SharedString};
 use model::ProjectId;
 use settings::{AnySetting, Control, Folder, Page, Scope, Setting, Settings};
 
-use super::base_branch::reading_project;
+use super::base_branch::project_of;
 
 /// Unset, it's a folder beside the project, as [`model::Repository::worktree_folder`] names it.
 static WORKTREE_FOLDER: Setting<Option<Folder>> = Setting {
@@ -31,8 +31,8 @@ pub(crate) fn worktree_parent(project: ProjectId, cx: &App) -> Option<PathBuf> {
     parent.map(|parent| parent.path().to_path_buf())
 }
 
-fn beside_the_project(cx: &App) -> SharedString {
-    match reading_project(cx).1 {
+fn beside_the_project(scope: Scope, cx: &App) -> SharedString {
+    match project_of(scope, cx).1 {
         Some(project) => format!("{}-worktrees beside the project", project.name).into(),
         None => "A folder beside the project".into(),
     }

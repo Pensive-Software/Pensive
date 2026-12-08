@@ -19,7 +19,7 @@ static FOLDER: Setting<Option<Folder>> = Setting {
     default: None,
     control: Control::Folder {
         pick: Folder::picked,
-        unset: |cx| {
+        unset: |_, cx| {
             cx.try_global::<DefaultFolder>()
                 .and_then(|folder| folder.0.clone())
                 .unwrap_or_else(|| "Not set".into())

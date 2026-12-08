@@ -18,12 +18,6 @@ struct WindowScopes(HashMap<WindowId, Scope>);
 
 impl Global for WindowScopes {}
 
-/// The scope reads that name no window go through.
-#[derive(Default)]
-struct Reading(Scope);
-
-impl Global for Reading {}
-
 impl Scope {
     /// The scope of the project `window` shows, or everyone's while it shows none.
     pub fn of(window: &Window, cx: &App) -> Self {
@@ -50,29 +44,11 @@ impl Scope {
         }
     }
 
-    /// The scope reads that name no window go through: the drawing window's, or one a control set
-    /// with [`Scope::while_reading`]. At any other time it's the last one set, which may be
-    /// another window's, so code that has a window or knows its project reads through that.
-    pub fn reading(cx: &App) -> Self {
-        cx.try_global::<Reading>()
-            .map_or_else(Self::default, |reading| reading.0)
-    }
-
-    /// Makes reads that name no window go through this scope. A window sets it to its project
-    /// each time it draws. Nothing observes it, so setting it that often costs nothing.
-    pub fn read(self, cx: &mut App) {
-        if Self::reading(cx) != self {
-            cx.set_global(Reading(self));
-        }
-    }
-
-    /// Runs `run` with reads going through this scope, then sends them back through the one before.
-    pub fn while_reading<R>(self, cx: &mut App, run: impl FnOnce(&mut App) -> R) -> R {
-        let before = Self::reading(cx);
-        self.read(cx);
-        let result = run(cx);
-        before.read(cx);
-        result
+    /// The scopes the open windows show.
+    pub fn shown(cx: &App) -> impl Iterator<Item = Scope> + '_ {
+        cx.try_global::<WindowScopes>()
+            .into_iter()
+            .flat_map(|scopes| scopes.0.values().copied())
     }
 }
 

@@ -62,7 +62,7 @@ pub(crate) static GIT_STATUS: Setting<GitStatus> = Setting {
     name: "Git status",
     description: "How changed files show in the tree",
     default: GitStatus::Color,
-    control: Control::Segmented(|_| {
+    control: Control::Segmented(|_, _| {
         vec![
             Choice::new(GitStatus::Color, "Color"),
             Choice::new(GitStatus::Letter, "Letter"),
@@ -76,7 +76,7 @@ pub(crate) static ICONS: Setting<FileIcons> = Setting {
     name: "Icons",
     description: "An icon for each folder and each file's kind",
     default: FileIcons::Color,
-    control: Control::Segmented(|_| {
+    control: Control::Segmented(|_, _| {
         vec![
             Choice::new(FileIcons::Color, "Color"),
             Choice::new(FileIcons::Mono, "Mono"),
@@ -90,7 +90,7 @@ pub(crate) static IGNORED: Setting<IgnoredFiles> = Setting {
     name: "Ignored files",
     description: "What .gitignore leaves out, such as target",
     default: IgnoredFiles::Dimmed,
-    control: Control::Segmented(|_| {
+    control: Control::Segmented(|_, _| {
         vec![
             Choice::new(IgnoredFiles::Dimmed, "Dimmed"),
             Choice::new(IgnoredFiles::Hidden, "Hidden"),
@@ -120,7 +120,7 @@ pub(crate) static SORT: Setting<Sort> = Setting {
     name: "Sort",
     description: "Whether folders come before files",
     default: Sort::FoldersFirst,
-    control: Control::Segmented(|_| {
+    control: Control::Segmented(|_, _| {
         vec![
             Choice::new(Sort::FoldersFirst, "Folders first"),
             Choice::new(Sort::Mixed, "Mixed"),
@@ -133,7 +133,7 @@ pub(crate) static GUIDES: Setting<Guides> = Setting {
     name: "Indent guides",
     description: "A line under each open folder's arrow",
     default: Guides::Always,
-    control: Control::Segmented(|_| {
+    control: Control::Segmented(|_, _| {
         vec![
             Choice::new(Guides::Always, "Always"),
             Choice::new(Guides::OnHover, "On hover"),
@@ -155,7 +155,7 @@ pub(crate) static OPEN_WITH: Setting<OpenWith> = Setting {
     name: "Open with",
     description: "How many clicks open a file",
     default: OpenWith::OneClick,
-    control: Control::Segmented(|_| {
+    control: Control::Segmented(|_, _| {
         vec![
             Choice::new(OpenWith::OneClick, "One click"),
             Choice::new(OpenWith::DoubleClick, "Double click"),

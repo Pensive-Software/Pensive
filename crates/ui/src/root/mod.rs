@@ -926,12 +926,10 @@ const PALETTE_HEIGHT: Dp = dp(480.);
 
 impl Render for Pensive {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Settings and the theme follow this window's project. Reads that name no window follow
-        // it for as long as it draws.
+        // Settings and the theme follow this window's project.
         let scope = self.scope();
         scope.show_in(window, cx);
-        scope.read(cx);
-        theme::install(cx);
+        theme::install(scope, cx);
         window.set_rem_size(theme::rem_size(window, cx));
         let screen = match self.mock_screen(window, cx) {
             Some(mocks) => mocks,

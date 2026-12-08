@@ -113,19 +113,19 @@ impl SettingsView {
     /// it.
     fn row(&self, setting: &'static dyn AnySetting, hit: Option<&Hit>, cx: &App) -> SettingRow {
         let scope = self.scope;
-        let (note, file, warning) = match setting.note(cx) {
+        let (note, file, warning) = match setting.note(scope, cx) {
             Some(Note::Info(note)) => (Some(note), None, None),
             Some(Note::File { label, path }) => (Some(label), Some(path), None),
             Some(Note::Warning(warning)) => (None, None, Some(warning)),
             None => (None, None, None),
         };
         let desktop = Desktop::global(cx);
-        let changed = setting.changed_from(cx);
+        let changed = setting.changed_from(scope, cx);
         let row = SettingRow::new(
             setting.key(),
             setting.name(),
             setting.description(),
-            setting_control(setting, &setting.state(cx), scope, scope),
+            setting_control(setting, &setting.state(scope, cx), scope, scope),
         )
         .matches(hit.map(|hit| hit.matches.clone()).unwrap_or_default())
         .note(note)
