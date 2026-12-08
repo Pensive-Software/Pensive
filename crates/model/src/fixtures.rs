@@ -20,11 +20,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use gpui::SharedString;
-
 use crate::{
     Branch, Changes, FileChange, GitBackend, Identity, Load, Merging, ProjectId, Projects,
-    Repository, Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
+    RemoteBranch, Repository, Stash, Trust, TrustedRepositories, Worktree, WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -229,32 +227,23 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
         name: name.to_string().into(),
         last_commit: ago(committed),
     };
-    // A remote's branches by their local names, since the remote's own name can have a `/` in it.
-    let remote = |name: &str, branches: &[(&str, u64)]| {
-        let branches = branches
-            .iter()
-            .map(|(local, committed)| branch(&format!("{name}/{local}"), *committed));
-        (
-            SharedString::from(name.to_string()),
-            branches.collect::<Vec<_>>(),
-        )
+    let remote = |remote: &str, branches: &[(&str, u64)]| -> Vec<RemoteBranch> {
+        let branch = |&(name, committed)| RemoteBranch::new(remote, name, ago(committed));
+        branches.iter().map(branch).collect()
     };
-    let repository =
-        |root: &str, worktrees, branches, remotes: Vec<(SharedString, Vec<Branch>)>, opened| {
-            let (remotes, remote_branches): (Vec<_>, Vec<_>) = remotes.into_iter().unzip();
-            let repository = Repository {
-                root: root.into(),
-                worktrees,
-                branches,
-                remote_branches: remote_branches.into_iter().flatten().collect(),
-                remotes,
-                identity: Identity {
-                    first_commits: vec![format!("first commit of {root}")],
-                    ..Identity::default()
-                },
-            };
-            (repository, ago(opened))
+    let repository = |root: &str, worktrees, branches, remote_branches, opened| {
+        let repository = Repository {
+            root: root.into(),
+            worktrees,
+            branches,
+            remote_branches,
+            identity: Identity {
+                first_commits: vec![format!("first commit of {root}")],
+                ..Identity::default()
+            },
         };
+        (repository, ago(opened))
+    };
 
     vec![
         repository(
@@ -282,14 +271,14 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                 branch("feat/command-palette", 3 * HOUR),
                 branch("master", 2 * WEEK),
             ],
-            vec![remote(
+            remote(
                 "origin",
                 &[
                     ("master", 40 * MINUTE),
                     ("feat/command-palette", 3 * HOUR),
                     ("morgan/devtools-panel", 6 * DAY),
                 ],
-            )],
+            ),
             2 * MINUTE,
         ),
         repository(
@@ -315,7 +304,7 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                 branch("hotfix/1.8.2", 2 * WEEK),
                 branch("master", 2 * WEEK),
             ],
-            vec![
+            [
                 remote(
                     "origin",
                     &[
@@ -329,7 +318,8 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
                     "team/mirror",
                     &[("release/1.9", 4 * WEEK), ("feat/offline-sync", 5 * DAY)],
                 ),
-            ],
+            ]
+            .concat(),
             26 * MINUTE,
         ),
         repository(
