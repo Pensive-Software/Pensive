@@ -28,9 +28,9 @@ impl FreeBranch<'_> {
     pub fn item(self, query: &Query, matches: Vec<Range<usize>>) -> Item {
         let checkout = match self.branch {
             ListedBranch::Local(branch) => Checkout::Existing(branch.name.clone()),
-            ListedBranch::Remote(branch) => Checkout::NewFrom {
+            ListedBranch::Remote(branch) => Checkout::Track {
                 branch: branch.name().to_owned().into(),
-                start: branch.full_name().clone(),
+                upstream: branch.full_name().clone(),
             },
         };
         let entry = branch_entry(query, self.project, self.branch, matches)

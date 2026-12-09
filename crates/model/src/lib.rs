@@ -39,7 +39,9 @@ pub use document::{
     Document, DocumentEvent, DocumentSide, DocumentSnapshot, LinesStamp, SyntaxViewport,
 };
 pub(crate) use generation::Ticket;
-pub use git::{Checkout, GitBackend, Identity, Merged, Repository, Restore, Restored, remote_key};
+pub use git::{
+    Checkout, GitBackend, Identity, Merged, Prompts, Repository, Restore, Restored, remote_key,
+};
 pub use git_problem::{GitProblem, GitVersion, Platform};
 pub use language::{TokenRole, TokenSpan};
 pub use language_server::{

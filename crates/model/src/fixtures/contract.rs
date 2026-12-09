@@ -13,7 +13,7 @@ use gpui::SharedString;
 
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
-    FileVersions, GitBackend, InProgress, LanguageServerBackend, Merged, RecentBackend,
+    FileVersions, GitBackend, InProgress, LanguageServerBackend, Merged, Prompts, RecentBackend,
     RecentProject, Restore, Restored, SessionFile, Source, Staging, Started, TokenRole, TomlFile,
     Tracking, Trust, Version, WorktreeFiles,
 };
@@ -598,7 +598,12 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
             "committing",
             backend.commit(worktree, Restricted, "Restricted"),
         ),
-        ("fetching", backend.fetch(worktree, Restricted)),
+        (
+            "fetching",
+            backend
+                .fetch(worktree, Restricted, Prompts::Allowed)
+                .map(drop),
+        ),
         ("pulling", backend.pull(worktree, Restricted)),
         ("pushing", backend.push(worktree, Restricted)),
         (
@@ -810,9 +815,12 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
 }
 
 /// After a fetch and a push, the branch has an upstream with every commit. A pull then leaves
-/// nothing behind, when the changes allow a merge.
+/// nothing behind, when the changes allow a merge. A fetch right after another moves no remote
+/// branch.
 fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree: &Path) {
-    backend.fetch(worktree, Trusted).unwrap();
+    backend.fetch(worktree, Trusted, Prompts::Never).unwrap();
+    let moved = backend.fetch(worktree, Trusted, Prompts::Never).unwrap();
+    assert!(!moved, "a second fetch moved a remote branch");
     backend.push(worktree, Trusted).unwrap();
     let changes = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert!(changes.upstream.is_some(), "the push set up no upstream");
@@ -840,7 +848,8 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
 /// How the branch checked out at `worktree` compares with its upstream, as the branch list says.
 fn branch_upstream(backend: &dyn GitBackend, worktree: &Path) -> Option<Tracking> {
     let repository = backend.repository(worktree, Trusted).unwrap();
-    let here = repository.worktrees.iter().find(|it| it.path == worktree);
+    let mut worktrees = repository.worktrees.iter();
+    let here = worktrees.find(|it| resolved(&it.path) == resolved(worktree));
     let name = here.and_then(|it| it.branch.clone());
     let name = name.expect("the worktree is on a branch");
     let mut branches = repository.branches.into_iter();
@@ -848,9 +857,9 @@ fn branch_upstream(backend: &dyn GitBackend, worktree: &Path) -> Option<Tracking
     branch.expect("the branch is listed").upstream
 }
 
-/// A clone of the repository is on its branch, tracking it on origin, and a new repository opens with no branches and
-/// nothing in it. Each is made in a folder that doesn't exist yet, beside the repository, and
-/// neither takes a folder that has files in it.
+/// A clone of the repository is on its branch, tracking it on origin, and a new repository opens
+/// with no branches and nothing in it. Each is made in a folder that doesn't exist yet, beside the
+/// repository, and neither takes a folder that has files in it.
 fn a_clone_and_a_new_repository_open_where_they_were_made(
     backend: &dyn GitBackend,
     worktree: &Path,
@@ -931,7 +940,7 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
     assert!(branches.iter().any(|branch| branch.name == "contract/new"));
 }
 
-/// A worktree is added for a new branch, for one from a remote branch, and for one that isn't
+/// A worktree is added for a new branch, for one tracking a remote branch, and for one that isn't
 /// checked out, and is listed with its branch at the path the call returns. A branch checked out
 /// in another worktree is refused, and so is a folder that's already a worktree, without leaving
 /// the new branch behind.
@@ -947,11 +956,11 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
             .map(Path::to_path_buf);
         assert_eq!(
             listed,
-            Some(added),
+            Some(added.clone()),
             "{} isn't listed where it was added",
             checkout.branch()
         );
-        anyhow::Ok(())
+        anyhow::Ok(added)
     };
 
     add(&Checkout::New("contract/worktree".into())).unwrap();
@@ -972,11 +981,19 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
 
     let remote = repository().remote_branches.first().cloned();
     let remote = remote.expect("the push made a remote branch");
-    let from_remote = Checkout::NewFrom {
+    let from_remote = Checkout::Track {
         branch: "contract/from-remote".into(),
-        start: remote.full_name().clone(),
+        upstream: remote.full_name().clone(),
     };
-    add(&from_remote).unwrap();
+    let tracking = add(&from_remote).unwrap();
+    assert_eq!(
+        branch_upstream(backend, &tracking),
+        Some(Tracking::Counts {
+            ahead: 0,
+            behind: 0
+        }),
+        "a branch made to track a remote branch doesn't"
+    );
 
     let repository = repository();
     let mut free = repository.branches.iter();

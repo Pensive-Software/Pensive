@@ -3,17 +3,21 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::Result;
-use futures::channel::oneshot;
+use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use gpui::{Context, SharedString, Task};
 
 use super::{GitWork, Operation, ProjectId, Projects, Trust, WorktreeState};
 use crate::{
-    Checkout, Failure, FileChange, GitBackend, Load, Merged, Notice, Origin, Restore, Restored,
-    Severity,
+    Checkout, Failure, FileChange, GitBackend, Load, Merged, Notice, Origin, Prompts, Restore,
+    Restored, Severity,
 };
+
+/// How long a fetch in the background waits after the last one.
+const BACKGROUND_FETCH_EVERY: Duration = Duration::from_secs(5 * 60);
 
 impl WorktreeState {
     /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
@@ -112,10 +116,86 @@ impl Projects {
         )
     }
 
-    /// Downloads what `worktree`'s remotes have, so its changes say how far behind it is.
+    /// Downloads what `worktree`'s remotes have, so its changes and its project's branches say
+    /// how far behind they are. Git may ask for a password.
     pub fn fetch(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write_work(worktree, GitWork::Fetch, cx, |git, worktree, trust| {
-            git.fetch(worktree, trust)
+        let project = self.project_at(worktree);
+        let fetch = self.write_work(worktree, GitWork::Fetch, cx, |git, worktree, trust| {
+            git.fetch(worktree, trust, Prompts::Allowed)
+        });
+        cx.spawn(async move |this, cx| {
+            if fetch.await?
+                && let Some(project) = project
+            {
+                let read = this.update(cx, |this, cx| this.read_repository(project, cx))?;
+                read.await.ok();
+            }
+            Ok(())
+        })
+    }
+
+    /// [`Self::fetch`] that the user didn't ask for, skipped in a repository that isn't trusted,
+    /// that Pensive fetched in the last five minutes, or where the user's own work is talking to
+    /// the remotes. It runs beside the writes rather than in line with them, so a slow remote
+    /// never holds up a commit, but the user's fetch, pull or push waits for it. Git asks for no
+    /// password, and a failure is held for the badge without a toast, in place of the last one.
+    /// The changes and branches are only read again when a remote branch moved.
+    pub fn fetch_in_background(&mut self, worktree: &Path, cx: &mut Context<Self>) {
+        let Some(project) = self.project_at(worktree) else {
+            return;
+        };
+        if self.trust(worktree) != Trust::Trusted || self.reaching_remote(project) {
+            return;
+        }
+        let now = self.now();
+        let state = self.project_states.entry(project).or_default();
+        let since = state.fetched.and_then(|at| now.duration_since(at).ok());
+        if since.is_some_and(|since| since < BACKGROUND_FETCH_EVERY) {
+            return;
+        }
+        state.fetched = Some(now);
+        let fetch = self.call_git(
+            worktree,
+            Failure::quiet("Couldn't fetch in the background"),
+            |git, worktree, trust| git.fetch(worktree, trust, Prompts::Never),
+            cx,
+        );
+        let fetching = cx
+            .spawn(async move |_, _| fetch.await.unwrap_or(false))
+            .shared();
+        let state = self.project_states.entry(project).or_default();
+        state.fetching = Some(fetching.clone());
+        let worktree = worktree.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            if !fetching.await {
+                return;
+            }
+            let reads = this.update(cx, |this, cx| {
+                (
+                    this.read_changes(worktree, cx),
+                    this.read_repository(project, cx),
+                )
+            });
+            if let Ok((changes, branches)) = reads {
+                changes.await.ok();
+                branches.await.ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Whether the user's fetch, pull or push is running or waiting in one of `project`'s
+    /// worktrees.
+    fn reaching_remote(&self, project: ProjectId) -> bool {
+        let Some(project) = self.project(project) else {
+            return false;
+        };
+        let worktrees = &project.repository.worktrees;
+        self.running.iter().any(|operation| match operation {
+            Operation::Git { worktree, work } => {
+                work.reaches_remote() && worktrees.iter().any(|it| &it.path == worktree)
+            }
+            _ => false,
         })
     }
 
@@ -144,7 +224,9 @@ impl Projects {
     ) -> Task<Result<()>> {
         let title = match checkout {
             Checkout::Existing(_) => "Couldn't switch branch",
-            Checkout::New(_) | Checkout::NewFrom { .. } => "Couldn't create branch",
+            Checkout::New(_) | Checkout::NewFrom { .. } | Checkout::Track { .. } => {
+                "Couldn't create branch"
+            }
         };
         // No control shows a refused checkout, so it toasts.
         let write = self.write(worktree, title.into(), cx, move |git, worktree, trust| {
@@ -270,7 +352,8 @@ impl Projects {
     }
 
     /// [`Self::write`] as `work`, which runs once at a time in `worktree` and reports how it
-    /// went to every view.
+    /// went to every view. Work that talks to the remotes also waits for a background fetch,
+    /// since Git fails one of two fetches that overlap when a remote branch moved.
     fn write_work<T: Send + 'static>(
         &mut self,
         worktree: &Path,
@@ -278,9 +361,12 @@ impl Projects {
         cx: &mut Context<Self>,
         git_work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
     ) -> Task<Result<T>> {
+        let project = self.project_at(worktree).filter(|_| work.reaches_remote());
+        let state = project.and_then(|project| self.project_states.get(&project));
+        let fetching = state.and_then(|state| state.fetching.clone());
         self.run(
             Operation::git(worktree, work),
-            |this, failure, cx| this.write(worktree, failure, cx, git_work),
+            |this, failure, cx| this.write_after(fetching, worktree, failure, cx, git_work),
             |_| None,
             cx,
         )
@@ -296,10 +382,25 @@ impl Projects {
         cx: &mut Context<Self>,
         work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
     ) -> Task<Result<T>> {
+        self.write_after(None, worktree, failure, cx, work)
+    }
+
+    /// [`Self::write`], starting once `after` ends too.
+    fn write_after<T: Send + 'static>(
+        &mut self,
+        after: Option<Shared<Task<bool>>>,
+        worktree: &Path,
+        failure: Failure,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
+    ) -> Task<Result<T>> {
         let (done, written) = oneshot::channel();
         let worktree = worktree.to_path_buf();
         self.writes.push(
             async move |this, cx| {
+                if let Some(after) = after {
+                    after.await;
+                }
                 let Ok(write) =
                     this.update(cx, |this, cx| this.call_git(&worktree, failure, work, cx))
                 else {
@@ -349,7 +450,10 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
     use super::*;
-    use crate::{Staging, fixtures};
+    use crate::{
+        Notices, Staging, TrustedRepositories,
+        fixtures::{self, FakeGit, RefusedWrite, RemoteCall},
+    };
 
     #[gpui::test]
     async fn staging_is_written_to_git_and_survives_the_next_read(cx: &mut TestAppContext) {
@@ -444,5 +548,101 @@ mod tests {
         projects.read_with(cx, |projects, _| {
             assert!(projects.changes(&root).unwrap().merging().is_some());
         });
+    }
+
+    /// Every fetch that runs fails, so each shows in the notices: held without a toast, and in
+    /// place of the one before.
+    #[gpui::test]
+    async fn a_background_fetch_waits_five_minutes_and_fails_quietly(cx: &mut TestAppContext) {
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let git = Arc::new(FakeGit::default());
+        git.refuse_writes(Some(RefusedWrite::Fetch));
+        let projects = cx.new(|_| fixtures::trusting(git));
+        let at = fixtures::as_of();
+        let fetch_at = |minutes: u64, cx: &mut TestAppContext| {
+            projects.update(cx, |projects, cx| {
+                projects.as_of = Some(at + Duration::from_secs(minutes * 60));
+                projects.fetch_in_background(&root, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let notices = Notices::global(cx).read(cx);
+                let counts = notices
+                    .held()
+                    .iter()
+                    .map(|held| held.count)
+                    .collect::<Vec<_>>();
+                (notices.errors_reported(), counts, notices.toasts().len())
+            })
+        };
+
+        assert_eq!(fetch_at(0, cx), (1, vec![1], 0));
+        assert_eq!(
+            fetch_at(4, cx),
+            (1, vec![1], 0),
+            "fetched again within five minutes"
+        );
+        assert_eq!(fetch_at(5, cx), (2, vec![1], 0));
+
+        projects.update(cx, |projects, cx| {
+            projects.set_trusted_repositories(TrustedRepositories::default(), cx)
+        });
+        assert_eq!(
+            fetch_at(10, cx),
+            (2, vec![1], 0),
+            "fetched in a repository that isn't trusted"
+        );
+        projects.update(cx, |projects, cx| {
+            projects.set_trusted_repositories(fixtures::trusted(), cx)
+        });
+        assert_eq!(
+            fetch_at(11, cx),
+            (3, vec![1], 0),
+            "the skipped fetch started the five minutes"
+        );
+    }
+
+    /// A commit clicked while a background fetch runs waits for nothing but the writes before it.
+    /// The fake answers at once, so this checks the fetch takes no place in that line.
+    #[gpui::test]
+    async fn a_background_fetch_never_holds_up_a_write(cx: &mut TestAppContext) {
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
+        projects.update(cx, |projects, cx| {
+            projects.fetch_in_background(&root, cx);
+            assert!(
+                !projects.writes.is_busy(),
+                "the fetch is in line with the writes"
+            );
+        });
+    }
+
+    /// Git fails one of two fetches of a remote that overlap, so the user's pull waits for the
+    /// background fetch, and a background fetch never starts beside the user's pull. The test
+    /// executor never runs two Git calls at once, so the first half only checks the order.
+    #[gpui::test]
+    async fn a_pull_and_a_background_fetch_never_overlap(cx: &mut TestAppContext) {
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let git = Arc::new(FakeGit::default());
+        let projects = cx.new(|_| fixtures::trusting(git.clone()));
+        let pull = projects.update(cx, |projects, cx| {
+            projects.as_of = Some(fixtures::as_of());
+            projects.fetch_in_background(&root, cx);
+            projects.pull(&root, cx)
+        });
+        pull.await.unwrap();
+        let background = RemoteCall::Fetch(Prompts::Never);
+        assert_eq!(git.reached_remote(), [background, RemoteCall::Pull]);
+
+        let pull = projects.update(cx, |projects, cx| {
+            projects.as_of = Some(fixtures::as_of() + BACKGROUND_FETCH_EVERY);
+            let pull = projects.pull(&root, cx);
+            projects.fetch_in_background(&root, cx);
+            pull
+        });
+        pull.await.unwrap();
+        cx.run_until_parked();
+        let calls = git.reached_remote();
+        assert_eq!(calls[2..], [RemoteCall::Pull], "fetched beside the pull");
     }
 }

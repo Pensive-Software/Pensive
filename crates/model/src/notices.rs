@@ -75,6 +75,15 @@ impl Notices {
         self.add(notice, false, cx);
     }
 
+    /// [`Self::report_shown`], dropping the held notice with the same origin and title first, so
+    /// a failure that repeats holds only its latest.
+    pub fn replace_shown(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        let same =
+            |held: &Held| held.notice.origin == notice.origin && held.notice.title == notice.title;
+        self.held.retain(|held| !same(held));
+        self.add(notice, false, cx);
+    }
+
     fn add(&mut self, notice: Notice, toast: bool, cx: &mut Context<Self>) {
         let id = self.next_id;
         self.next_id += 1;

@@ -73,7 +73,7 @@ impl Projects {
     }
 
     /// The project with a worktree at `worktree`.
-    fn project_at(&self, worktree: &Path) -> Option<ProjectId> {
+    pub(super) fn project_at(&self, worktree: &Path) -> Option<ProjectId> {
         let project = self.projects.iter().find(|project| {
             let worktrees = &project.repository.worktrees;
             worktrees.iter().any(|it| it.path == worktree)

@@ -20,8 +20,8 @@ use super::changes;
 use super::states::State;
 use crate::{
     Base, Branch, Changes, Checkout, FileKey, FileSource, FileVersions, FixtureGap, GitBackend,
-    Merged, RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile, Tracking, Trust,
-    Upstream, Version, Worktree, WorktreeFiles, clock,
+    Merged, Prompts, RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile,
+    Tracking, Trust, Upstream, Version, Worktree, WorktreeFiles, clock,
 };
 use worktree::git_order;
 pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
@@ -76,11 +76,23 @@ pub struct FakeGit {
     /// The trust each worktree's changes, and each file's versions by its path, were last read
     /// with.
     read_with: Mutex<HashMap<(PathBuf, Option<PathBuf>), Trust>>,
+    /// Each fetch, pull and push, in the order they ran.
+    reached_remote: Mutex<Vec<RemoteCall>>,
+}
+
+/// A call to [`FakeGit`] that talks to a remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteCall {
+    Fetch(Prompts),
+    Pull,
+    Push,
 }
 
 /// A write that [`FakeGit`] can refuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefusedWrite {
+    /// As when the remote wants a password Git may not ask for.
+    Fetch,
     Push,
     Stash,
     /// Keeping a trust key, as on a read-only mount.
@@ -148,6 +160,7 @@ impl FakeGit {
             failing: Mutex::default(),
             refusing: Mutex::default(),
             read_with: Mutex::default(),
+            reached_remote: Mutex::default(),
         }
     }
 
@@ -177,6 +190,10 @@ impl FakeGit {
         }
         let worktree = worktree.display();
         match write {
+            RefusedWrite::Fetch => bail!(
+                "`git fetch --quiet` failed in {worktree}: fatal: could not read Username for \
+                 'https://github.com': terminal prompts disabled"
+            ),
             RefusedWrite::Push => {
                 bail!("`git push --quiet` failed in {worktree}: ! [rejected] (fetch first)")
             }
@@ -192,6 +209,15 @@ impl FakeGit {
     }
 
     /// The trust the changes in `worktree` were last read with, or the versions of `file`.
+    /// Each fetch, pull and push so far, in the order they ran.
+    pub fn reached_remote(&self) -> Vec<RemoteCall> {
+        self.reached_remote.lock().expect("not poisoned").clone()
+    }
+
+    fn reach_remote(&self, call: RemoteCall) {
+        self.reached_remote.lock().expect("not poisoned").push(call);
+    }
+
     pub fn read_with(&self, worktree: &Path, file: Option<&Path>) -> Option<Trust> {
         let read = (worktree.to_path_buf(), file.map(Path::to_path_buf));
         self.read_with
@@ -575,13 +601,16 @@ impl GitBackend for FakeGit {
     }
 
     /// The samples' remotes have nothing new.
-    fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()> {
+    fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool> {
         trust.allow_write()?;
-        self.sample(worktree).map(drop)
+        self.reach_remote(RemoteCall::Fetch(prompts));
+        self.refuse_write(RefusedWrite::Fetch, worktree)?;
+        self.sample(worktree).map(|_| false)
     }
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
+        self.reach_remote(RemoteCall::Pull);
         self.refuse_unless(
             worktree,
             Changes::can_merge,
@@ -598,6 +627,7 @@ impl GitBackend for FakeGit {
 
     fn push(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
+        self.reach_remote(RemoteCall::Push);
         self.refuse_write(RefusedWrite::Push, worktree)?;
         self.in_worktree(worktree, |state| {
             for recorded in &mut state.commits {
@@ -629,6 +659,14 @@ impl GitBackend for FakeGit {
         let here = here.expect("the sample has the worktree");
         let branch = repository.branch_for(checkout, worktree, true)?;
         repository.worktrees[here].branch = Some(branch);
+        let upstream = repository.upstream_of(checkout);
+        drop(repositories);
+        if !matches!(checkout, Checkout::Existing(_)) {
+            self.in_worktree(worktree, |state| {
+                state.upstream = upstream;
+                Ok(())
+            })?;
+        }
         Ok(())
     }
 
@@ -680,7 +718,13 @@ impl GitBackend for FakeGit {
             branch: Some(branch),
             last_change,
         });
+        let upstream = repository.upstream_of(checkout);
+        drop(repositories);
         self.add_empty(folder);
+        self.in_worktree(folder, |state| {
+            state.upstream = upstream;
+            Ok(())
+        })?;
         Ok(folder.to_path_buf())
     }
 
@@ -828,7 +872,10 @@ impl Repository {
             bail!("a branch named {name} already exists");
         }
         let last_commit = match checkout {
-            Checkout::NewFrom { start, .. } => {
+            Checkout::NewFrom { start, .. }
+            | Checkout::Track {
+                upstream: start, ..
+            } => {
                 let mut remote = self.remote_branches.iter();
                 if !known(&self.branches, start) && !remote.any(|it| it.full_name() == start) {
                     bail!("there's no branch named {start}");
@@ -840,12 +887,30 @@ impl Repository {
                 here.map_or(SystemTime::UNIX_EPOCH, |here| here.last_change)
             }
         };
+        let upstream = matches!(checkout, Checkout::Track { .. }).then_some(Tracking::Counts {
+            ahead: 0,
+            behind: 0,
+        });
         self.branches.push(Branch {
             name: name.clone(),
             last_commit,
-            upstream: None,
+            upstream,
         });
         Ok(name.clone())
+    }
+
+    /// What the branch `checkout` creates tracks, level with it. `None` for an existing branch,
+    /// whose upstream the sample doesn't keep.
+    fn upstream_of(&self, checkout: &Checkout) -> Option<Upstream> {
+        let Checkout::Track { upstream, .. } = checkout else {
+            return None;
+        };
+        let mut remote = self.remote_branches.iter();
+        let remote = remote.find(|it| it.full_name() == upstream)?;
+        Some(Upstream {
+            remote: remote.remote().to_owned().into(),
+            behind: 0,
+        })
     }
 
     /// When the local or remote branch `name` was last committed to, or the epoch for none.

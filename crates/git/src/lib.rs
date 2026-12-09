@@ -24,8 +24,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, RemoteBranch,
-    Repository, Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, Prompts,
+    RemoteBranch, Repository, Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -182,8 +182,8 @@ impl GitBackend for GitCli {
         commit::commit(&self.writing(worktree, trust)?, message)
     }
 
-    fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()> {
-        remote::fetch(&self.writing(worktree, trust)?)
+    fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool> {
+        remote::fetch(&self.writing(worktree, trust)?.prompting(prompts))
     }
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
@@ -591,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_from_a_remote_branch_doesnt_track_it() {
+    fn a_worktree_tracks_a_remote_branch_only_when_asked() {
         let repo = Repo::new();
         repo.commit_all_empty("on main");
         repo.run(&["config", "remote.origin.url", "../remote.git"]);
@@ -601,35 +601,44 @@ mod tests {
             "+refs/heads/*:refs/remotes/origin/*",
         ]);
         repo.run(&["update-ref", "refs/remotes/origin/feat", "HEAD"]);
-        repo.run(&[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/feat",
-        ]);
-        let remote: Vec<_> = repo
-            .read()
-            .remote_branches
-            .into_iter()
-            .map(|it| it.full_name().clone())
-            .collect();
-        assert_eq!(remote, ["origin/feat"]);
-
-        let checkout = Checkout::NewFrom {
-            branch: "feat".into(),
-            start: "origin/feat".into(),
+        let upstream = |branch: &str| {
+            let output = repo
+                .command()
+                .args([
+                    "rev-parse",
+                    "--abbrev-ref",
+                    &format!("{branch}@{{upstream}}"),
+                ])
+                .output()
+                .unwrap();
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
         };
-        let folder = repo.dir.path().join("feat");
-        GitCli::from_env()
-            .add_worktree(&repo.path(), Trust::Trusted, &folder, &checkout)
-            .unwrap();
-        let upstream = repo
-            .command()
-            .args(["rev-parse", "feat@{upstream}"])
-            .output();
-        assert!(
-            !upstream.unwrap().status.success(),
-            "feat tracks origin/feat"
+
+        let add = |name: &str, checkout: Checkout| {
+            let folder = repo.dir.path().join(name);
+            GitCli::from_env()
+                .add_worktree(&repo.path(), Trust::Trusted, &folder, &checkout)
+                .unwrap();
+        };
+        add(
+            "feat",
+            Checkout::Track {
+                branch: "feat".into(),
+                upstream: "origin/feat".into(),
+            },
         );
+        add(
+            "other",
+            Checkout::NewFrom {
+                branch: "other".into(),
+                start: "origin/feat".into(),
+            },
+        );
+        assert_eq!(upstream("feat").as_deref(), Some("origin/feat"));
+        assert_eq!(upstream("other"), None);
     }
 
     /// Windows needs a privilege to make a symlink.
@@ -736,6 +745,118 @@ mod tests {
             error.to_string().contains("refused by the hook"),
             "{error:#}"
         );
+    }
+
+    /// `git credential fill` asks for a username as a fetch from a remote that wants one does.
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_that_never_prompts_runs_no_askpass_program() {
+        use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
+
+        let repo = Repo::new();
+        let asked = repo.dir.path().join("asked");
+        let askpass = repo.dir.path().join("askpass");
+        let script = format!("#!/bin/sh\ntouch '{}'\necho someone\n", asked.display());
+        fs::write(&askpass, script).unwrap();
+        fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
+        let (cli, path) = (GitCli::from_env(), repo.path());
+        let fill = |prompts: Prompts| {
+            let runner = cli.writing(&path, Trust::Trusted).unwrap();
+            let mut command = runner.prompting(prompts).command().unwrap();
+            if prompts == Prompts::Allowed {
+                // As when the environment names none, which outranks core.askPass.
+                command.env_remove("GIT_ASKPASS");
+            }
+            let core_askpass = format!("core.askPass={}", askpass.display());
+            command
+                .args(["-c", &core_askpass, "credential", "fill"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let mut child = command.spawn().unwrap();
+            let mut input = child.stdin.take().unwrap();
+            input
+                .write_all(b"protocol=https\nhost=example.com\n\n")
+                .unwrap();
+            drop(input);
+            child.wait().unwrap();
+            fs::remove_file(&asked).is_ok()
+        };
+        assert!(!fill(Prompts::Never), "asked for a password");
+        assert!(fill(Prompts::Allowed), "the askpass program never ran");
+    }
+
+    /// SSH that never answers stands in for an unreachable host or a prompt on a terminal.
+    #[cfg(unix)]
+    #[test]
+    fn a_fetch_nobody_can_answer_is_stopped_at_its_time_limit() {
+        use std::{os::unix::fs::PermissionsExt as _, time::Duration};
+
+        let repo = Repo::new();
+        repo.commit_all_empty("first");
+        let ssh = repo.dir.path().join("ssh");
+        fs::write(&ssh, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        repo.run(&["config", "core.sshCommand", &ssh.display().to_string()]);
+        repo.run(&["remote", "add", "origin", "ssh://example.invalid/repo.git"]);
+
+        let (cli, path) = (GitCli::from_env(), repo.path());
+        let runner = cli.writing(&path, Trust::Trusted).unwrap();
+        let runner = runner
+            .prompting(Prompts::Never)
+            .limited(Duration::from_secs(1));
+        let error = remote::fetch(&runner).unwrap_err();
+        assert!(error.to_string().contains("was stopped"), "{error:#}");
+    }
+
+    /// Why the user's fetch, pull and push wait for a background fetch: when two fetches that
+    /// bring in the same new commit overlap, Git fails one. A hook that holds each fetch's ref
+    /// update for a second makes them overlap on any machine, where they'd otherwise miss each
+    /// other by a fraction of a second. The later one finds the ref changed under it.
+    #[cfg(unix)]
+    #[test]
+    fn git_fails_one_of_two_fetches_that_overlap() {
+        use std::{os::unix::fs::PermissionsExt as _, thread};
+
+        let repo = Repo::new();
+        repo.commit_all_empty("first");
+        repo.run(&[
+            "init",
+            "-q",
+            "--bare",
+            "--initial-branch=main",
+            "../remote.git",
+        ]);
+        repo.run(&["remote", "add", "origin", "../remote.git"]);
+        let cli = GitCli::from_env();
+        cli.push(&repo.path(), Trust::Trusted).unwrap();
+        repo.run(&["clone", "-q", "../remote.git", "../other"]);
+        let theirs = [
+            "-C",
+            "../other",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "theirs",
+        ];
+        repo.run(&theirs);
+        repo.run(&["-C", "../other", "push", "-q"]);
+        let hook = repo.path().join(".git/hooks/reference-transaction");
+        let script = "#!/bin/sh\ncat >/dev/null\ncase \"$1\" in prepar*) sleep 1 ;; esac\n";
+        fs::write(&hook, script).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path = repo.path();
+        let fetch = || cli.fetch(&path, Trust::Trusted, Prompts::Never);
+        let fetches = thread::scope(|scope| {
+            let first = scope.spawn(fetch);
+            let second = scope.spawn(fetch);
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        let failed = fetches.iter().filter(|fetched| fetched.is_err());
+        let git = cli.finder.git().unwrap();
+        assert_eq!(failed.count(), 1, "Git {}: {fetches:?}", git.version);
     }
 
     #[test]
@@ -1356,7 +1477,8 @@ mod tests {
         repo.commit_all_empty("ours");
         // A setting that would otherwise rebase the branch onto theirs.
         repo.run(&["config", "pull.rebase", "true"]);
-        cli.fetch(&repo.path(), Trust::Trusted).unwrap();
+        let moved = cli.fetch(&repo.path(), Trust::Trusted, Prompts::Never);
+        assert!(moved.unwrap(), "the fetch moved no remote branch");
         assert_eq!(repo.changes().upstream.unwrap().behind, 1);
 
         assert!(cli.pull(&repo.path(), Trust::Trusted).is_err());

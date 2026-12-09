@@ -35,6 +35,11 @@ impl GitWork {
         GitWork::DropStash,
     ];
 
+    /// Whether it talks to the remotes, which two at once of in one repository can make fail.
+    pub(super) fn reaches_remote(self) -> bool {
+        matches!(self, GitWork::Fetch | GitWork::Pull | GitWork::Push)
+    }
+
     /// What it says when Git refused, such as "Couldn't push".
     pub fn failed(self) -> &'static str {
         match self {

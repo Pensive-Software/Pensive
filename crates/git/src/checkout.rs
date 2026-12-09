@@ -18,6 +18,7 @@ pub(crate) fn check_out(cli: &Runner<'_>, checkout: &Checkout) -> Result<()> {
         Checkout::Existing(branch) => &["--no-guess", branch],
         Checkout::New(branch) => &["--create", branch],
         Checkout::NewFrom { branch, start } => &["--no-track", "--create", branch, start],
+        Checkout::Track { branch, upstream } => &["--track", "--create", branch, upstream],
     };
     cli.git(&[&["switch", "--quiet"], args, &["--"]].concat())
         .map(drop)
@@ -38,6 +39,7 @@ pub(crate) fn add_worktree(
         Checkout::Existing(branch) => (&["--no-guess-remote"], branch),
         Checkout::New(branch) => (&["-b", branch], "HEAD"),
         Checkout::NewFrom { branch, start } => (&["--no-track", "-b", branch], start),
+        Checkout::Track { branch, upstream } => (&["--track", "-b", branch], upstream),
     };
     let mut args: Vec<&OsStr> = ["worktree", "add", "--quiet"].map(OsStr::new).into();
     args.extend(flags.iter().map(OsStr::new));

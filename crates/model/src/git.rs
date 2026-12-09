@@ -85,7 +85,8 @@ pub trait GitBackend: Send + Sync + Debug {
     fn commit(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()>;
 
     /// Downloads what the remotes have, so the changes can say how far behind the upstream is.
-    fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()>;
+    /// Returns whether a remote branch moved.
+    fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool>;
 
     /// Moves the branch up to its upstream. Fails rather than merge or rebase when both have
     /// commits the other doesn't, and while a merge is left to finish.
@@ -151,6 +152,15 @@ pub trait GitBackend: Send + Sync + Debug {
     fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()>;
 }
 
+/// Whether Git may ask for a password, in a window a credential helper or SSH opens. Git never
+/// asks on a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prompts {
+    Allowed,
+    /// For work the user didn't ask for, which fails instead.
+    Never,
+}
+
 /// How a merge went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Merged {
@@ -171,13 +181,21 @@ pub enum Checkout {
         branch: SharedString,
         start: SharedString,
     },
+    /// Starts at the remote branch `upstream`, such as `origin/release/1.9`, and tracks it.
+    Track {
+        branch: SharedString,
+        upstream: SharedString,
+    },
 }
 
 impl Checkout {
     /// The local branch checked out.
     pub fn branch(&self) -> &SharedString {
         match self {
-            Self::Existing(branch) | Self::New(branch) | Self::NewFrom { branch, .. } => branch,
+            Self::Existing(branch)
+            | Self::New(branch)
+            | Self::NewFrom { branch, .. }
+            | Self::Track { branch, .. } => branch,
         }
     }
 }
