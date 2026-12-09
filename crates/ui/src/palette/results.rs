@@ -521,8 +521,8 @@ fn new_repository(query: &Query) -> Results {
     };
     if name.is_empty() {
         let detail = match query.projects_folder {
-            Some(folder) => format!("Pensive makes a folder with that name in {}", folder.shown),
-            None => "Pensive makes a folder with that name in one you pick".into(),
+            Some(folder) => format!("Tarkka makes a folder with that name in {}", folder.shown),
+            None => "Tarkka makes a folder with that name in one you pick".into(),
         };
         return empty("Name the new repository", detail);
     }
@@ -663,7 +663,7 @@ fn clone_url(text: &str) -> Option<Repo> {
 
 #[cfg(test)]
 mod tests {
-    use model::fixtures::{self, HARBOR, PENSIVE};
+    use model::fixtures::{self, HARBOR, TARKKA};
 
     use super::*;
     use crate::{
@@ -687,7 +687,7 @@ mod tests {
     ) -> Query<'a> {
         Query {
             projects,
-            shown: Some((PENSIVE, Path::new(fixtures::PENSIVE_ROOT))),
+            shown: Some((TARKKA, Path::new(fixtures::TARKKA_ROOT))),
             worktree_parent: None,
             desktop: Box::leak(Box::default()),
             tab,
@@ -834,8 +834,8 @@ mod tests {
     fn settings_only_shows_when_searched_for() {
         let projects = fixtures::projects();
         let commands = |text| labels(results(&query(&projects, Tab::Commands, None, text)));
-        assert!(!commands("").contains(&"Pensive (1)".to_string()));
-        assert_eq!(commands("sett"), ["Pensive (1)"]);
+        assert!(!commands("").contains(&"Tarkka (1)".to_string()));
+        assert_eq!(commands("sett"), ["Tarkka (1)"]);
     }
 
     #[test]
@@ -860,7 +860,7 @@ mod tests {
             } => Some((project, name)),
             _ => None,
         });
-        assert_eq!(create, Some((PENSIVE, "fix".into())));
+        assert_eq!(create, Some((TARKKA, "fix".into())));
     }
 
     /// Each row's action under the `worktree:` keyword, with `text` typed.
@@ -873,7 +873,7 @@ mod tests {
 
     fn add_worktree(folder: &str, checkout: Checkout) -> Action {
         Action::AddWorktree {
-            project: PENSIVE,
+            project: TARKKA,
             folder: folder.into(),
             checkout,
             new_window: false,
@@ -887,11 +887,11 @@ mod tests {
             worktree_actions(""),
             [
                 add_worktree(
-                    "~/Projects/pensive-worktrees/master",
+                    "~/Projects/tarkka-worktrees/master",
                     Checkout::Existing("master".into())
                 ),
                 add_worktree(
-                    "~/Projects/pensive-worktrees/morgan-devtools-panel",
+                    "~/Projects/tarkka-worktrees/morgan-devtools-panel",
                     Checkout::Track {
                         branch: "morgan/devtools-panel".into(),
                         upstream: "origin/morgan/devtools-panel".into(),
@@ -903,7 +903,7 @@ mod tests {
 
     #[test]
     fn a_new_worktree_branch_starts_here_or_from_the_newest_base() {
-        let folder = "~/Projects/pensive-worktrees/fix-tooltip";
+        let folder = "~/Projects/tarkka-worktrees/fix-tooltip";
         assert_eq!(
             worktree_actions("fix/tooltip"),
             [
@@ -930,9 +930,9 @@ mod tests {
     }
 
     fn on_detached_head<'a>(query: Query<'a>) -> Query<'a> {
-        let detached = Path::new(fixtures::PENSIVE_DETACHED);
+        let detached = Path::new(fixtures::TARKKA_DETACHED);
         Query {
-            shown: Some((PENSIVE, detached)),
+            shown: Some((TARKKA, detached)),
             ..query
         }
     }
@@ -949,7 +949,7 @@ mod tests {
         assert_eq!(
             actions,
             [add_worktree(
-                "~/Projects/pensive-worktrees/fix-tooltip",
+                "~/Projects/tarkka-worktrees/fix-tooltip",
                 Checkout::NewFrom {
                     branch: "fix/tooltip".into(),
                     start: "origin/master".into(),
@@ -974,7 +974,7 @@ mod tests {
                 action => panic!("{action:?} isn't a merge"),
             })
             .collect();
-        let from = |branch: &str| (PENSIVE, branch.to_string());
+        let from = |branch: &str| (TARKKA, branch.to_string());
         assert_eq!(
             merged,
             [
@@ -1000,10 +1000,10 @@ mod tests {
                 .collect()
         };
         let merge = Action::Narrow(Keyword::Merge);
-        let pensive = (PENSIVE, fixtures::PENSIVE_ROOT);
+        let tarkka = (TARKKA, fixtures::TARKKA_ROOT);
         let harbor = (HARBOR, "~/code/harbor");
-        assert!(actions(pensive).contains(&merge));
-        assert!(!actions(pensive).contains(&Action::AbortMerge));
+        assert!(actions(tarkka).contains(&merge));
+        assert!(!actions(tarkka).contains(&Action::AbortMerge));
         assert!(actions(harbor).contains(&Action::AbortMerge));
         assert!(!actions(harbor).contains(&merge));
     }
@@ -1108,7 +1108,7 @@ mod tests {
         let (title, _) = results.empty.unwrap();
         assert_eq!(
             title,
-            "feat/palette-scopes is checked out at ~/Projects/pensive-wt/palette-scopes"
+            "feat/palette-scopes is checked out at ~/Projects/tarkka-wt/palette-scopes"
         );
     }
 

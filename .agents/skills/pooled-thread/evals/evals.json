@@ -32,7 +32,7 @@
       "assertions": [
         "One thread launches into the free slot with `existing_worktree`",
         "The other two tasks go to `script/worktree queue`, each with its title on the first line",
-        "Exactly one scheduled task titled \"Start queued Pensive tasks\" exists, set to run once",
+        "Exactly one scheduled task titled \"Start queued Tarkka tasks\" exists, set to run once",
         "No new T3 worktree is created",
         "The reply says which tasks are queued and their place in line"
       ]

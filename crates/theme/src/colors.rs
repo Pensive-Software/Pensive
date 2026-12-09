@@ -21,7 +21,7 @@ pub struct ThemeColors {
     pub surface_selected: Hsla,
     /// The drop shadow under floating surfaces. Each `Shadow` size scales its alpha.
     pub shadow: Hsla,
-    /// The shadow around the window, where Pensive draws the window's frame.
+    /// The shadow around the window, where Tarkka draws the window's frame.
     pub window_shadow: Hsla,
     /// What dims the window behind the command palette. The Scrim setting sets how much.
     pub scrim: Hsla,

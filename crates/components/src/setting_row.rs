@@ -228,7 +228,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         )
                         .note(Some("Saved in".into()))
                         .link(
-                            "~/.config/pensive/themes/nord.toml",
+                            "~/.config/tarkka/themes/nord.toml",
                             "Click to open in Files",
                             |_, _| {},
                         )
@@ -239,7 +239,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             "Calm has larger text and 30 px rows",
                             SegmentedControl::new("density-control", ["Calm", "Dense"], Some(1)),
                         )
-                        .tag(Some("pensive".into()))
+                        .tag(Some("tarkka".into()))
                         .changed_from(Some("Calm".into()))
                         .on_reset(|_, _| {})
                         .into_any_element(),
@@ -255,7 +255,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             "code-colors",
                             "Code colors",
                             "Syntax colors from another theme. Follows Theme until it's set",
-                            Select::new("code-colors-select", "Pensive Light"),
+                            Select::new("code-colors-select", "Tarkka Light"),
                         )
                         .warning(Some(
                             "Made for light themes, so contrast might be harmed".into(),

@@ -1,4 +1,4 @@
-//! The Git, config and language server backends Pensive starts with: the real ones on the
+//! The Git, config and language server backends Tarkka starts with: the real ones on the
 //! desktop, and the sample ones in the browser and in a demo build.
 
 use std::{path::PathBuf, sync::Arc};
@@ -39,7 +39,7 @@ pub fn startup() -> Startup {
     let paths = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let recent = config::RecentFile::find();
     if recent.is_none() {
-        eprintln!("Couldn't find a home folder, so Pensive won't remember the projects opened");
+        eprintln!("Couldn't find a home folder, so Tarkka won't remember the projects opened");
     }
     let git = Arc::new(git::GitCli::from_env());
     let language_servers = Arc::new(lsp::LanguageServers::default());
@@ -54,7 +54,7 @@ pub fn startup() -> Startup {
     }
 }
 
-/// An error for a Git Pensive can't use, with this platform's instructions.
+/// An error for a Git Tarkka can't use, with this platform's instructions.
 #[cfg(not(any(target_family = "wasm", feature = "demo")))]
 fn problems(found: Result<git::Git, GitProblem>) -> Vec<Notice> {
     let problem = found.err();

@@ -104,7 +104,7 @@ mod tests {
     use std::path::Path;
 
     use gpui::{AppContext as _, TestAppContext};
-    use model::fixtures::{self, PENSIVE, PENSIVE_ROOT};
+    use model::fixtures::{self, TARKKA, TARKKA_ROOT};
 
     use super::*;
 
@@ -118,12 +118,12 @@ mod tests {
         let base = |cx: &mut TestAppContext| {
             cx.run_until_parked();
             projects.read_with(cx, |projects, _| {
-                let changes = projects.changes(Path::new(PENSIVE_ROOT)).unwrap();
+                let changes = projects.changes(Path::new(TARKKA_ROOT)).unwrap();
                 changes.base.as_ref().map(|base| base.branch.to_string())
             })
         };
         assert_eq!(base(cx).as_deref(), Some("master"));
-        let project = Scope::Project(PENSIVE.0);
+        let project = Scope::Project(TARKKA.0);
         let pick = |branch: Option<&str>, cx: &mut TestAppContext| {
             cx.update(|cx| {
                 let choices = choices(project, cx);
@@ -136,7 +136,7 @@ mod tests {
         pick(Some("feat/command-palette"), cx);
         assert_eq!(base(cx), None);
         cx.update(|cx| {
-            let source = cx.global::<Settings>().project_source(PENSIVE.0).unwrap();
+            let source = cx.global::<Settings>().project_source(TARKKA.0).unwrap();
             assert!(source.contains("base_branch"), "{source}");
         });
         pick(None, cx);

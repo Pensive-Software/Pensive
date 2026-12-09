@@ -943,26 +943,26 @@ mod tests {
     use std::sync::Arc;
 
     use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext, point, px};
-    use model::fixtures::{FakeConfig, PENSIVE};
+    use model::fixtures::{FakeConfig, TARKKA};
 
     use super::*;
     use crate::{
         smooth_scroll::WHEEL_GLIDE,
-        test_support::{pensive_window, run_frames},
+        test_support::{run_frames, tarkka_window},
     };
 
     fn settings_window(cx: &mut TestAppContext) -> (Entity<SettingsView>, &mut VisualTestContext) {
-        let (root, cx) = pensive_window(cx);
-        root.update_in(cx, |pensive, window, cx| pensive.open_settings(window, cx));
+        let (root, cx) = tarkka_window(cx);
+        root.update_in(cx, |tarkka, window, cx| tarkka.open_settings(window, cx));
         cx.run_until_parked();
-        let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
+        let view = root.read_with(cx, |tarkka, _| tarkka.settings_view().unwrap());
         (view, cx)
     }
 
     #[gpui::test]
     fn settings_open_on_everywhere_and_the_window_keeps_its_projects(cx: &mut TestAppContext) {
         let (view, cx) = settings_window(cx);
-        let project = Scope::Project(PENSIVE.0);
+        let project = Scope::Project(TARKKA.0);
         let drawn = |cx: &mut VisualTestContext| {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
@@ -1011,7 +1011,7 @@ mod tests {
     ) {
         let (view, cx) = settings_window(cx);
         declare_project_only(cx);
-        let project = Scope::Project(model::fixtures::PENSIVE.0);
+        let project = Scope::Project(model::fixtures::TARKKA.0);
         let only = view.update(cx, |view, cx| {
             view.show_scope(project, cx);
             let outline = outline(project, cx);
@@ -1031,7 +1031,7 @@ mod tests {
     fn switching_scope_stays_in_a_category_both_list(cx: &mut TestAppContext) {
         let (view, cx) = settings_window(cx);
         declare_project_only(cx);
-        let project = Scope::Project(model::fixtures::PENSIVE.0);
+        let project = Scope::Project(model::fixtures::TARKKA.0);
         let after = |scope, cx: &mut VisualTestContext| {
             let outline = cx.update(|_, cx| outline(scope, cx));
             outline
@@ -1076,13 +1076,13 @@ mod tests {
 
     #[gpui::test]
     fn the_palettes_gear_opens_the_palettes_settings(cx: &mut TestAppContext) {
-        let (root, cx) = pensive_window(cx);
+        let (root, cx) = tarkka_window(cx);
         cx.dispatch_action(crate::root::OpenPalette);
         cx.run_until_parked();
         let gear = cx.debug_bounds("palette-settings").unwrap();
         cx.simulate_click(gear.center(), Modifiers::none());
         settle(cx);
-        let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
+        let view = root.read_with(cx, |tarkka, _| tarkka.settings_view().unwrap());
         let palette = view.update(cx, |_, cx| {
             outline(Scope::Everywhere, cx)
                 .iter()
@@ -1100,7 +1100,7 @@ mod tests {
 
     #[gpui::test]
     fn ctrl_enter_on_a_palette_setting_shows_it_in_settings(cx: &mut TestAppContext) {
-        let (root, cx) = pensive_window(cx);
+        let (root, cx) = tarkka_window(cx);
         cx.dispatch_action(crate::root::OpenPalette);
         cx.run_until_parked();
         // Second on the second page of its category, so landing on the page alone won't pass.
@@ -1108,7 +1108,7 @@ mod tests {
         cx.simulate_input(&format!("setting:{}", setting.name));
         cx.dispatch_action(crate::palette::ConfirmSecondary);
         settle(cx);
-        let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
+        let view = root.read_with(cx, |tarkka, _| tarkka.settings_view().unwrap());
         let (spot, reading, scope) =
             view.read_with(cx, |view, _| (view.current, view.reading, view.scope));
         assert!(spot.page > 0 && reading > 0, "{spot:?} {reading}");
@@ -1120,30 +1120,30 @@ mod tests {
 
     #[gpui::test]
     fn ctrl_enter_shows_a_setting_where_the_project_sets_it(cx: &mut TestAppContext) {
-        let (root, cx) = pensive_window(cx);
-        cx.update(|_, cx| Settings::load_project(PENSIVE.0, "density = \"dense\"\n", cx));
+        let (root, cx) = tarkka_window(cx);
+        cx.update(|_, cx| Settings::load_project(TARKKA.0, "density = \"dense\"\n", cx));
         cx.dispatch_action(crate::root::OpenPalette);
         cx.run_until_parked();
         cx.simulate_input("setting:Density");
         cx.dispatch_action(crate::palette::ConfirmSecondary);
         settle(cx);
-        let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
+        let view = root.read_with(cx, |tarkka, _| tarkka.settings_view().unwrap());
         let scope = view.read_with(cx, |view, _| view.scope);
-        assert_eq!(scope, Scope::Project(PENSIVE.0));
+        assert_eq!(scope, Scope::Project(TARKKA.0));
     }
 
     #[gpui::test]
     fn ctrl_enter_shows_a_setting_only_a_project_has(cx: &mut TestAppContext) {
-        let (root, cx) = pensive_window(cx);
+        let (root, cx) = tarkka_window(cx);
         cx.dispatch_action(crate::root::OpenPalette);
         cx.run_until_parked();
         cx.simulate_input("setting:Base branch");
         cx.dispatch_action(crate::palette::ConfirmSecondary);
         settle(cx);
-        let view = root.read_with(cx, |pensive, _| pensive.settings_view().unwrap());
+        let view = root.read_with(cx, |tarkka, _| tarkka.settings_view().unwrap());
         let (scope, spot, reading) =
             view.read_with(cx, |view, _| (view.scope, view.current, view.reading));
-        assert_eq!(scope, Scope::Project(PENSIVE.0));
+        assert_eq!(scope, Scope::Project(TARKKA.0));
         let shown = view.update(cx, |_, cx| {
             outline(scope, cx)[spot.category].pages[spot.page].settings[reading].key()
         });

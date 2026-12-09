@@ -92,7 +92,7 @@ fn a_write_goes_ahead_as_the_table_says(
     }
     if let Some(offered) = action.offered() {
         let expected = outcome == Outcome::Allowed;
-        assert_eq!(offered(&changes), expected, "{at}: Pensive's offer");
+        assert_eq!(offered(&changes), expected, "{at}: Tarkka's offer");
     }
     let before = Snapshot::of(backend, worktree, Trusted);
     match action.run(backend, worktree, &changes, &repository) {
@@ -308,7 +308,7 @@ fn lists_the_main_worktree_first(backend: &dyn GitBackend, worktree: &Path) {
 }
 
 /// Uses a folder of its own, since a worktree's root can already hold `.toml` files, such as the
-/// pensive sample's `Cargo.toml`.
+/// tarkka sample's `Cargo.toml`.
 fn a_folder_lists_its_toml_files_as_last_written(backend: &dyn GitBackend, worktree: &Path) {
     let folder = Path::new("contract-toml");
     let listed = |folder: &Path| backend.toml_files(worktree, folder).unwrap();
@@ -1184,9 +1184,9 @@ fn opening_settings_never_changes_them(backend: &dyn ConfigBackend) {
 
 fn a_project_file_is_replaced_by_each_write(backend: &dyn ConfigBackend) {
     assert_eq!(backend.read_projects().unwrap(), []);
-    for text in ["theme = \"pensive-paper\"\n", "density = \"dense\"\n"] {
-        backend.write_project("pensive", text).unwrap();
-        let project = TomlFile::new("pensive", text);
+    for text in ["theme = \"tarkka-paper\"\n", "density = \"dense\"\n"] {
+        backend.write_project("tarkka", text).unwrap();
+        let project = TomlFile::new("tarkka", text);
         assert_eq!(backend.read_projects().unwrap(), [project]);
     }
 }

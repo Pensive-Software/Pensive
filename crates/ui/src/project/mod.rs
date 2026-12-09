@@ -288,7 +288,7 @@ impl ProjectView {
             this.select(key.clone(), None, cx)
         });
         background_fetch::fetch(&projects, &worktree, cx);
-        // Git may have changed while another app had focus, and the remotes while Pensive was
+        // Git may have changed while another app had focus, and the remotes while Tarkka was
         // away.
         let refocused = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
@@ -1071,13 +1071,13 @@ mod tests {
     };
     use model::{
         GitBackend, Trust,
-        fixtures::{self, FailingRead, FakeGit, PENSIVE, PENSIVE_ROOT, RefusedWrite},
+        fixtures::{self, FailingRead, FakeGit, RefusedWrite, TARKKA, TARKKA_ROOT},
     };
 
     use super::*;
     use crate::{popover::PopoverHost as _, text_editing::TextEditing as _};
 
-    /// A window on the pensive sample's view, with the fake Git it reads.
+    /// A window on the tarkka sample's view, with the fake Git it reads.
     async fn project_window(
         cx: &mut TestAppContext,
     ) -> (
@@ -1103,10 +1103,10 @@ mod tests {
         let git = Arc::new(git);
         // Trusted, so the tests can stage, commit and push.
         let projects = cx.new(|_| fixtures::trusting(git.clone()));
-        let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
+        let open = projects.update(cx, |projects, cx| projects.open(TARKKA_ROOT.into(), cx));
         let project = open.await.unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            ProjectView::new(projects.clone(), project, PENSIVE_ROOT.into(), window, cx)
+            ProjectView::new(projects.clone(), project, TARKKA_ROOT.into(), window, cx)
         });
         cx.run_until_parked();
         (view, projects, git, cx)
@@ -1114,7 +1114,7 @@ mod tests {
 
     fn changes(projects: &Entity<Projects>, cx: &mut VisualTestContext) -> Arc<Changes> {
         projects.read_with(cx, |projects, _| {
-            projects.changes(Path::new(PENSIVE_ROOT)).unwrap().clone()
+            projects.changes(Path::new(TARKKA_ROOT)).unwrap().clone()
         })
     }
 
@@ -1133,11 +1133,11 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn staging_outside_pensive_shows_when_the_window_is_focused_again(
+    async fn staging_outside_tarkka_shows_when_the_window_is_focused_again(
         cx: &mut TestAppContext,
     ) {
         let (_, projects, git, cx) = project_window(cx).await;
-        let root = Path::new(PENSIVE_ROOT);
+        let root = Path::new(TARKKA_ROOT);
         let unstaged = changes(&projects, cx);
         let unstaged = unstaged.uncommitted.iter();
         let path = unstaged
@@ -1279,9 +1279,7 @@ mod tests {
         let project = view.read_with(cx, |view, _| view.project);
         // Another view on the same worktree, as a window switching worktree drops.
         let starter = cx.update(|window, cx| {
-            cx.new(|cx| {
-                ProjectView::new(projects.clone(), project, PENSIVE_ROOT.into(), window, cx)
-            })
+            cx.new(|cx| ProjectView::new(projects.clone(), project, TARKKA_ROOT.into(), window, cx))
         });
         starter.update(cx, |starter, cx| starter.sync(Control::Push, cx));
         drop(starter);
@@ -1299,7 +1297,7 @@ mod tests {
     async fn try_again_reads_the_changes_a_failed_read_left_out(cx: &mut TestAppContext) {
         let failing = FakeGit::failing(FailingRead::Changes);
         let (view, projects, git, cx) = project_window_on(failing, cx).await;
-        let root = Path::new(PENSIVE_ROOT);
+        let root = Path::new(TARKKA_ROOT);
         let load = |cx: &mut VisualTestContext| {
             projects.read_with(cx, |projects, _| projects.changes_load(root).cloned())
         };
@@ -1318,11 +1316,11 @@ mod tests {
         crate::test_support::init(cx);
         let projects = cx.new(|_| fixtures::loading_projects());
         let (_, cx) = cx.add_window_view(|window, cx| {
-            ProjectView::new(projects.clone(), PENSIVE, PENSIVE_ROOT.into(), window, cx)
+            ProjectView::new(projects.clone(), TARKKA, TARKKA_ROOT.into(), window, cx)
         });
         cx.run_until_parked();
         let load = projects.read_with(cx, |projects, _| {
-            projects.changes_load(Path::new(PENSIVE_ROOT)).cloned()
+            projects.changes_load(Path::new(TARKKA_ROOT)).cloned()
         });
         assert!(matches!(load, Some(Load::Loading)), "a second read started");
     }
@@ -1425,7 +1423,7 @@ mod tests {
             path: fixtures::LANGUAGE_SAMPLE.into(),
         };
         let editor = view.read_with(cx, |view, _| view.editor.clone());
-        let model::Version::Text(text) = git.read_file(Path::new(PENSIVE_ROOT), &key.path).unwrap()
+        let model::Version::Text(text) = git.read_file(Path::new(TARKKA_ROOT), &key.path).unwrap()
         else {
             panic!("the sample is text");
         };
@@ -1478,7 +1476,7 @@ mod tests {
         cx.run_until_parked();
         let path = folder.join("rows/new.rs");
         let listed = projects.read_with(cx, |projects, _| {
-            let files = projects.files(Path::new(PENSIVE_ROOT)).unwrap();
+            let files = projects.files(Path::new(TARKKA_ROOT)).unwrap();
             files.files.contains(&path)
         });
         assert!(listed, "the tree doesn't list {}", path.display());
@@ -1496,7 +1494,7 @@ mod tests {
     async fn a_name_thats_taken_keeps_the_row_open_and_escape_closes_it(cx: &mut TestAppContext) {
         let (view, _, git, cx) = project_window(cx).await;
         let open = view.read_with(cx, |view, _| view.selected.clone().unwrap().path);
-        let text = git.read_file(Path::new(PENSIVE_ROOT), &open).unwrap();
+        let text = git.read_file(Path::new(TARKKA_ROOT), &open).unwrap();
 
         name_new_file(&view, &open.file_name().unwrap().to_string_lossy(), cx);
         assert!(new_file_folder(&view, cx).is_some(), "the row closed");
@@ -1506,7 +1504,7 @@ mod tests {
                 .expect("no notice says why");
             assert_eq!(notice.title, "Couldn't create file");
         });
-        assert_eq!(git.read_file(Path::new(PENSIVE_ROOT), &open).unwrap(), text);
+        assert_eq!(git.read_file(Path::new(TARKKA_ROOT), &open).unwrap(), text);
 
         cx.simulate_keystrokes("escape");
         assert_eq!(new_file_folder(&view, cx), None);
@@ -1518,7 +1516,7 @@ mod tests {
         let (view, _, git, cx) = project_window(cx).await;
         let open = view.read_with(cx, |view, _| view.selected.clone().unwrap().path);
         let unlisted = open.parent().unwrap().join("unlisted.rs");
-        git.write_file(Path::new(PENSIVE_ROOT), &unlisted, "kept\n")
+        git.write_file(Path::new(TARKKA_ROOT), &unlisted, "kept\n")
             .unwrap();
 
         name_new_file(&view, "unlisted.rs", cx);
@@ -1530,7 +1528,7 @@ mod tests {
             assert_eq!(notice.title, "Couldn't create file");
             assert_eq!(notice.origin, Origin::Git);
         });
-        let kept = git.read_file(Path::new(PENSIVE_ROOT), &unlisted).unwrap();
+        let kept = git.read_file(Path::new(TARKKA_ROOT), &unlisted).unwrap();
         assert_eq!(kept, model::Version::Text("kept\n".into()));
     }
 
@@ -1608,7 +1606,7 @@ mod tests {
         })
     }
 
-    /// The pensive sample, in which Git refuses `write`.
+    /// The tarkka sample, in which Git refuses `write`.
     async fn refusing(
         write: RefusedWrite,
         cx: &mut TestAppContext,

@@ -147,7 +147,7 @@ mod tests {
     use gpui::TestAppContext;
     use model::{
         TomlFile,
-        fixtures::{FakeConfig, PENSIVE},
+        fixtures::{FakeConfig, TARKKA},
     };
     use theme::ActiveTheme;
 
@@ -169,18 +169,18 @@ mod tests {
     #[gpui::test]
     fn a_project_file_applies_in_its_project_and_records_the_repository(cx: &mut TestAppContext) {
         let config = Arc::new(FakeConfig::new("", &[]));
-        let text = "theme = \"pensive-paper\"\n\n[project]\npath = \"~/Projects/pensive\"\n";
+        let text = "theme = \"tarkka-paper\"\n\n[project]\npath = \"~/Projects/tarkka\"\n";
         config.edit_project("mine", text);
         let projects = synced(&config, cx);
         cx.update(|cx| {
             assert_eq!(
-                theme::THEME.get_in(Scope::Project(PENSIVE.0), cx),
-                "pensive-paper"
+                theme::THEME.get_in(Scope::Project(TARKKA.0), cx),
+                "tarkka-paper"
             );
-            assert_eq!(theme::THEME.get_in(Scope::Everywhere, cx), "pensive-dark");
+            assert_eq!(theme::THEME.get_in(Scope::Everywhere, cx), "tarkka-dark");
         });
         let id = projects.read_with(cx, |projects, _| {
-            let project = projects.project(PENSIVE).unwrap();
+            let project = projects.project(TARKKA).unwrap();
             project.repository.identity.id.clone().unwrap()
         });
         let saved = config.read_projects().unwrap();
@@ -193,12 +193,10 @@ mod tests {
     fn picking_a_theme_a_project_shares_sets_it_only_in_that_project(cx: &mut TestAppContext) {
         let config = Arc::new(FakeConfig::new("", &[]));
         let projects = synced(&config, cx);
-        projects.update(cx, |projects, cx| {
-            projects.read_themes(PENSIVE, cx).detach()
-        });
+        projects.update(cx, |projects, cx| projects.read_themes(TARKKA, cx).detach());
         cx.run_until_parked();
         cx.update(|cx| {
-            let project = Scope::Project(PENSIVE.0);
+            let project = Scope::Project(TARKKA.0);
             theme::install(project, cx);
             let theme = cx.global::<Settings>().find("theme").unwrap();
             let settings::ControlState::Select { options, .. } = theme.state(project, cx) else {
@@ -226,14 +224,14 @@ mod tests {
         synced(&config, cx);
         cx.update(|cx| {
             let density = cx.global::<Settings>().find("density").unwrap();
-            let project = Scope::Project(PENSIVE.0);
+            let project = Scope::Project(TARKKA.0);
             Settings::edit_in(project, cx, |cx| density.step(1, project, cx));
         });
         cx.run_until_parked();
         let saved = config.read_projects().unwrap();
         assert_eq!(saved.len(), 1, "{saved:?}");
         let TomlFile { name, text } = &saved[0];
-        assert_eq!(name, "pensive");
+        assert_eq!(name, "tarkka");
         assert!(
             text.contains("[project]") && text.contains("density = "),
             "{text}"
@@ -266,9 +264,9 @@ mod tests {
         cx.run_until_parked();
         let themes = config.read_themes().unwrap();
         assert_eq!(themes.len(), 1);
-        assert_eq!(themes[0].name, "pensive-dark-copy");
-        assert!(config.settings().contains("theme = \"pensive-dark-copy\""));
-        cx.update(|cx| assert_eq!(cx.theme().name, "pensive-dark-copy"));
+        assert_eq!(themes[0].name, "tarkka-dark-copy");
+        assert!(config.settings().contains("theme = \"tarkka-dark-copy\""));
+        cx.update(|cx| assert_eq!(cx.theme().name, "tarkka-dark-copy"));
     }
 
     #[gpui::test]
@@ -276,20 +274,20 @@ mod tests {
         let config = Arc::new(FakeConfig::new("", &[]));
         synced(&config, cx);
         cx.update(|cx| {
-            let project = Scope::Project(PENSIVE.0);
+            let project = Scope::Project(TARKKA.0);
             let theme = cx.global::<Settings>().find("theme").unwrap();
-            Settings::load_project(PENSIVE.0, "theme = \"pensive-paper\"\n", cx);
+            Settings::load_project(TARKKA.0, "theme = \"tarkka-paper\"\n", cx);
             theme::install(project, cx);
             theme.run_action(0, Scope::Everywhere, cx);
         });
         cx.run_until_parked();
         let TomlFile { name, text } = config.read_themes().unwrap().remove(0);
-        assert_eq!(name, "pensive-dark-copy");
-        assert!(text.contains("# A copy of Pensive Dark."), "{text}");
-        assert!(config.settings().contains("theme = \"pensive-dark-copy\""));
+        assert_eq!(name, "tarkka-dark-copy");
+        assert!(text.contains("# A copy of Tarkka Dark."), "{text}");
+        assert!(config.settings().contains("theme = \"tarkka-dark-copy\""));
         cx.update(|cx| {
-            let theme = theme::THEME.get_in(Scope::Project(PENSIVE.0), cx);
-            assert_eq!(theme, "pensive-paper");
+            let theme = theme::THEME.get_in(Scope::Project(TARKKA.0), cx);
+            assert_eq!(theme, "tarkka-paper");
         });
     }
 
@@ -298,17 +296,17 @@ mod tests {
         let config = Arc::new(FakeConfig::new("", &[]));
         synced(&config, cx);
         cx.update(|cx| {
-            let project = Scope::Project(PENSIVE.0);
+            let project = Scope::Project(TARKKA.0);
             let theme = cx.global::<Settings>().find("theme").unwrap();
-            Settings::load_project(PENSIVE.0, "theme = \"pensive-paper\"\n", cx);
+            Settings::load_project(TARKKA.0, "theme = \"tarkka-paper\"\n", cx);
             Settings::edit_in(project, cx, |cx| theme.run_action(0, project, cx));
         });
         cx.run_until_parked();
         assert_eq!(config.settings(), "");
         cx.update(|cx| {
             assert_eq!(
-                theme::THEME.get_in(Scope::Project(PENSIVE.0), cx),
-                "pensive-paper-copy"
+                theme::THEME.get_in(Scope::Project(TARKKA.0), cx),
+                "tarkka-paper-copy"
             );
         });
     }
@@ -318,22 +316,20 @@ mod tests {
         let config = Arc::new(FakeConfig::new("", &[]));
         let projects = synced(&config, cx);
         let read = |cx: &mut TestAppContext| {
-            projects.update(cx, |projects, cx| {
-                projects.read_themes(PENSIVE, cx).detach()
-            });
+            projects.update(cx, |projects, cx| projects.read_themes(TARKKA, cx).detach());
             cx.run_until_parked();
         };
         read(cx);
         for _ in 0..2 {
             cx.update(|cx| {
                 let theme = cx.global::<Settings>().find("theme").unwrap();
-                Settings::load_project(PENSIVE.0, "theme = \"project/team-dusk\"\n", cx);
-                theme.run_action(0, Scope::Project(PENSIVE.0), cx);
+                Settings::load_project(TARKKA.0, "theme = \"project/team-dusk\"\n", cx);
+                theme.run_action(0, Scope::Project(TARKKA.0), cx);
             });
             cx.run_until_parked();
         }
         let themes =
-            projects.read_with(cx, |projects, _| projects.themes(PENSIVE).unwrap().to_vec());
+            projects.read_with(cx, |projects, _| projects.themes(TARKKA).unwrap().to_vec());
         let names: Vec<_> = themes.iter().map(|theme| theme.name.as_str()).collect();
         assert_eq!(names, ["team-dusk", "team-dusk-copy", "team-dusk-copy-2"]);
         let copy = &themes[1].text;
@@ -342,7 +338,7 @@ mod tests {
         assert_eq!(config.settings(), "");
         cx.update(|cx| {
             assert_eq!(
-                theme::THEME.get_in(Scope::Project(PENSIVE.0), cx),
+                theme::THEME.get_in(Scope::Project(TARKKA.0), cx),
                 "project/team-dusk-copy-2"
             );
             assert_eq!(theme::apply(cx), Vec::<String>::new());
@@ -351,17 +347,15 @@ mod tests {
 
     #[gpui::test]
     fn a_shared_theme_is_reported_missing_only_once_its_projects_are_read(cx: &mut TestAppContext) {
-        let config = Arc::new(FakeConfig::new("theme = \"pensive-light\"\n", &[]));
+        let config = Arc::new(FakeConfig::new("theme = \"tarkka-light\"\n", &[]));
         let projects = synced(&config, cx);
         cx.update(|cx| {
-            Settings::load_project(PENSIVE.0, "theme = \"project/gone\"\n", cx);
-            theme::install(Scope::Project(PENSIVE.0), cx);
+            Settings::load_project(TARKKA.0, "theme = \"project/gone\"\n", cx);
+            theme::install(Scope::Project(TARKKA.0), cx);
             assert_eq!(theme::apply(cx), Vec::<String>::new());
-            assert_eq!(cx.theme().name, "Pensive Light");
+            assert_eq!(cx.theme().name, "Tarkka Light");
         });
-        projects.update(cx, |projects, cx| {
-            projects.read_themes(PENSIVE, cx).detach()
-        });
+        projects.update(cx, |projects, cx| projects.read_themes(TARKKA, cx).detach());
         cx.run_until_parked();
         let problems = cx.update(theme::apply);
         assert_eq!(problems, ["There's no theme named `project/gone`"]);

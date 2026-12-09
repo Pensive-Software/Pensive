@@ -87,7 +87,7 @@ pub enum Control<T: 'static> {
 }
 
 /// The value of a [`Control::Folder`] setting: an absolute path, since a relative one would depend
-/// on where Pensive was started.
+/// on where Tarkka was started.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct Folder(PathBuf);

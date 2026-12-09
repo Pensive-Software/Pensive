@@ -35,11 +35,11 @@ pub(crate) fn mocks() -> Vec<Mock> {
             ThemeGallery.into_any_element()
         })),
         size(Mock::new("theme", "light", |_, cx| {
-            cx.set_global(Theme::pensive_light());
+            cx.set_global(Theme::tarkka_light());
             mock::element_view(cx, || ThemeGallery.into_any_element())
         })),
         size(Mock::new("theme", "paper", |_, cx| {
-            cx.set_global(Theme::pensive_paper());
+            cx.set_global(Theme::tarkka_paper());
             mock::element_view(cx, || ThemeGallery.into_any_element())
         })),
         size(Mock::new("theme", "override", |_, cx| {

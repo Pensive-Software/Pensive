@@ -15,9 +15,9 @@ macro_rules! bundled {
     };
 }
 
-/// Pensive's logo, Lucide icons (ISC license, `assets/icons/LICENSE`) and language logos from Simple
+/// Tarkka's logo, Lucide icons (ISC license, `assets/icons/LICENSE`) and language logos from Simple
 /// Icons (CC0, `assets/icons/languages/LICENSE`), each at the version named in its file, and the
-/// window controls, drawn for Pensive.
+/// window controls, drawn for Tarkka.
 const FILES: &[(&str, &[u8])] = bundled![
     "logo.svg",
     "icons/archive.svg",

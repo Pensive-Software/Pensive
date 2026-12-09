@@ -1,6 +1,6 @@
 //! The trait that language server backends implement, and what a server reports about a file.
 //!
-//! A server analyzes the files in one worktree. Pensive opens its copy of each uncommitted file
+//! A server analyzes the files in one worktree. Tarkka opens its copy of each uncommitted file
 //! there, so the server reads unsaved edits, and asks it about that text. Offsets are UTF-8
 //! bytes in the snapshot a result is stamped with, never the server's own coordinates.
 

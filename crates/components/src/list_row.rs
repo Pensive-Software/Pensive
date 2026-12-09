@@ -449,7 +449,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             "A file's symbols",
                             column(vec![
                                 file("h", "root.rs", RingFill::Empty).disclosure(true),
-                                ListRow::new("i", "Pensive::render")
+                                ListRow::new("i", "Tarkka::render")
                                     .depth(1)
                                     .compact()
                                     .code()

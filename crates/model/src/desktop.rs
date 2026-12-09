@@ -1,4 +1,4 @@
-//! What Pensive knows about the computer it runs on, which the app reads once at startup.
+//! What Tarkka knows about the computer it runs on, which the app reads once at startup.
 
 use std::path::{Path, PathBuf};
 
@@ -52,8 +52,8 @@ mod tests {
             ..Desktop::default()
         };
         assert_eq!(
-            desktop.shown(Path::new("/home/you/.config/pensive/themes/nord.toml")),
-            "~/.config/pensive/themes/nord.toml"
+            desktop.shown(Path::new("/home/you/.config/tarkka/themes/nord.toml")),
+            "~/.config/tarkka/themes/nord.toml"
         );
         assert_eq!(desktop.shown(Path::new("/etc/nord.toml")), "/etc/nord.toml");
     }

@@ -1,4 +1,4 @@
-//! The backends for Pensive's folders on disk: the config folder, and the list of projects
+//! The backends for Tarkka's folders on disk: the config folder, and the list of projects
 //! opened in the state folder.
 
 mod recent;
@@ -16,8 +16,8 @@ use model::{ConfigBackend, TomlFile};
 use notify::{RecursiveMode, Watcher};
 pub use recent::RecentFile;
 
-/// Pensive's folder in each of the user's folders, such as `~/.config/pensive`.
-const FOLDER: &str = if cfg!(windows) { "Pensive" } else { "pensive" };
+/// Tarkka's folder in each of the user's folders, such as `~/.config/tarkka`.
+const FOLDER: &str = if cfg!(windows) { "Tarkka" } else { "tarkka" };
 
 #[derive(Debug)]
 pub struct ConfigFolder {
@@ -25,7 +25,7 @@ pub struct ConfigFolder {
 }
 
 impl ConfigFolder {
-    /// `~/.config/pensive` on Linux and macOS, `%APPDATA%\Pensive` on Windows. `None` when
+    /// `~/.config/tarkka` on Linux and macOS, `%APPDATA%\Tarkka` on Windows. `None` when
     /// there's no home folder.
     pub fn find() -> Option<Self> {
         let base = etcetera::choose_base_strategy().ok()?;
@@ -157,19 +157,19 @@ mod tests {
     #[test]
     fn keeps_the_config_contract() {
         let dir = tempfile::tempdir().unwrap();
-        let not_created_yet = dir.path().join("pensive");
+        let not_created_yet = dir.path().join("tarkka");
         model::fixtures::contract::config(&ConfigFolder::new(not_created_yet));
     }
 
     #[test]
     fn opening_settings_creates_the_file_and_its_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let folder = ConfigFolder::new(dir.path().join("pensive"));
+        let folder = ConfigFolder::new(dir.path().join("tarkka"));
 
         let file = folder.settings_file().unwrap();
 
         let file = file.unwrap();
-        assert_eq!(file, dir.path().join("pensive").join("settings.toml"));
+        assert_eq!(file, dir.path().join("tarkka").join("settings.toml"));
         assert_eq!(fs::read_to_string(&file).unwrap(), "");
     }
 
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn opening_settings_through_a_dangling_symlink_creates_its_target() {
         let dir = tempfile::tempdir().unwrap();
-        let dotfiles = dir.path().join("dotfiles").join("pensive.toml");
+        let dotfiles = dir.path().join("dotfiles").join("tarkka.toml");
         let link = dir.path().join("settings.toml");
         std::os::unix::fs::symlink(&dotfiles, &link).unwrap();
 

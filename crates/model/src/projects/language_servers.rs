@@ -2,7 +2,7 @@
 //!
 //! A server starts the first time a document in its language opens in a trusted repository, so
 //! a review of files no server covers never starts one. One that fails to start, or stops, isn't tried again until
-//! Pensive restarts, so a broken server can't flood the notices.
+//! Tarkka restarts, so a broken server can't flood the notices.
 
 use std::{
     collections::HashMap,
@@ -261,7 +261,7 @@ mod tests {
     use super::*;
     use crate::{
         FileEvent, FileKey, SessionFile, Source, Starting,
-        fixtures::{self, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT},
+        fixtures::{self, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE, TARKKA_ROOT},
     };
 
     /// The fake's server, which starts when a test lets it and stops when told.
@@ -331,14 +331,14 @@ mod tests {
             };
             projects
                 .update(cx, |projects, cx| {
-                    projects.open_document(PENSIVE_ROOT.into(), key.clone(), cx)
+                    projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
                 })
                 .await
                 .unwrap();
             cx.run_until_parked();
             projects.read_with(cx, |projects, _| {
                 projects
-                    .document(Path::new(PENSIVE_ROOT), &key)
+                    .document(Path::new(TARKKA_ROOT), &key)
                     .unwrap()
                     .clone()
             })
@@ -353,7 +353,7 @@ mod tests {
             assert_eq!(document.language_server(), Some(FAKE_SERVER));
         });
 
-        // It stops, and a file opens before Pensive hears, which starts another.
+        // It stops, and a file opens before Tarkka hears, which starts another.
         let (running, stop) = servers.stops.lock().unwrap().remove(0);
         running.store(false, Ordering::Release);
         let second = open("crates/components/src/palette/row.rs", cx).await;

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use gpui::{AnyView, App, Context, Window};
 use mock::Mock;
-use model::fixtures::{PENSIVE, PENSIVE_ROOT, SAMPLE_PROJECT_THEME};
+use model::fixtures::{SAMPLE_PROJECT_THEME, TARKKA, TARKKA_ROOT};
 use settings::{Scope, Settings};
 use theme::DensityPreset;
 
@@ -28,16 +28,16 @@ const SIZE: Spot = Spot {
     page: 1,
 };
 
-/// A window on pensive with Settings open, set up by `setup`.
+/// A window on tarkka with Settings open, set up by `setup`.
 fn window(
     setup: fn(&mut SettingsView, &mut Context<SettingsView>),
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    let view = mock_window::pensive(Some(PENSIVE), window, cx);
-    view.update(cx, |pensive, cx| {
-        pensive.open_settings(window, cx);
-        if let Some(settings) = pensive.settings_view() {
+    let view = mock_window::tarkka(Some(TARKKA), window, cx);
+    view.update(cx, |tarkka, cx| {
+        tarkka.open_settings(window, cx);
+        if let Some(settings) = tarkka.settings_view() {
             settings.update(cx, setup);
         }
     });
@@ -46,7 +46,7 @@ fn window(
 
 /// Shows the project's settings.
 fn in_project(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
-    view.show_scope(Scope::Project(PENSIVE.0), cx);
+    view.show_scope(Scope::Project(TARKKA.0), cx);
 }
 
 fn untouched(_: &mut SettingsView, _: &mut Context<SettingsView>) {}
@@ -159,26 +159,26 @@ pub(crate) fn mocks() -> Vec<Mock> {
             view
         }),
         mock_window::mock("settings", "code_colors_warning", |w, cx| {
-            Settings::load("code_colors = \"pensive-light\"\n", cx);
+            Settings::load("code_colors = \"tarkka-light\"\n", cx);
             theme::apply(cx);
             window(untouched, w, cx)
         }),
         mock_window::mock("settings", "theme_duplicated", |w, cx| {
-            let copy = "extends = \"pensive-dark\"\n".to_string();
+            let copy = "extends = \"tarkka-dark\"\n".to_string();
             cx.set_global(model::Desktop {
                 home: Some("/home/you".into()),
                 file_manager: "Files".into(),
             });
             cx.default_global::<theme::UserThemes>().load(
-                [("pensive-dark-copy".to_string(), copy)],
-                Some("/home/you/.config/pensive/themes".into()),
+                [("tarkka-dark-copy".to_string(), copy)],
+                Some("/home/you/.config/tarkka/themes".into()),
             );
-            Settings::load("theme = \"pensive-dark-copy\"\n", cx);
+            Settings::load("theme = \"tarkka-dark-copy\"\n", cx);
             theme::apply(cx);
             window(untouched, w, cx)
         }),
         mock_window::mock("settings", "project_changes_density", |w, cx| {
-            Settings::load_project(PENSIVE.0, "density = \"dense\"\n", cx);
+            Settings::load_project(TARKKA.0, "density = \"dense\"\n", cx);
             theme::apply(cx);
             window(
                 |view, cx| {
@@ -195,14 +195,14 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 file_manager: "Files".into(),
             });
             let theme = ("team-dusk".to_string(), SAMPLE_PROJECT_THEME.to_string());
-            let folder = Path::new(PENSIVE_ROOT).join(model::PROJECT_THEMES);
+            let folder = Path::new(TARKKA_ROOT).join(model::PROJECT_THEMES);
             cx.default_global::<theme::UserThemes>().load_project(
-                PENSIVE.0,
-                "pensive".into(),
+                TARKKA.0,
+                "tarkka".into(),
                 [theme],
                 folder,
             );
-            Settings::load_project(PENSIVE.0, "theme = \"project/team-dusk\"\n", cx);
+            Settings::load_project(TARKKA.0, "theme = \"project/team-dusk\"\n", cx);
             theme::apply(cx);
             window(in_project, w, cx)
         }),
@@ -220,7 +220,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
             window(
                 |view, cx| {
                     // After the window declares it, so the file's value is kept.
-                    Settings::load_project(PENSIVE.0, "base_branch = \"master\"\n", cx);
+                    Settings::load_project(TARKKA.0, "base_branch = \"master\"\n", cx);
                     in_project(view, cx);
                     view.jump_to(GIT, None, cx);
                 },

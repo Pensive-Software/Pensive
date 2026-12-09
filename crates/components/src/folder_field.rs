@@ -69,11 +69,11 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 .section(
                     "Folders",
                     [
-                        ("Default", r"C:\Users\sam\AppData\Local\Pensive"),
-                        ("Picked", "/home/sam/.cache/pensive"),
+                        ("Default", r"C:\Users\sam\AppData\Local\Tarkka"),
+                        ("Picked", "/home/sam/.cache/tarkka"),
                         (
                             "Long",
-                            "/Volumes/Projects/clients/northwind/tooling/caches/pensive",
+                            "/Volumes/Projects/clients/northwind/tooling/caches/tarkka",
                         ),
                     ]
                     .map(|(label, folder)| {
@@ -103,7 +103,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let clicks = self.clicks.clone();
             div().size_full().child(
-                FolderField::new("cache", "/home/sam/.cache/pensive")
+                FolderField::new("cache", "/home/sam/.cache/tarkka")
                     .on_click(move |_, _| clicks.set(clicks.get() + 1)),
             )
         }

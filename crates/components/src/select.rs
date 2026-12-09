@@ -191,7 +191,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
             crate::Gallery::new("Select")
                 .section(
                     "Values",
-                    ["Edge bar", "Calm", "Pensive Dark"]
+                    ["Edge bar", "Calm", "Tarkka Dark"]
                         .map(|value| (value, Select::new(value, value).into_any_element())),
                 )
                 .into_any_element()
@@ -222,9 +222,9 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             .options(
                                 [
                                     "From the theme",
-                                    "Pensive Dark",
-                                    "Pensive Light",
-                                    "Pensive Paper",
+                                    "Tarkka Dark",
+                                    "Tarkka Light",
+                                    "Tarkka Paper",
                                 ],
                                 Some(0),
                             )
@@ -242,9 +242,9 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     "Open, with an action",
                     [(
                         "",
-                        Select::new("theme", "Pensive Dark")
-                            .options(["Pensive Dark", "Pensive Light", "Pensive Paper"], Some(0))
-                            .actions(vec![(IconName::Copy, "Duplicate Pensive Dark".into())])
+                        Select::new("theme", "Tarkka Dark")
+                            .options(["Tarkka Dark", "Tarkka Light", "Tarkka Paper"], Some(0))
+                            .actions(vec![(IconName::Copy, "Duplicate Tarkka Dark".into())])
                             .opened(Some(Opened::default()))
                             .into_any_element(),
                     )],

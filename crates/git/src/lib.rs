@@ -31,9 +31,9 @@ use model::{
 pub use crate::find::Git;
 
 /// The key in a repository's Git config that holds its project id.
-const PROJECT_ID: &str = "pensive.project";
-/// The key in a repository's Git config that holds the key Pensive trusts it by.
-const TRUST_KEY: &str = "pensive.trust";
+const PROJECT_ID: &str = "tarkka.project";
+/// The key in a repository's Git config that holds the key Tarkka trusts it by.
+const TRUST_KEY: &str = "tarkka.trust";
 
 /// What tells the repository at `root` apart. Each part Git can't give is left out: a missing id,
 /// no commits yet, or no remotes.
@@ -336,8 +336,8 @@ mod tests {
             // checkouts system-wide. The repository's own setting wins.
             repo.run(&["config", "core.autocrlf", "false"]);
             // The backend's own commits need a name, and must not wait on a signing prompt.
-            repo.run(&["config", "user.name", "Pensive"]);
-            repo.run(&["config", "user.email", "pensive@example.com"]);
+            repo.run(&["config", "user.name", "Tarkka"]);
+            repo.run(&["config", "user.email", "tarkka@example.com"]);
             repo.run(&["config", "commit.gpgsign", "false"]);
             repo
         }
@@ -346,7 +346,7 @@ mod tests {
             self.dir.path().join("main")
         }
 
-        /// Git in the main worktree, set up as Pensive runs it but ignoring this machine's config.
+        /// Git in the main worktree, set up as Tarkka runs it but ignoring this machine's config.
         fn command(&self) -> Command {
             let mut command = GitCli::from_env()
                 .at(&self.path(), Trust::Trusted)
@@ -355,10 +355,10 @@ mod tests {
             command
                 .env("GIT_CONFIG_GLOBAL", self.dir.path().join("gitconfig"))
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "Pensive")
-                .env("GIT_AUTHOR_EMAIL", "pensive@example.com")
-                .env("GIT_COMMITTER_NAME", "Pensive")
-                .env("GIT_COMMITTER_EMAIL", "pensive@example.com");
+                .env("GIT_AUTHOR_NAME", "Tarkka")
+                .env("GIT_AUTHOR_EMAIL", "tarkka@example.com")
+                .env("GIT_COMMITTER_NAME", "Tarkka")
+                .env("GIT_COMMITTER_EMAIL", "tarkka@example.com");
             command
         }
 
@@ -696,7 +696,7 @@ mod tests {
     }
 
     /// Git stashes a merge whose conflicts are all resolved and drops the merge, which is why
-    /// Pensive doesn't offer it. The backend does what Git does.
+    /// Tarkka doesn't offer it. The backend does what Git does.
     #[test]
     fn a_stash_drops_a_merge_whose_conflicts_are_resolved() {
         let repo = Repo::new();

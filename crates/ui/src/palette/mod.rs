@@ -767,12 +767,12 @@ mod tests {
     #[gpui::test]
     fn a_setting_changes_where_the_windows_project_takes_it_from(cx: &mut TestAppContext) {
         let (view, cx) = palette_window(cx);
-        let project = fixtures::PENSIVE;
+        let project = fixtures::TARKKA;
         cx.update(|_, cx| {
             Settings::load_project(project.0, "density = \"dense\"\n", cx);
         });
         view.update(cx, |view, cx| {
-            view.shown = Some((project, PathBuf::from(fixtures::PENSIVE_ROOT)));
+            view.shown = Some((project, PathBuf::from(fixtures::TARKKA_ROOT)));
             view.step_setting("density", 1, cx);
             view.step_setting("palette.show_tabs", 1, cx);
         });
@@ -796,13 +796,13 @@ mod tests {
     #[gpui::test]
     fn a_stepper_moves_from_the_value_the_windows_project_shows(cx: &mut TestAppContext) {
         let (view, cx) = palette_window(cx);
-        let project = fixtures::PENSIVE;
+        let project = fixtures::TARKKA;
         cx.update(|_, cx| {
             Settings::load_project(project.0, "density = \"dense\"\n", cx);
         });
         let dense = theme::DensityPreset::Dense.density().code.size.0 as u32;
         view.update(cx, |view, cx| {
-            view.shown = Some((project, PathBuf::from(fixtures::PENSIVE_ROOT)));
+            view.shown = Some((project, PathBuf::from(fixtures::TARKKA_ROOT)));
             view.step_setting("code_size", 1, cx);
         });
         cx.update(|_, cx| {

@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn a_read_that_finishes_after_a_newer_one_started_is_dropped() {
         let mut projects = Projects::new(Arc::new(FakeGit::default()));
-        let root = Path::new(fixtures::PENSIVE_ROOT);
+        let root = Path::new(fixtures::TARKKA_ROOT);
         let oldest = projects.start_read(root);
         let older = projects.start_read(root);
         let newer = projects.start_read(root);
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn a_read_that_fails_after_changes_were_read_keeps_them() {
         let mut projects = Projects::new(Arc::new(FakeGit::default()));
-        let root = Path::new(fixtures::PENSIVE_ROOT);
+        let root = Path::new(fixtures::TARKKA_ROOT);
         let first = projects.start_read(root);
         assert!(projects.finish_read(root, first, Load::Ready(fixtures::changes())));
 
@@ -254,7 +254,7 @@ mod tests {
     async fn a_failed_read_says_why_and_reading_again_loads(cx: &mut TestAppContext) {
         let git = Arc::new(FakeGit::failing(FailingRead::Changes));
         let projects = cx.new(|_| Projects::new(git.clone()));
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let read = |cx: &mut TestAppContext| {
             projects.update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
         };
@@ -280,7 +280,7 @@ mod tests {
     #[gpui::test]
     async fn asking_for_more_earlier_commits_reads_again_but_fewer_doesnt(cx: &mut TestAppContext) {
         let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let earlier = |count, cx: &mut TestAppContext| {
             projects.update(cx, |projects, cx| {
                 projects.set_earlier(root.clone(), count, cx)
@@ -305,7 +305,7 @@ mod tests {
     ) {
         let git = Arc::new(FakeGit::default());
         let projects = cx.new(|_| Projects::new(git.clone()));
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let open = projects.update(cx, |projects, cx| projects.open(root.clone(), cx));
         open.await.unwrap();
         let read = |base: &str, cx: &mut TestAppContext| {
@@ -349,7 +349,7 @@ mod tests {
     ) {
         let git = Arc::new(FakeGit::default());
         let projects = cx.new(|_| Projects::new(git.clone()));
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         git.write_file(&root, Path::new(PROJECT_FILE), "base_branch = dev\n")
             .unwrap();
         let read = projects.update(cx, |projects, cx| projects.read_changes(root.clone(), cx));
@@ -372,7 +372,7 @@ mod tests {
     #[gpui::test]
     async fn a_base_picked_while_the_first_read_runs_is_read_against(cx: &mut TestAppContext) {
         let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let open = projects.update(cx, |projects, cx| projects.open(root.clone(), cx));
         let project = open.await.unwrap();
         projects.update(cx, |projects, cx| {

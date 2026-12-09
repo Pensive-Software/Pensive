@@ -32,7 +32,7 @@ pub use theme_file::{ColorValue, ThemeFile};
 pub fn init(cx: &mut App) {
     fonts::load_bundled(cx);
     appearance::declare(cx);
-    cx.set_global(Theme::pensive_dark());
+    cx.set_global(Theme::tarkka_dark());
     cx.set_global(DensityPreset::Calm.density());
 }
 

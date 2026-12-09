@@ -20,7 +20,7 @@ pub struct RecentFile {
 }
 
 impl RecentFile {
-    /// In `~/.local/state/pensive` on Linux and macOS, and `%APPDATA%\Pensive` on Windows, which
+    /// In `~/.local/state/tarkka` on Linux and macOS, and `%APPDATA%\Tarkka` on Windows, which
     /// has no state folder. `None` when there's no home folder.
     pub fn find() -> Option<Self> {
         let base = etcetera::choose_base_strategy().ok()?;
@@ -96,7 +96,7 @@ mod tests {
         for root in &roots {
             fs::create_dir(root).unwrap();
         }
-        let not_created_yet = dir.path().join("state/pensive/recent.toml");
+        let not_created_yet = dir.path().join("state/tarkka/recent.toml");
         model::fixtures::contract::recent(
             &RecentFile::new(not_created_yet),
             [&roots[0], &roots[1]],

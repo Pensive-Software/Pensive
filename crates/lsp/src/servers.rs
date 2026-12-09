@@ -1,4 +1,4 @@
-//! The servers Pensive knows how to start.
+//! The servers Tarkka knows how to start.
 
 use std::path::PathBuf;
 

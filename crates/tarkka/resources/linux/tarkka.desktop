@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Pensive
+Name=Tarkka
 Comment=A review-first Git client
-Exec=pensive %F
-Icon=pensive
+Exec=tarkka %F
+Icon=tarkka
 Terminal=false
 Categories=Development;RevisionControl;
-StartupWMClass=pensive
+StartupWMClass=tarkka

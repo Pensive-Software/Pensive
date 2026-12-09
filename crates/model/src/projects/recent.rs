@@ -317,7 +317,7 @@ mod tests {
     async fn without_paths_the_worktree_last_shown_shows(cx: &mut TestAppContext) {
         let worktree = "~/code/harbor-wt/tooltip-clip";
         let recent = Arc::new(FakeRecent::new(vec![
-            remembered("~/Projects/pensive", "~/Projects/pensive", 100),
+            remembered("~/Projects/tarkka", "~/Projects/tarkka", 100),
             remembered("~/code/harbor", worktree, 200),
         ]));
         let (projects, shown) = launch(&recent, &[], cx).await;
@@ -360,22 +360,22 @@ mod tests {
     #[gpui::test]
     async fn the_worktree_shown_is_remembered_first(cx: &mut TestAppContext) {
         let recent = Arc::new(FakeRecent::new(vec![
-            remembered("~/Projects/pensive", "~/Projects/pensive", 100),
+            remembered("~/Projects/tarkka", "~/Projects/tarkka", 100),
             remembered("~/code/harbor", "~/code/harbor", 200),
         ]));
         let (projects, _) = launch(&recent, &[], cx).await;
-        let pensive = id(&projects, "~/Projects/pensive", cx);
-        let worktree = PathBuf::from("~/Projects/pensive-wt/palette-scopes");
+        let tarkka = id(&projects, "~/Projects/tarkka", cx);
+        let worktree = PathBuf::from("~/Projects/tarkka-wt/palette-scopes");
         projects.update(cx, |projects, cx| {
-            projects.shown(pensive, worktree.clone(), cx)
+            projects.shown(tarkka, worktree.clone(), cx)
         });
         cx.run_until_parked();
         let first = recent.read().unwrap().remove(0);
         assert_eq!(
             (first.root, first.worktree),
-            ("~/Projects/pensive".into(), worktree)
+            ("~/Projects/tarkka".into(), worktree)
         );
         let recent_first = projects.read_with(cx, |projects, _| projects.recent()[0].id);
-        assert_eq!(recent_first, pensive);
+        assert_eq!(recent_first, tarkka);
     }
 }

@@ -1,4 +1,4 @@
-//! What Pensive tells the user about how something went, and whose fault a failure was.
+//! What Tarkka tells the user about how something went, and whose fault a failure was.
 
 use std::fmt;
 

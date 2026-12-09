@@ -1,4 +1,4 @@
-//! Sample projects and changes for mocks and tests: pensive's are the ones drawn on the design
+//! Sample projects and changes for mocks and tests: tarkka's are the ones drawn on the design
 //! canvases.
 
 mod changes;
@@ -32,11 +32,11 @@ const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
 const WEEK: u64 = 7 * DAY;
 
-pub const PENSIVE: ProjectId = ProjectId(0);
-/// The pensive project's main worktree.
-pub const PENSIVE_ROOT: &str = "~/Projects/pensive";
-/// A pensive worktree whose head is detached, as `git bisect` leaves it.
-pub const PENSIVE_DETACHED: &str = "~/Projects/pensive-wt/bisect-scroll";
+pub const TARKKA: ProjectId = ProjectId(0);
+/// The tarkka project's main worktree.
+pub const TARKKA_ROOT: &str = "~/Projects/tarkka";
+/// A tarkka worktree whose head is detached, as `git bisect` leaves it.
+pub const TARKKA_DETACHED: &str = "~/Projects/tarkka-wt/bisect-scroll";
 /// A portable syntax sample for editor mocks and tests, outside the sidebar timeline.
 pub const SYNTAX_SAMPLE: &str = "review/Greeting.java";
 /// A Rust sample that [`FakeLanguageServers`] reports problems, hints and hovers in, also outside
@@ -66,19 +66,19 @@ pub fn projects() -> Projects {
         projects.insert_files(root, files);
     }
     let file = crate::ProjectFile::parse(fake_git::SAMPLE_PROJECT_FILE).expect("the sample parses");
-    projects.insert_run_configs(PENSIVE, file.run);
+    projects.insert_run_configs(TARKKA, file.run);
     projects
 }
 
-/// The pensive sample's files: its changed files that are on disk, and enough around them for a
+/// The tarkka sample's files: its changed files that are on disk, and enough around them for a
 /// tree.
 pub fn worktree_files() -> WorktreeFiles {
     let paths = |paths: &[&str]| paths.iter().map(PathBuf::from).collect();
     WorktreeFiles {
         files: paths(&[
             ".gitignore",
-            ".pensive/project.toml",
-            ".pensive/themes/team-dusk.toml",
+            ".tarkka/project.toml",
+            ".tarkka/themes/team-dusk.toml",
             "AGENTS.md",
             "Cargo.lock",
             "Cargo.toml",
@@ -107,11 +107,11 @@ pub fn worktree_files() -> WorktreeFiles {
     }
 }
 
-/// The same projects, with pensive's [`stashes`] and its uncommitted files as `uncommitted`
+/// The same projects, with tarkka's [`stashes`] and its uncommitted files as `uncommitted`
 /// leaves them, such as none right after a stash.
 pub fn stashed_projects(uncommitted: fn(&mut Vec<FileChange>)) -> Projects {
     let mut projects = projects();
-    let root = PathBuf::from(PENSIVE_ROOT);
+    let root = PathBuf::from(TARKKA_ROOT);
     let mut changes = Changes::clone(projects.changes(&root).expect("the samples are read"));
     changes.stashes = stashes();
     uncommitted(&mut changes.uncommitted);
@@ -119,11 +119,11 @@ pub fn stashed_projects(uncommitted: fn(&mut Vec<FileChange>)) -> Projects {
     projects
 }
 
-/// The same projects with pensive's detached worktree read. It has the main worktree's changes,
+/// The same projects with tarkka's detached worktree read. It has the main worktree's changes,
 /// partway through merging master when `merging` is set.
 pub fn detached_projects(merging: bool) -> Projects {
     let mut projects = projects();
-    let root = PathBuf::from(PENSIVE_ROOT);
+    let root = PathBuf::from(TARKKA_ROOT);
     let mut changes = Changes::clone(projects.changes(&root).expect("the samples are read"));
     changes.in_progress = merging.then(|| {
         InProgress::Merge(Merging {
@@ -131,12 +131,12 @@ pub fn detached_projects(merging: bool) -> Projects {
             message: "Merge branch 'master'".into(),
         })
     });
-    projects.insert_changes(PENSIVE_DETACHED.into(), Load::Ready(changes));
+    projects.insert_changes(TARKKA_DETACHED.into(), Load::Ready(changes));
     projects
 }
 
-/// Pensive's stashes, newest first: two on its branch, then one on a linked worktree's branch
-/// and one made outside Pensive, which Git named after its commit.
+/// Tarkka's stashes, newest first: two on its branch, then one on a linked worktree's branch
+/// and one made outside Tarkka, which Git named after its commit.
 pub fn stashes() -> Vec<Stash> {
     let stash = |sha: &str, branch: &str, message: &str, seconds| Stash {
         sha: sha.to_string().into(),
@@ -267,25 +267,25 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
 
     vec![
         repository(
-            "~/Projects/pensive",
+            "~/Projects/tarkka",
             vec![
-                worktree("~/Projects/pensive", "feat/command-palette", 3 * HOUR),
+                worktree("~/Projects/tarkka", "feat/command-palette", 3 * HOUR),
                 worktree(
-                    "~/Projects/pensive-wt/palette-scopes",
+                    "~/Projects/tarkka-wt/palette-scopes",
                     "feat/palette-scopes",
                     4 * MINUTE,
                 ),
                 worktree(
-                    "~/Projects/pensive-wt/fuzzy-ranking",
+                    "~/Projects/tarkka-wt/fuzzy-ranking",
                     "fix/fuzzy-ranking",
                     11 * MINUTE,
                 ),
                 worktree(
-                    "~/Projects/pensive-wt/gutter-icons",
+                    "~/Projects/tarkka-wt/gutter-icons",
                     "fix/gutter-icons",
                     2 * DAY,
                 ),
-                detached(PENSIVE_DETACHED, 35 * MINUTE),
+                detached(TARKKA_DETACHED, 35 * MINUTE),
             ],
             vec![
                 branch("feat/command-palette", 3 * HOUR),

@@ -2,7 +2,7 @@
 //! read and write its messages.
 //!
 //! The reader thread handles each message as it arrives, so nothing polls. Until the server
-//! answers `initialize`, what Pensive sends waits in a backlog, in order.
+//! answers `initialize`, what Tarkka sends waits in a backlog, in order.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -647,7 +647,7 @@ impl Inner {
     }
 
     /// Where `result` says the symbol is defined, when that's in the worktree. Its offset is in
-    /// the text the server has for that file: Pensive's copy when it's open there, or the file on
+    /// the text the server has for that file: Tarkka's copy when it's open there, or the file on
     /// disk.
     fn definition(&self, state: &State, result: &Value) -> Option<Definition> {
         let (target, position) = protocol::definition(result)?;

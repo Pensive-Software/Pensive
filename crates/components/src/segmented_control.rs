@@ -292,7 +292,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     "Filling its container",
                     [("A settings scope", 1)].map(|(label, index)| {
                         let control =
-                            SegmentedControl::new(label, ["Everywhere", "pensive"], index).fill();
+                            SegmentedControl::new(label, ["Everywhere", "tarkka"], index).fill();
                         (label, div().w(dp(240.)).child(control).into_any_element())
                     }),
                 )

@@ -6,19 +6,19 @@
 use std::sync::Arc;
 
 use gpui::{TestAppContext, VisualTestContext, point, px};
-use model::fixtures::{self, FakeGit, HARBOR, PENSIVE, PENSIVE_ROOT, RefusedWrite};
+use model::fixtures::{self, FakeGit, HARBOR, RefusedWrite, TARKKA, TARKKA_ROOT};
 
 use super::*;
 use crate::{
     popover::PopoverHost,
-    test_support::{click, pensive_window, secondary},
+    test_support::{click, secondary, tarkka_window},
 };
 
-fn palette_open(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
-    view.read_with(cx, |pensive, _| pensive.palette_open())
+fn palette_open(view: &Entity<Tarkka>, cx: &mut VisualTestContext) -> bool {
+    view.read_with(cx, |tarkka, _| tarkka.palette_open())
 }
 
-fn input_focused(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
+fn input_focused(view: &Entity<Tarkka>, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| view.read(cx).palette.focus_handle(cx).is_focused(window))
 }
 
@@ -26,7 +26,7 @@ fn input_focused(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
 fn launching_window(
     takes: Duration,
     cx: &mut TestAppContext,
-) -> (Entity<Pensive>, &mut VisualTestContext) {
+) -> (Entity<Tarkka>, &mut VisualTestContext) {
     crate::test_support::init(cx);
     let projects = cx.new(|_| model::fixtures::projects());
     let executor = cx.executor();
@@ -35,7 +35,7 @@ fn launching_window(
         Some((HARBOR, PathBuf::from("~/code/harbor")))
     });
     let (view, cx) =
-        cx.add_window_view(|window, cx| Pensive::launching(projects, opening, window, cx));
+        cx.add_window_view(|window, cx| Tarkka::launching(projects, opening, window, cx));
     cx.run_until_parked();
     (view, cx)
 }
@@ -44,12 +44,12 @@ fn launching_window(
 fn launch_shows_a_spinner_once_slow_then_the_worktree_it_opened(cx: &mut TestAppContext) {
     let (view, cx) = launching_window(Duration::from_secs(1), cx);
     let state = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |pensive, _| {
-            let launch = match pensive.screen {
+        view.read_with(cx, |tarkka, _| {
+            let launch = match tarkka.screen {
                 Screen::Launching(launch) => Some(launch),
                 Screen::Landing | Screen::Project(_) => None,
             };
-            (launch, pensive.fades_in, pensive.project_id())
+            (launch, tarkka.fades_in, tarkka.project_id())
         })
     };
     assert_eq!(state(cx), (Some(Launch::Waiting), false, None));
@@ -67,9 +67,9 @@ fn what_is_picked_while_launching_stays_shown(cx: &mut TestAppContext) {
     cx.dispatch_action(OpenSettings);
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    view.read_with(cx, |pensive, _| {
-        assert!(pensive.settings.is_some());
-        assert_eq!(pensive.project_id(), None);
+    view.read_with(cx, |tarkka, _| {
+        assert!(tarkka.settings.is_some());
+        assert_eq!(tarkka.project_id(), None);
     });
 }
 
@@ -77,42 +77,42 @@ fn what_is_picked_while_launching_stays_shown(cx: &mut TestAppContext) {
 fn each_window_draws_with_its_own_projects_theme(cx: &mut TestAppContext) {
     crate::test_support::init(cx);
     cx.update(|cx| {
-        settings::Settings::load_project(HARBOR.0, "theme = \"pensive-paper\"\n", cx);
+        settings::Settings::load_project(HARBOR.0, "theme = \"tarkka-paper\"\n", cx);
         theme::apply(cx);
     });
     let projects = cx.new(|_| model::fixtures::projects());
     let mut window_on = |project| {
         let projects = projects.clone();
         let window =
-            cx.add_window(move |window, cx| Pensive::new(projects, Some(project), window, cx));
+            cx.add_window(move |window, cx| Tarkka::new(projects, Some(project), window, cx));
         VisualTestContext::from_window(window.into(), cx)
     };
-    let (mut harbor, mut pensive) = (window_on(HARBOR), window_on(PENSIVE));
+    let (mut harbor, mut tarkka) = (window_on(HARBOR), window_on(TARKKA));
     cx.run_until_parked();
     let drawn_name = |window: &mut VisualTestContext| {
         window.update(|window, _| window.refresh());
         window.run_until_parked();
         window.update(|_, cx| cx.theme().name.clone())
     };
-    assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
-    assert_eq!(drawn_name(&mut pensive), "Pensive Dark");
-    assert_eq!(drawn_name(&mut harbor), "Pensive Paper");
+    assert_eq!(drawn_name(&mut harbor), "Tarkka Paper");
+    assert_eq!(drawn_name(&mut tarkka), "Tarkka Dark");
+    assert_eq!(drawn_name(&mut harbor), "Tarkka Paper");
 }
 
 #[gpui::test]
 fn leaving_a_window_saves_as_its_own_project_says(cx: &mut TestAppContext) {
     crate::test_support::init(cx);
     cx.update(|cx| {
-        settings::Settings::load_project(PENSIVE.0, "editor.save = \"manual\"\n", cx);
+        settings::Settings::load_project(TARKKA.0, "editor.save = \"manual\"\n", cx);
     });
     let projects = cx.new(|_| model::fixtures::projects());
     let mut window_on = |project| {
         let projects = projects.clone();
         let window =
-            cx.add_window(move |window, cx| Pensive::new(projects, Some(project), window, cx));
+            cx.add_window(move |window, cx| Tarkka::new(projects, Some(project), window, cx));
         VisualTestContext::from_window(window.into(), cx)
     };
-    let (mut pensive, mut harbor) = (window_on(PENSIVE), window_on(HARBOR));
+    let (mut tarkka, mut harbor) = (window_on(TARKKA), window_on(HARBOR));
     // Edits `window`'s document, lets `other` draw after it, then leaves `window`. Whether the
     // edit is still unsaved after.
     let unsaved_after_leaving = |window: &mut VisualTestContext, other: &mut VisualTestContext| {
@@ -120,7 +120,7 @@ fn leaving_a_window_saves_as_its_own_project_says(cx: &mut TestAppContext) {
         window.update(|window, _| window.activate_window());
         window.run_until_parked();
         let document = window.update(|window, cx| {
-            let root = window.root::<Pensive>().flatten().unwrap();
+            let root = window.root::<Tarkka>().flatten().unwrap();
             let project = root.read(cx).project_view().unwrap();
             let editor = project.read(cx).editor().clone();
             editor.read(cx).document().unwrap().clone()
@@ -133,35 +133,35 @@ fn leaving_a_window_saves_as_its_own_project_says(cx: &mut TestAppContext) {
         window.run_until_parked();
         window.update(|_, cx| document.read(cx).is_dirty())
     };
-    assert!(unsaved_after_leaving(&mut pensive, &mut harbor));
-    assert!(!unsaved_after_leaving(&mut harbor, &mut pensive));
+    assert!(unsaved_after_leaving(&mut tarkka, &mut harbor));
+    assert!(!unsaved_after_leaving(&mut harbor, &mut tarkka));
 }
 
 #[gpui::test]
 fn a_window_reads_the_project_it_switches_to_before_drawing_it(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.update(|_, cx| {
         settings::Settings::load_project(HARBOR.0, "palette.open_on = \"commands\"\n", cx);
     });
-    let tab = view.update_in(cx, |pensive, window, cx| {
-        pensive.show_project(HARBOR, window, cx);
-        pensive.open_palette(None, window, cx);
-        pensive.palette.read(cx).tab()
+    let tab = view.update_in(cx, |tarkka, window, cx| {
+        tarkka.show_project(HARBOR, window, cx);
+        tarkka.open_palette(None, window, cx);
+        tarkka.palette.read(cx).tab()
     });
     assert_eq!(tab, Tab::Commands);
 }
 
-fn asking_trust(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> bool {
-    view.read_with(cx, |pensive, cx| pensive.asking_trust(cx).is_some())
+fn asking_trust(view: &Entity<Tarkka>, cx: &mut VisualTestContext) -> bool {
+    view.read_with(cx, |tarkka, cx| tarkka.asking_trust(cx).is_some())
 }
 
 /// The sample project shown, with the list of trusted repositories emptied after it opened,
 /// as when the list arrives late.
-fn untrusted_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
-    let (view, cx) = pensive_window(cx);
+fn untrusted_window(cx: &mut TestAppContext) -> (Entity<Tarkka>, &mut VisualTestContext) {
+    let (view, cx) = tarkka_window(cx);
     assert!(!asking_trust(&view, cx), "the samples are trusted");
-    view.update(cx, |pensive, cx| {
-        pensive.projects.update(cx, |projects, cx| {
+    view.update(cx, |tarkka, cx| {
+        tarkka.projects.update(cx, |projects, cx| {
             projects.set_trusted_repositories(model::TrustedRepositories::default(), cx)
         })
     });
@@ -198,7 +198,7 @@ fn trust_repository_trusts_it_and_the_dialog_closes(cx: &mut TestAppContext) {
     let trust = cx.debug_bounds("trust-repository").unwrap();
     click(cx, trust.center());
     assert!(!asking_trust(&view, cx));
-    let trusted = view.read_with(cx, |pensive, cx| pensive.projects.read(cx).trusts(PENSIVE));
+    let trusted = view.read_with(cx, |tarkka, cx| tarkka.projects.read(cx).trusts(TARKKA));
     assert_eq!(trusted, Some(true));
     assert!(cx.debug_bounds("restricted").is_none());
 }
@@ -208,14 +208,14 @@ fn trust_that_cant_be_kept_keeps_asking(cx: &mut TestAppContext) {
     crate::test_support::init(cx);
     // Another repository where the sample was, on a mount Git can't write to.
     let git = Arc::new(FakeGit::default());
-    git.replace(Path::new(PENSIVE_ROOT));
+    git.replace(Path::new(TARKKA_ROOT));
     git.refuse_writes(Some(RefusedWrite::TrustKey));
     let projects = cx.new(|_| fixtures::trusting(git));
     let (view, cx) =
-        cx.add_window_view(|window, cx| Pensive::new(projects.clone(), Some(PENSIVE), window, cx));
+        cx.add_window_view(|window, cx| Tarkka::new(projects.clone(), Some(TARKKA), window, cx));
     // Reading it again finds no key.
     projects
-        .update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx))
+        .update(cx, |projects, cx| projects.open(TARKKA_ROOT.into(), cx))
         .detach();
     cx.run_until_parked();
     assert!(asking_trust(&view, cx));
@@ -234,8 +234,8 @@ fn run_asks_for_trust_after_not_now(cx: &mut TestAppContext) {
     let run = cx.debug_bounds("run").unwrap();
     click(cx, run.center());
     assert!(asking_trust(&view, cx));
-    view.read_with(cx, |pensive, _| {
-        assert!(pensive.run_notice.on(RunControl).is_none())
+    view.read_with(cx, |tarkka, _| {
+        assert!(tarkka.run_notice.on(RunControl).is_none())
     });
 }
 
@@ -250,7 +250,7 @@ fn changing_the_repository_asks_for_trust_after_not_now(cx: &mut TestAppContext)
     for change in changes {
         cx.simulate_keystrokes("escape");
         assert!(!asking_trust(&view, cx));
-        let project = view.read_with(cx, |pensive, _| pensive.project_view().unwrap());
+        let project = view.read_with(cx, |tarkka, _| tarkka.project_view().unwrap());
         project.update(cx, change);
         assert!(asking_trust(&view, cx));
     }
@@ -261,16 +261,16 @@ async fn changing_the_repository_before_its_trust_is_known_does_nothing(cx: &mut
     crate::test_support::init(cx);
     let git = Arc::new(model::fixtures::FakeGit::default());
     let projects = cx.new(|_| Projects::new(git));
-    let root = PathBuf::from(model::fixtures::PENSIVE_ROOT);
+    let root = PathBuf::from(model::fixtures::TARKKA_ROOT);
     let open = projects.update(cx, |projects, cx| projects.open(root, cx));
     let project = open.await.unwrap();
     let (view, cx) =
-        cx.add_window_view(|window, cx| Pensive::new(projects, Some(project), window, cx));
+        cx.add_window_view(|window, cx| Tarkka::new(projects, Some(project), window, cx));
     cx.run_until_parked();
-    let project = view.read_with(cx, |pensive, _| pensive.project_view().unwrap());
+    let project = view.read_with(cx, |tarkka, _| tarkka.project_view().unwrap());
     project.update(cx, |project, cx| project.set_all_staged(true, cx));
     cx.run_until_parked();
-    let (errors, _, _) = view.read_with(cx, |pensive, cx| pensive.notices.read(cx).badge(cx));
+    let (errors, _, _) = view.read_with(cx, |tarkka, cx| tarkka.notices.read(cx).badge(cx));
     assert_eq!(errors, 0);
 }
 
@@ -278,7 +278,7 @@ async fn changing_the_repository_before_its_trust_is_known_does_nothing(cx: &mut
 fn not_now_lasts_across_worktrees_until_another_project_shows(cx: &mut TestAppContext) {
     let (view, cx) = untrusted_window(cx);
     cx.simulate_keystrokes("escape");
-    search_pensive(&view, "palette-scopes", cx);
+    search_tarkka(&view, "palette-scopes", cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(!asking_trust(&view, cx));
@@ -287,14 +287,14 @@ fn not_now_lasts_across_worktrees_until_another_project_shows(cx: &mut TestAppCo
     cx.simulate_input("harbor");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let project = view.read_with(cx, |pensive, _| pensive.project_id());
+    let project = view.read_with(cx, |tarkka, _| tarkka.project_id());
     assert_eq!(project, Some(HARBOR));
     assert!(asking_trust(&view, cx));
 }
 
 #[gpui::test]
 fn a_crumb_opens_the_palette_scoped_with_its_input_focused(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     for (crumb, scope) in [
         ("project", Keyword::Project(None)),
         ("branch", Keyword::Branch),
@@ -302,9 +302,7 @@ fn a_crumb_opens_the_palette_scoped_with_its_input_focused(cx: &mut TestAppConte
         let bounds = cx.debug_bounds(crumb).unwrap();
         click(cx, bounds.center());
         assert!(palette_open(&view, cx));
-        let keyword = view.read_with(cx, |pensive, cx| {
-            pensive.palette.read(cx).keyword().cloned()
-        });
+        let keyword = view.read_with(cx, |tarkka, cx| tarkka.palette.read(cx).keyword().cloned());
         assert_eq!(keyword, Some(scope));
         assert!(input_focused(&view, cx));
         cx.simulate_keystrokes("escape");
@@ -314,46 +312,46 @@ fn a_crumb_opens_the_palette_scoped_with_its_input_focused(cx: &mut TestAppConte
 
 #[gpui::test]
 fn typing_a_project_and_pressing_enter_opens_it(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.dispatch_action(OpenPalette);
     cx.simulate_input("harbor");
     cx.simulate_keystrokes("enter");
     assert!(!palette_open(&view, cx));
-    let project = view.read_with(cx, |pensive, _| pensive.project_id());
+    let project = view.read_with(cx, |tarkka, _| tarkka.project_id());
     assert_eq!(project, Some(HARBOR));
 }
 
 #[gpui::test]
 fn the_palettes_gear_opens_settings(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.dispatch_action(OpenPalette);
     cx.run_until_parked();
     let gear = cx.debug_bounds("palette-settings").unwrap();
     click(cx, gear.center());
-    view.read_with(cx, |pensive, _| {
-        assert!(pensive.settings.is_some());
-        assert!(!pensive.palette_open());
+    view.read_with(cx, |tarkka, _| {
+        assert!(tarkka.settings.is_some());
+        assert!(!tarkka.palette_open());
     });
 }
 
 #[gpui::test]
 fn open_folder_shows_the_repository_picked(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
-    let harbor = view.read_with(cx, |pensive, cx| {
-        let projects = pensive.projects.read(cx);
+    let (view, cx) = tarkka_window(cx);
+    let harbor = view.read_with(cx, |tarkka, cx| {
+        let projects = tarkka.projects.read(cx);
         projects.project(HARBOR).unwrap().repository.root.clone()
     });
     cx.simulate_keystrokes(&secondary("o"));
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| Some(vec![harbor]));
     cx.run_until_parked();
-    let project = view.read_with(cx, |pensive, _| pensive.project_id());
+    let project = view.read_with(cx, |tarkka, _| tarkka.project_id());
     assert_eq!(project, Some(HARBOR));
 }
 
 #[gpui::test]
 fn open_folder_on_a_linked_worktree_shows_that_worktree(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     let linked = PathBuf::from("~/code/harbor-wt/tooltip-clip");
     cx.simulate_keystrokes(&secondary("o"));
     cx.simulate_path_prompt_response({
@@ -361,8 +359,8 @@ fn open_folder_on_a_linked_worktree_shows_that_worktree(cx: &mut TestAppContext)
         |_| Some(vec![linked])
     });
     cx.run_until_parked();
-    let shown = view.read_with(cx, |pensive, cx| {
-        let (project, worktree) = pensive.shown_worktree(cx).unwrap();
+    let shown = view.read_with(cx, |tarkka, cx| {
+        let (project, worktree) = tarkka.shown_worktree(cx).unwrap();
         (project, worktree.to_path_buf())
     });
     assert_eq!(shown, (HARBOR, linked));
@@ -370,7 +368,7 @@ fn open_folder_on_a_linked_worktree_shows_that_worktree(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn the_palettes_open_folder_asks_for_a_folder(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.dispatch_action(OpenPalette);
     cx.simulate_input("open folder");
     cx.simulate_keystrokes("enter");
@@ -380,40 +378,38 @@ fn the_palettes_open_folder_asks_for_a_folder(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn switch_branch_opens_the_palette_on_branches(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.simulate_keystrokes(&secondary("b"));
     assert!(palette_open(&view, cx));
-    let keyword = view.read_with(cx, |pensive, cx| {
-        pensive.palette.read(cx).keyword().cloned()
-    });
+    let keyword = view.read_with(cx, |tarkka, cx| tarkka.palette.read(cx).keyword().cloned());
     assert_eq!(keyword, Some(Keyword::Branch));
 }
 
-fn current_branch(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> Option<String> {
-    view.read_with(cx, |pensive, cx| {
-        let projects = pensive.projects.read(cx);
-        let branch = projects.current_branch(pensive.project_id()?)?;
+fn current_branch(view: &Entity<Tarkka>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |tarkka, cx| {
+        let projects = tarkka.projects.read(cx);
+        let branch = projects.current_branch(tarkka.project_id()?)?;
         Some(branch.to_string())
     })
 }
 
-/// The palette on the pensive sample's branches and worktrees, with `query` typed.
-fn search_pensive(view: &Entity<Pensive>, query: &str, cx: &mut VisualTestContext) {
-    let pensive = Keyword::Project(Some(model::fixtures::PENSIVE));
+/// The palette on the tarkka sample's branches and worktrees, with `query` typed.
+fn search_tarkka(view: &Entity<Tarkka>, query: &str, cx: &mut VisualTestContext) {
+    let tarkka = Keyword::Project(Some(model::fixtures::TARKKA));
     view.update_in(cx, |view, window, cx| {
-        view.open_palette_scoped(pensive, window, cx)
+        view.open_palette_scoped(tarkka, window, cx)
     });
     cx.simulate_input(query);
 }
 
 #[gpui::test]
 fn picking_a_branch_checks_it_out(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     assert_eq!(
         current_branch(&view, cx).as_deref(),
         Some("feat/command-palette")
     );
-    search_pensive(&view, "master", cx);
+    search_tarkka(&view, "master", cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(!palette_open(&view, cx));
@@ -422,32 +418,32 @@ fn picking_a_branch_checks_it_out(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn picking_a_linked_worktree_shows_it_with_its_branch(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
-    search_pensive(&view, "palette-scopes", cx);
+    let (view, cx) = tarkka_window(cx);
+    search_tarkka(&view, "palette-scopes", cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let worktree = view.read_with(cx, |pensive, cx| {
-        let (_, worktree) = pensive.shown_worktree(cx).unwrap();
+    let worktree = view.read_with(cx, |tarkka, cx| {
+        let (_, worktree) = tarkka.shown_worktree(cx).unwrap();
         worktree.to_path_buf()
     });
     assert_eq!(
         worktree,
-        PathBuf::from("~/Projects/pensive-wt/palette-scopes")
+        PathBuf::from("~/Projects/tarkka-wt/palette-scopes")
     );
-    let branch = view.read_with(cx, |pensive, cx| pensive.shown_branch(cx));
+    let branch = view.read_with(cx, |tarkka, cx| tarkka.shown_branch(cx));
     assert_eq!(branch.as_deref(), Some("feat/palette-scopes"));
 }
 
 #[gpui::test]
 fn a_branch_is_created_in_the_linked_worktree_shown(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     let main = current_branch(&view, cx);
-    search_pensive(&view, "palette-scopes", cx);
+    search_tarkka(&view, "palette-scopes", cx);
     cx.simulate_keystrokes("enter");
-    search_pensive(&view, "feat/brand-new", cx);
+    search_tarkka(&view, "feat/brand-new", cx);
     cx.simulate_keystrokes(&secondary("n"));
     cx.run_until_parked();
-    let branch = view.read_with(cx, |pensive, cx| pensive.shown_branch(cx));
+    let branch = view.read_with(cx, |tarkka, cx| tarkka.shown_branch(cx));
     assert_eq!(branch.as_deref(), Some("feat/brand-new"));
     assert_eq!(
         current_branch(&view, cx),
@@ -458,8 +454,8 @@ fn a_branch_is_created_in_the_linked_worktree_shown(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn ctrl_n_creates_a_branch_named_after_the_query(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
-    search_pensive(&view, "feat/brand-new", cx);
+    let (view, cx) = tarkka_window(cx);
+    search_tarkka(&view, "feat/brand-new", cx);
     cx.simulate_keystrokes(&secondary("n"));
     cx.run_until_parked();
     assert!(!palette_open(&view, cx));
@@ -467,7 +463,7 @@ fn ctrl_n_creates_a_branch_named_after_the_query(cx: &mut TestAppContext) {
 }
 
 /// The palette on new worktrees of the project shown, with `query` typed.
-fn search_new_worktrees(view: &Entity<Pensive>, query: &str, cx: &mut VisualTestContext) {
+fn search_new_worktrees(view: &Entity<Tarkka>, query: &str, cx: &mut VisualTestContext) {
     view.update_in(cx, |view, window, cx| {
         view.open_palette_scoped(Keyword::Worktree, window, cx)
     });
@@ -475,17 +471,17 @@ fn search_new_worktrees(view: &Entity<Pensive>, query: &str, cx: &mut VisualTest
 }
 
 /// The worktree shown, and its branch.
-fn shown(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> (PathBuf, Option<String>) {
-    view.read_with(cx, |pensive, cx| {
-        let (_, worktree) = pensive.shown_worktree(cx).unwrap();
-        let branch = pensive.shown_branch(cx).map(|branch| branch.to_string());
+fn shown(view: &Entity<Tarkka>, cx: &mut VisualTestContext) -> (PathBuf, Option<String>) {
+    view.read_with(cx, |tarkka, cx| {
+        let (_, worktree) = tarkka.shown_worktree(cx).unwrap();
+        let branch = tarkka.shown_branch(cx).map(|branch| branch.to_string());
         (worktree.to_path_buf(), branch)
     })
 }
 
 #[gpui::test]
 fn ctrl_n_adds_a_worktree_for_a_new_branch_and_shows_it(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     search_new_worktrees(&view, "fix/new-thing", cx);
     cx.simulate_keystrokes(&secondary("n"));
     cx.run_until_parked();
@@ -493,7 +489,7 @@ fn ctrl_n_adds_a_worktree_for_a_new_branch_and_shows_it(cx: &mut TestAppContext)
     assert_eq!(
         shown(&view, cx),
         (
-            PathBuf::from("~/Projects/pensive-worktrees/fix-new-thing"),
+            PathBuf::from("~/Projects/tarkka-worktrees/fix-new-thing"),
             Some("fix/new-thing".into())
         )
     );
@@ -508,14 +504,14 @@ fn ctrl_n_adds_a_worktree_for_a_new_branch_and_shows_it(cx: &mut TestAppContext)
 fn picking_a_remote_branch_adds_a_worktree_with_a_local_branch_of_its_name(
     cx: &mut TestAppContext,
 ) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     search_new_worktrees(&view, "devtools", cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(
         shown(&view, cx),
         (
-            PathBuf::from("~/Projects/pensive-worktrees/morgan-devtools-panel"),
+            PathBuf::from("~/Projects/tarkka-worktrees/morgan-devtools-panel"),
             Some("morgan/devtools-panel".into())
         )
     );
@@ -526,9 +522,9 @@ fn adding_a_worktree_asks_for_trust_after_not_now(cx: &mut TestAppContext) {
     let (view, cx) = untrusted_window(cx);
     cx.simulate_keystrokes("escape");
     let worktrees = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |pensive, cx| {
-            let projects = pensive.projects.read(cx);
-            let project = projects.project(model::fixtures::PENSIVE).unwrap();
+        view.read_with(cx, |tarkka, cx| {
+            let projects = tarkka.projects.read(cx);
+            let project = projects.project(model::fixtures::TARKKA).unwrap();
             project.repository.worktrees.len()
         })
     };
@@ -545,17 +541,12 @@ fn abort_merge_in_the_palette_ends_the_merge(cx: &mut TestAppContext) {
     crate::test_support::init(cx);
     let projects = cx.new(|_| model::fixtures::projects());
     let (view, cx) =
-        cx.add_window_view(|window, cx| Pensive::new(projects, Some(HARBOR), window, cx));
+        cx.add_window_view(|window, cx| Tarkka::new(projects, Some(HARBOR), window, cx));
     cx.run_until_parked();
     let merging = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |pensive, cx| {
-            let (_, worktree) = pensive.shown_worktree(cx).unwrap();
-            let changes = pensive
-                .projects
-                .read(cx)
-                .changes(worktree)
-                .cloned()
-                .unwrap();
+        view.read_with(cx, |tarkka, cx| {
+            let (_, worktree) = tarkka.shown_worktree(cx).unwrap();
+            let changes = tarkka.projects.read(cx).changes(worktree).cloned().unwrap();
             (changes.merging().is_some(), changes.conflicted_count())
         })
     };
@@ -572,7 +563,7 @@ fn abort_merge_in_the_palette_ends_the_merge(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_click_outside_the_palette_closes_it(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.dispatch_action(OpenPalette);
     cx.run_until_parked();
     let palette = cx.debug_bounds("palette").unwrap();
@@ -587,10 +578,10 @@ fn a_click_outside_the_palette_closes_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn escape_closes_the_palette_wherever_focus_is(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.dispatch_action(OpenPalette);
-    view.update_in(cx, |pensive, window, cx| {
-        window.focus(&pensive.focus_handle, cx)
+    view.update_in(cx, |tarkka, window, cx| {
+        window.focus(&tarkka.focus_handle, cx)
     });
     assert!(!input_focused(&view, cx));
 
@@ -600,7 +591,7 @@ fn escape_closes_the_palette_wherever_focus_is(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn equals_zooms_in_and_zero_resets(cx: &mut TestAppContext) {
-    let (_, cx) = pensive_window(cx);
+    let (_, cx) = tarkka_window(cx);
     let rem = |cx: &mut VisualTestContext| cx.update(|window, _| window.rem_size());
     let at_100 = rem(cx);
     cx.simulate_keystrokes(&format!("{} {}", secondary("="), secondary("=")));
@@ -617,9 +608,9 @@ fn equals_zooms_in_and_zero_resets(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_gear_opens_settings_and_escape_goes_back(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     let settings_open =
-        |cx: &mut VisualTestContext| view.read_with(cx, |pensive, _| pensive.settings.is_some());
+        |cx: &mut VisualTestContext| view.read_with(cx, |tarkka, _| tarkka.settings.is_some());
     let gear = cx.debug_bounds("settings").unwrap();
     click(cx, gear.center());
     assert!(settings_open(cx));
@@ -648,11 +639,11 @@ fn the_gear_opens_settings_and_escape_goes_back(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_gear_in_settings_goes_back_to_the_project(cx: &mut TestAppContext) {
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.dispatch_action(OpenSettings);
     let gear = cx.debug_bounds("settings").unwrap();
     click(cx, gear.center());
-    view.read_with(cx, |pensive, _| assert!(pensive.settings.is_none()));
+    view.read_with(cx, |tarkka, _| assert!(tarkka.settings.is_none()));
 }
 
 #[cfg(feature = "mocks")]
@@ -662,15 +653,15 @@ fn leaving_a_mock_puts_back_the_settings_it_changed(cx: &mut TestAppContext) {
 
     use crate::mock_browser::ViewMocks;
 
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     let source =
         |cx: &mut VisualTestContext| cx.update(|_, cx| cx.global::<Settings>().source().into());
     let before: String = source(cx);
     cx.dispatch_action(ViewMocks);
     for mock in crate::mocks() {
         let id = mock.id();
-        view.update_in(cx, |pensive, window, cx| {
-            pensive.open_mock(mock, false, window, cx)
+        view.update_in(cx, |tarkka, window, cx| {
+            tarkka.open_mock(mock, false, window, cx)
         });
         cx.run_until_parked();
         cx.dispatch_action(ViewMocks);
@@ -683,21 +674,21 @@ fn leaving_a_mock_puts_back_the_settings_it_changed(cx: &mut TestAppContext) {
 fn opening_settings_over_a_component_mock_leaves_the_mocks(cx: &mut TestAppContext) {
     use crate::mock_browser::ViewMocks;
 
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.dispatch_action(ViewMocks);
     let tooltips = components::mocks()
         .into_iter()
         .find(|mock| mock.id() == "tooltip/gallery")
         .unwrap();
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.open_mock(tooltips, true, window, cx)
+    view.update_in(cx, |tarkka, window, cx| {
+        tarkka.open_mock(tooltips, true, window, cx)
     });
     cx.run_until_parked();
 
     cx.dispatch_action(OpenSettings);
-    view.read_with(cx, |pensive, _| {
-        assert!(pensive.mocks.is_none());
-        assert!(pensive.settings.is_some());
+    view.read_with(cx, |tarkka, _| {
+        assert!(tarkka.mocks.is_none());
+        assert!(tarkka.settings.is_some());
     });
 }
 
@@ -706,7 +697,7 @@ fn opening_settings_over_a_component_mock_leaves_the_mocks(cx: &mut TestAppConte
 fn the_mock_browser_closes_the_palette(cx: &mut TestAppContext) {
     use crate::mock_browser::ViewMocks;
 
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     cx.dispatch_action(OpenPalette);
     cx.dispatch_action(ViewMocks);
     assert!(!palette_open(&view, cx));
@@ -731,8 +722,8 @@ fn a_demo_starts_on_the_mock_it_names(cx: &mut TestAppContext) {
     let window = cx.update(|cx| cx.windows()[0]);
     let shown = window
         .update(cx, |root, _, cx| {
-            let pensive = root.downcast::<Pensive>().unwrap();
-            pensive.read(cx).mocks.as_ref().and_then(MockMode::shown_id)
+            let tarkka = root.downcast::<Tarkka>().unwrap();
+            tarkka.read(cx).mocks.as_ref().and_then(MockMode::shown_id)
         })
         .unwrap();
     assert_eq!(shown.as_deref(), Some("project/unsaved"));
@@ -746,10 +737,10 @@ fn a_demo_starts_on_the_mock_it_names(cx: &mut TestAppContext) {
 fn the_mock_browser_opens_a_mock_and_puts_the_app_back(cx: &mut TestAppContext) {
     use crate::mock_browser::ViewMocks;
 
-    let (view, cx) = pensive_window(cx);
+    let (view, cx) = tarkka_window(cx);
     let mocks = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |pensive, _| {
-            pensive.mocks.as_ref().map(|mode| mode.shown.is_some())
+        view.read_with(cx, |tarkka, _| {
+            tarkka.mocks.as_ref().map(|mode| mode.shown.is_some())
         })
     };
     let row_height = |cx: &mut VisualTestContext| cx.update(|_, cx| cx.density().row_height);
@@ -758,7 +749,7 @@ fn the_mock_browser_opens_a_mock_and_puts_the_app_back(cx: &mut TestAppContext) 
     cx.dispatch_action(ViewMocks);
     assert_eq!(mocks(cx), Some(false));
 
-    let browser = view.read_with(cx, |pensive, _| pensive.mock_browser().unwrap());
+    let browser = view.read_with(cx, |tarkka, _| tarkka.mock_browser().unwrap());
     browser.update(cx, |browser, cx| browser.select_subject("project", cx));
     // The last project mock is the Dense one, which changes the density for the whole app.
     // Right stops at the last mock, however many there are.
@@ -781,20 +772,20 @@ fn the_mock_browser_opens_a_mock_and_puts_the_app_back(cx: &mut TestAppContext) 
 }
 
 /// A window whose projects know the trusted list, which making a repository needs.
-fn making_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
-    let (view, cx) = pensive_window(cx);
-    view.update(cx, |pensive, cx| {
-        pensive.projects.update(cx, |projects, cx| {
+fn making_window(cx: &mut TestAppContext) -> (Entity<Tarkka>, &mut VisualTestContext) {
+    let (view, cx) = tarkka_window(cx);
+    view.update(cx, |tarkka, cx| {
+        tarkka.projects.update(cx, |projects, cx| {
             projects.set_trusted_repositories(model::TrustedRepositories::default(), cx)
         })
     });
     (view, cx)
 }
 
-/// A request to clone the pensive sample into ~/Projects as `name`.
+/// A request to clone the tarkka sample into ~/Projects as `name`.
 fn clone_request(name: &str) -> crate::palette::NewRepository {
     crate::palette::NewRepository {
-        url: Some(model::fixtures::PENSIVE_ROOT.into()),
+        url: Some(model::fixtures::TARKKA_ROOT.into()),
         name: name.into(),
         into: Some("~/Projects".into()),
     }
@@ -803,56 +794,56 @@ fn clone_request(name: &str) -> crate::palette::NewRepository {
 #[gpui::test]
 fn a_clone_opens_in_the_window_that_started_it_and_says_so(cx: &mut TestAppContext) {
     let (view, cx) = making_window(cx);
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.make_repository(clone_request("pensive-copy"), window, cx);
-        assert!(pensive.projects.read(cx).cloning().is_some());
+    view.update_in(cx, |tarkka, window, cx| {
+        tarkka.make_repository(clone_request("tarkka-copy"), window, cx);
+        assert!(tarkka.projects.read(cx).cloning().is_some());
     });
     cx.run_until_parked();
-    view.read_with(cx, |pensive, cx| {
-        assert!(pensive.projects.read(cx).cloning().is_none());
-        let shown = pensive.project_id().unwrap();
-        let root = &pensive
+    view.read_with(cx, |tarkka, cx| {
+        assert!(tarkka.projects.read(cx).cloning().is_none());
+        let shown = tarkka.project_id().unwrap();
+        let root = &tarkka
             .projects
             .read(cx)
             .project(shown)
             .unwrap()
             .repository
             .root;
-        assert_eq!(root, Path::new("~/Projects/pensive-copy"));
-        let notice = pensive.made_notice.on(Made::Clone).unwrap();
-        assert_eq!(notice.title, "Cloned pensive-copy");
+        assert_eq!(root, Path::new("~/Projects/tarkka-copy"));
+        let notice = tarkka.made_notice.on(Made::Clone).unwrap();
+        assert_eq!(notice.title, "Cloned tarkka-copy");
     });
 }
 
 #[gpui::test]
 fn a_clone_leaves_a_window_that_moved_on_where_it_is(cx: &mut TestAppContext) {
     let (view, cx) = making_window(cx);
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.make_repository(clone_request("pensive-copy"), window, cx);
-        pensive.show_project(HARBOR, window, cx);
+    view.update_in(cx, |tarkka, window, cx| {
+        tarkka.make_repository(clone_request("tarkka-copy"), window, cx);
+        tarkka.show_project(HARBOR, window, cx);
     });
     cx.run_until_parked();
-    view.read_with(cx, |pensive, cx| {
-        assert_eq!(pensive.project_id(), Some(HARBOR));
-        let projects = &pensive.projects.read(cx).projects;
-        let copy = Path::new("~/Projects/pensive-copy");
+    view.read_with(cx, |tarkka, cx| {
+        assert_eq!(tarkka.project_id(), Some(HARBOR));
+        let projects = &tarkka.projects.read(cx).projects;
+        let copy = Path::new("~/Projects/tarkka-copy");
         assert!(projects.iter().any(|it| it.repository.root == copy));
-        assert!(pensive.made_notice.on(Made::Clone).is_some());
+        assert!(tarkka.made_notice.on(Made::Clone).is_some());
     });
 }
 
 /// A second window on `view`'s projects, showing the landing screen.
-fn second_window(view: &Entity<Pensive>, cx: &mut VisualTestContext) -> Entity<Pensive> {
-    let projects = view.read_with(cx, |pensive, _| pensive.projects.clone());
-    cx.update(|window, cx| cx.new(|cx| Pensive::new(projects, None, window, cx)))
+fn second_window(view: &Entity<Tarkka>, cx: &mut VisualTestContext) -> Entity<Tarkka> {
+    let projects = view.read_with(cx, |tarkka, _| tarkka.projects.clone());
+    cx.update(|window, cx| cx.new(|cx| Tarkka::new(projects, None, window, cx)))
 }
 
 #[gpui::test]
 fn every_window_shows_a_clone_running_and_how_it_went(cx: &mut TestAppContext) {
     let (view, cx) = making_window(cx);
     let other = second_window(&view, cx);
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.make_repository(clone_request("pensive-copy"), window, cx)
+    view.update_in(cx, |tarkka, window, cx| {
+        tarkka.make_repository(clone_request("tarkka-copy"), window, cx)
     });
     other.read_with(cx, |other, cx| {
         // With no notice shown, the activity is the clone running.
@@ -862,7 +853,7 @@ fn every_window_shows_a_clone_running_and_how_it_went(cx: &mut TestAppContext) {
     cx.run_until_parked();
     other.read_with(cx, |other, _| {
         let notice = other.made_notice.on(Made::Clone).unwrap();
-        assert_eq!(notice.title, "Cloned pensive-copy");
+        assert_eq!(notice.title, "Cloned tarkka-copy");
         // Only the window that asked opens it.
         assert_eq!(other.project_id(), None);
     });
@@ -871,11 +862,11 @@ fn every_window_shows_a_clone_running_and_how_it_went(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_second_clone_while_one_runs_says_so(cx: &mut TestAppContext) {
     let (view, cx) = making_window(cx);
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.make_repository(clone_request("pensive-copy"), window, cx);
-        pensive.make_repository(clone_request("pensive-copy"), window, cx);
-        let notice = pensive.made_notice.on(Made::Clone).unwrap();
-        assert_eq!(notice.title, "Already cloning pensive-copy");
+    view.update_in(cx, |tarkka, window, cx| {
+        tarkka.make_repository(clone_request("tarkka-copy"), window, cx);
+        tarkka.make_repository(clone_request("tarkka-copy"), window, cx);
+        let notice = tarkka.made_notice.on(Made::Clone).unwrap();
+        assert_eq!(notice.title, "Already cloning tarkka-copy");
     });
 }
 
@@ -888,26 +879,26 @@ fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContex
         name: "lantern-docs".into(),
         into: Some("~/Projects".into()),
     };
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.make_repository(request(), window, cx)
+    view.update_in(cx, |tarkka, window, cx| {
+        tarkka.make_repository(request(), window, cx)
     });
     cx.run_until_parked();
-    view.read_with(cx, |pensive, cx| {
-        let shown = pensive.project_id().unwrap();
-        let projects = pensive.projects.read(cx);
+    view.read_with(cx, |tarkka, cx| {
+        let shown = tarkka.project_id().unwrap();
+        let projects = tarkka.projects.read(cx);
         let root = &projects.project(shown).unwrap().repository.root;
         assert_eq!(root, Path::new("~/Projects/lantern-docs"));
         assert_eq!(projects.trusts(shown), Some(true));
-        assert!(pensive.made_notice.on(Made::New).is_none());
+        assert!(tarkka.made_notice.on(Made::New).is_none());
     });
 
     // The same folder again has a repository in it.
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.make_repository(request(), window, cx)
+    view.update_in(cx, |tarkka, window, cx| {
+        tarkka.make_repository(request(), window, cx)
     });
     cx.run_until_parked();
-    view.read_with(cx, |pensive, _| {
-        let notice = pensive.made_notice.on(Made::New).unwrap();
+    view.read_with(cx, |tarkka, _| {
+        let notice = tarkka.made_notice.on(Made::New).unwrap();
         let folder = Path::new("~/Projects").join("lantern-docs");
         assert_eq!(
             notice.title,
@@ -918,9 +909,9 @@ fn a_new_repository_opens_trusted_or_says_why_git_refused(cx: &mut TestAppContex
     other.read_with(cx, |other, _| assert!(other.made_notice.shown().is_none()));
 }
 
-/// An active window, as one the user is looking at, on the pensive sample, where Git refuses
+/// An active window, as one the user is looking at, on the tarkka sample, where Git refuses
 /// to push. Harbor is open too.
-async fn refusing_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
+async fn refusing_window(cx: &mut TestAppContext) -> (Entity<Tarkka>, &mut VisualTestContext) {
     crate::test_support::init(cx);
     let git = model::fixtures::FakeGit::default();
     git.refuse_writes(Some(model::fixtures::RefusedWrite::Push));
@@ -928,10 +919,10 @@ async fn refusing_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut Visu
     let open = |root: &str, cx: &mut TestAppContext| {
         projects.update(cx, |projects, cx| projects.open(root.into(), cx))
     };
-    let pensive = open(model::fixtures::PENSIVE_ROOT, cx).await.unwrap();
+    let tarkka = open(model::fixtures::TARKKA_ROOT, cx).await.unwrap();
     open("~/code/harbor", cx).await.unwrap();
     let (view, cx) =
-        cx.add_window_view(|window, cx| Pensive::new(projects, Some(pensive), window, cx));
+        cx.add_window_view(|window, cx| Tarkka::new(projects, Some(tarkka), window, cx));
     cx.update(|window, _| window.activate_window());
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
@@ -939,8 +930,8 @@ async fn refusing_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut Visu
 }
 
 /// Starts a push Git refuses.
-fn start_refused_push(view: &Entity<Pensive>, cx: &mut VisualTestContext) {
-    let project = view.read_with(cx, |pensive, _| pensive.project_view().unwrap());
+fn start_refused_push(view: &Entity<Tarkka>, cx: &mut VisualTestContext) {
+    let project = view.read_with(cx, |tarkka, _| tarkka.project_view().unwrap());
     project.update(cx, |project, cx| {
         project.sync(crate::project::Control::Push, cx)
     });
@@ -955,8 +946,8 @@ fn toasts(cx: &mut VisualTestContext) -> usize {
 async fn a_push_refused_after_the_window_moved_on_toasts(cx: &mut TestAppContext) {
     let (view, cx) = refusing_window(cx).await;
     start_refused_push(&view, cx);
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.show_project(HARBOR, window, cx)
+    view.update_in(cx, |tarkka, window, cx| {
+        tarkka.show_project(HARBOR, window, cx)
     });
     cx.run_until_parked();
     assert_eq!(toasts(cx), 1);
@@ -966,7 +957,7 @@ async fn a_push_refused_after_the_window_moved_on_toasts(cx: &mut TestAppContext
 async fn a_push_refused_behind_settings_toasts(cx: &mut TestAppContext) {
     let (view, cx) = refusing_window(cx).await;
     start_refused_push(&view, cx);
-    view.update_in(cx, |pensive, window, cx| pensive.open_settings(window, cx));
+    view.update_in(cx, |tarkka, window, cx| tarkka.open_settings(window, cx));
     cx.run_until_parked();
     assert_eq!(toasts(cx), 1);
 }
@@ -987,15 +978,15 @@ fn a_refused_create_toasts_while_another_window_is_the_active_one(cx: &mut TestA
         name: "lantern-docs".into(),
         into: Some("~/Projects".into()),
     };
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.make_repository(request(), window, cx)
+    view.update_in(cx, |tarkka, window, cx| {
+        tarkka.make_repository(request(), window, cx)
     });
     cx.run_until_parked();
     // Another window takes the focus, and its title bar claims.
-    let projects = view.read_with(cx, |pensive, _| pensive.projects.clone());
+    let projects = view.read_with(cx, |tarkka, _| tarkka.projects.clone());
     let other = cx.update(|_, cx| {
         cx.open_window(gpui::WindowOptions::default(), |window, cx| {
-            cx.new(|cx| Pensive::new(projects, None, window, cx))
+            cx.new(|cx| Tarkka::new(projects, None, window, cx))
         })
         .unwrap()
     });
@@ -1009,9 +1000,9 @@ fn a_refused_create_toasts_while_another_window_is_the_active_one(cx: &mut TestA
     cx.run_until_parked();
 
     // The same folder again has a repository in it.
-    view.update_in(cx, |pensive, window, cx| {
+    view.update_in(cx, |tarkka, window, cx| {
         assert!(!window.is_window_active());
-        pensive.make_repository(request(), window, cx)
+        tarkka.make_repository(request(), window, cx)
     });
     cx.run_until_parked();
     assert_eq!(toasts(cx), 1);
@@ -1025,7 +1016,7 @@ fn a_conflict_hides_what_git_would_refuse(cx: &mut TestAppContext) {
     let shown = |uncommitted: fn(&mut Vec<model::FileChange>), cx: &mut TestAppContext| {
         let projects = cx.new(|_| model::fixtures::stashed_projects(uncommitted));
         let (_, cx) =
-            cx.add_window_view(|window, cx| Pensive::new(projects, Some(PENSIVE), window, cx));
+            cx.add_window_view(|window, cx| Tarkka::new(projects, Some(TARKKA), window, cx));
         cx.run_until_parked();
         ["Stash", "Pull", "Stashed(Pop)"].map(|control| cx.debug_bounds(control).is_some())
     };
@@ -1040,9 +1031,9 @@ fn menu_open<V: PopoverHost>(view: &Entity<V>, cx: &mut VisualTestContext) -> bo
     view.update(cx, |view, _| view.popover().key().is_some())
 }
 
-/// A window on the pensive sample that reports focus changes, as one the user is looking at.
-fn active_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
-    let (view, cx) = pensive_window(cx);
+/// A window on the tarkka sample that reports focus changes, as one the user is looking at.
+fn active_window(cx: &mut TestAppContext) -> (Entity<Tarkka>, &mut VisualTestContext) {
+    let (view, cx) = tarkka_window(cx);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     (view, cx)
@@ -1053,7 +1044,7 @@ fn escape_closes_a_settings_menu_in_the_palette_before_the_palette(cx: &mut Test
     let (view, cx) = active_window(cx);
     cx.dispatch_action(OpenPalette);
     cx.simulate_input("theme");
-    let palette = view.read_with(cx, |pensive, _| pensive.palette.clone());
+    let palette = view.read_with(cx, |tarkka, _| tarkka.palette.clone());
     palette.update_in(cx, |palette, window, cx| {
         palette.open_popover("theme", window, cx)
     });
@@ -1075,8 +1066,8 @@ fn escape_closes_a_settings_menu_in_the_palette_before_the_palette(cx: &mut Test
 fn escape_closes_a_settings_menu_before_settings(cx: &mut TestAppContext) {
     let (view, cx) = active_window(cx);
     cx.dispatch_action(OpenSettings);
-    let settings = view.read_with(cx, |pensive, _| {
-        pensive.settings.as_ref().unwrap().view.clone()
+    let settings = view.read_with(cx, |tarkka, _| {
+        tarkka.settings.as_ref().unwrap().view.clone()
     });
     settings.update_in(cx, |settings, window, cx| {
         settings.open_popover("theme", window, cx)
@@ -1087,7 +1078,7 @@ fn escape_closes_a_settings_menu_before_settings(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert!(!menu_open(&settings, cx));
     let settings_open =
-        |cx: &mut VisualTestContext| view.read_with(cx, |pensive, _| pensive.settings.is_some());
+        |cx: &mut VisualTestContext| view.read_with(cx, |tarkka, _| tarkka.settings.is_some());
     assert!(settings_open(cx), "Escape closed Settings with the menu");
     cx.simulate_keystrokes("escape");
     assert!(!settings_open(cx));
@@ -1097,9 +1088,7 @@ fn escape_closes_a_settings_menu_before_settings(cx: &mut TestAppContext) {
 fn escape_closes_the_run_picker_and_gives_the_focus_back(cx: &mut TestAppContext) {
     let (view, cx) = active_window(cx);
     let before = cx.update(|window, cx| window.focused(cx)).unwrap();
-    view.update_in(cx, |pensive, window, cx| {
-        pensive.open_popover((), window, cx)
-    });
+    view.update_in(cx, |tarkka, window, cx| tarkka.open_popover((), window, cx));
     cx.run_until_parked();
     assert!(menu_open(&view, cx));
 

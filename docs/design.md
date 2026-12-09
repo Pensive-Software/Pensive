@@ -1,6 +1,6 @@
 # Design
 
-Pensive is where you read changes and decide whether they're right, often changes an agent made. The app should feel calm while you do that: dark, still, and out of the way until you reach for it.
+Tarkka is where you read changes and decide whether they're right, often changes an agent made. The app should feel calm while you do that: dark, still, and out of the way until you reach for it.
 
 This page describes that feel, and every new design gets checked against it. What a screen does lives in its code and mocks. Exact colors, fonts and sizes live in the `theme` crate, and `cargo mocks theme` renders them. To draft a design, run the `design` skill.
 
@@ -10,7 +10,7 @@ When the code and the interface compete for attention, the code wins. Syntax col
 
 ## Color carries meaning
 
-The base is neutral gray, and Pensive is dark by default. Pensive Light keeps the grays neutral for a bright room, and Pensive Paper turns them sepia, with brown ink, so no surface is white. Color shows up only when it tells you something. Green, red and amber report changes and how things went. One blue marks interface signals. If taking a color away loses no information, take it away.
+The base is neutral gray, and Tarkka is dark by default. Tarkka Light keeps the grays neutral for a bright room, and Tarkka Paper turns them sepia, with brown ink, so no surface is white. Color shows up only when it tells you something. Green, red and amber report changes and how things went. One blue marks interface signals. If taking a color away loses no information, take it away.
 
 ## Quiet until something matters
 
@@ -26,7 +26,7 @@ Navigation keeps to the top and left edges, so content is never boxed in from bo
 
 ## Nothing changes by accident
 
-Scrolling past a setting leaves it alone, because a control only takes the wheel after you rest on it. Saving stops if the file changed on disk, so Pensive never overwrites work it hasn't seen.
+Scrolling past a setting leaves it alone, because a control only takes the wheel after you rest on it. Saving stops if the file changed on disk, so Tarkka never overwrites work it hasn't seen.
 
 ## Learn it once
 
@@ -38,4 +38,4 @@ Motion explains a change and then stops. A segmented control's selection stretch
 
 ## Taste is a setting
 
-When a visual choice comes down to taste, it becomes a setting with an opinionated default. The defaults should look finished if nobody touches them. Calm is the default density, and Dense is one setting away. Pensive Light and Pensive Paper ship beside Pensive Dark, and anything else can be a user theme.
+When a visual choice comes down to taste, it becomes a setting with an opinionated default. The defaults should look finished if nobody touches them. Calm is the default density, and Dense is one setting away. Tarkka Light and Tarkka Paper ship beside Tarkka Dark, and anything else can be a user theme.

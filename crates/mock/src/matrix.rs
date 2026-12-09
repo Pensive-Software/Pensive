@@ -25,7 +25,7 @@ pub const SIZES: [WindowSize; 9] = [
     // Laptops.
     size(1280, 800),
     size(1440, 900),
-    // The smallest window Pensive allows.
+    // The smallest window Tarkka allows.
     size(720, 480),
 ];
 

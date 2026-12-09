@@ -14,12 +14,12 @@ use model::{GitProblem, GitVersion};
 
 use crate::{GitCli, command};
 
-/// How long a problem stands before Pensive looks for Git again. Opening a repository runs about
+/// How long a problem stands before Tarkka looks for Git again. Opening a repository runs about
 /// ten commands in under a second, so they share one look, and macOS's install prompt can't reopen
 /// with every command. Installing Git takes longer than this, so nobody waits on it.
 const RECHECK: Duration = Duration::from_secs(10);
 
-/// A Git new enough for Pensive's commands.
+/// A Git new enough for Tarkka's commands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Git {
     pub path: PathBuf,
@@ -81,7 +81,7 @@ impl Finder {
 
 /// Where Git might be, in the order to try: each folder on `path`, then where installers put Git
 /// when an app's `PATH` may not include it. A relative folder is skipped, since it would run
-/// whatever `git` is in the folder Pensive started from, and a folder listed twice is tried once.
+/// whatever `git` is in the folder Tarkka started from, and a folder listed twice is tried once.
 fn candidates(path: &OsStr) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     env::split_paths(path)

@@ -1,5 +1,5 @@
-//! The servers Pensive runs, which it installs itself: pinned releases, verified by
-//! checksum, unpacked into a cache shared by every project and every running Pensive, and
+//! The servers Tarkka runs, which it installs itself: pinned releases, verified by
+//! checksum, unpacked into a cache shared by every project and every running Tarkka, and
 //! published whole or not at all. No package manager, Node or toolchain is needed.
 
 use std::{
@@ -16,7 +16,7 @@ use crate::servers::{ServerCommand, ServerKind};
 
 const MAX_DOWNLOAD: u64 = 256 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 512 * 1024 * 1024;
-/// How long to wait for another Pensive installing the same release.
+/// How long to wait for another Tarkka installing the same release.
 const LOCK_WAIT: Duration = Duration::from_secs(180);
 
 #[derive(Clone, Debug)]
@@ -38,7 +38,7 @@ impl Release {
             .into_iter()
             .flatten()
             .find(|release| release["server"] == kind.program() && release["target"] == target)
-            .ok_or_else(|| anyhow!("Pensive has no {} release for {target}", kind.program()))?;
+            .ok_or_else(|| anyhow!("Tarkka has no {} release for {target}", kind.program()))?;
         let field = |name: &str| {
             release[name]
                 .as_str()
@@ -113,7 +113,7 @@ impl Installs {
                 Err(error) => bail!("Couldn't lock the language server cache: {error}"),
             }
         }
-        // Another Pensive may have finished it meanwhile.
+        // Another Tarkka may have finished it meanwhile.
         if release.installed(&destination) {
             return Ok(command());
         }
@@ -156,7 +156,7 @@ fn target() -> Result<&'static str> {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("linux", "x86_64") if !cfg!(target_env = "musl") => Ok("x86_64-unknown-linux-gnu"),
         ("linux", "aarch64") if !cfg!(target_env = "musl") => Ok("aarch64-unknown-linux-gnu"),
-        (os, arch) => bail!("Pensive can't install language servers on {os}/{arch}"),
+        (os, arch) => bail!("Tarkka can't install language servers on {os}/{arch}"),
     }
 }
 
@@ -169,7 +169,7 @@ fn download(url: &str, destination: &Path) -> Result<()> {
         .into();
     let mut response = agent
         .get(url)
-        .header("User-Agent", "Pensive-language-servers")
+        .header("User-Agent", "Tarkka-language-servers")
         .call()?;
     let mut file = File::create(destination)?;
     copy_limited(response.body_mut().as_reader(), &mut file, MAX_DOWNLOAD)?;
@@ -209,7 +209,7 @@ fn verify(archive: &Path, expected: &str) -> Result<()> {
             io::copy(&mut file, &mut hash)?;
             format!("{:x}", hash.finalize())
         }
-        _ => bail!("the release's checksum uses {algorithm}, which Pensive can't check"),
+        _ => bail!("the release's checksum uses {algorithm}, which Tarkka can't check"),
     };
     if actual != expected {
         bail!("the download's checksum doesn't match the release's");
@@ -265,7 +265,7 @@ fn extract(release: &Release, archive: &Path, destination: &Path) -> Result<()> 
                 }
             }
         }
-        other => bail!("Pensive can't unpack a {other} archive"),
+        other => bail!("Tarkka can't unpack a {other} archive"),
     }
     Ok(())
 }

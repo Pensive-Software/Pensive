@@ -1,4 +1,4 @@
-//! The folder Pensive keeps what it downloads or builds in, so it can be rebuilt when lost. Each
+//! The folder Tarkka keeps what it downloads or builds in, so it can be rebuilt when lost. Each
 //! cache gets a folder in it, and the backends that fill them follow the setting as it changes.
 
 use std::{
@@ -15,7 +15,7 @@ static CATEGORY: Category = Category::new("Storage", "Cache");
 static FOLDER: Setting<Option<Folder>> = Setting {
     key: "cache.folder",
     name: "Cache folder",
-    description: "Where Pensive keeps what it can download again, such as language servers",
+    description: "Where Tarkka keeps what it can download again, such as language servers",
     default: None,
     control: Control::Folder {
         pick: Folder::picked,
@@ -32,7 +32,7 @@ struct DefaultFolder(Option<SharedString>);
 
 impl Global for DefaultFolder {}
 
-/// `Pensive` in the user's cache folder, as the environment names it.
+/// `Tarkka` in the user's cache folder, as the environment names it.
 pub fn default() -> Option<PathBuf> {
     let var = std::env::var_os;
     #[cfg(windows)]
@@ -43,7 +43,7 @@ pub fn default() -> Option<PathBuf> {
     let cache = var("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".cache")));
-    cache.map(|cache| cache.join("Pensive"))
+    cache.map(|cache| cache.join("Tarkka"))
 }
 
 /// Declares the setting, and points each cache at its folder in the one it names, from now on.
@@ -89,13 +89,13 @@ mod tests {
         cx.update(|cx| init(servers.clone(), cx));
         assert_eq!(servers.folder(), by_default);
 
-        let chosen = std::env::temp_dir().join("pensive-cache");
+        let chosen = std::env::temp_dir().join("tarkka-cache");
         let source = format!("[cache]\nfolder = '{}'\n", chosen.display());
         let problems = cx.update(|cx| Settings::load(&source, cx));
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(servers.folder(), Some(chosen.join("language-servers")));
 
-        let problems = cx.update(|cx| Settings::load("cache.folder = 'pensive-cache'\n", cx));
+        let problems = cx.update(|cx| Settings::load("cache.folder = 'tarkka-cache'\n", cx));
         assert_eq!(
             problems,
             [bad_value("cache.folder", "it must be an absolute path")]

@@ -5,7 +5,7 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "FSL-1.1-ALv2"
-repository = "https://github.com/inglettronald/Pensive"
+repository = "https://github.com/Pensive-Software/Tarkka"
 
 [workspace.dependencies]
 assets = { path = "crates/assets" }
@@ -56,7 +56,7 @@ refineable = { git = "https://github.com/zed-industries/zed", tag = "v1.27.0" }
 
 # Line tables keep file and line numbers in backtraces through gpui, and
 # take far less disk than full debug info. Optimized dependencies make
-# `cargo mocks` about 8 times faster; Pensive's own crates stay unoptimized,
+# `cargo mocks` about 8 times faster; Tarkka's own crates stay unoptimized,
 # so they still build fast.
 [profile.dev.package."*"]
 debug = "line-tables-only"

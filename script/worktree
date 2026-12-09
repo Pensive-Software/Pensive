@@ -8,13 +8,13 @@
 #   script/worktree next                      claims a slot for the oldest queued task, and prints it
 #   script/worktree list                      shows every slot and queued task
 #
-# Slots live in PENSIVE_POOL_DIR (default: <main checkout>-pool), at most PENSIVE_POOL_SIZE (default 4).
+# Slots live in TARKKA_POOL_DIR (default: <main checkout>-pool), at most TARKKA_POOL_SIZE (default 4).
 set -euo pipefail
 
-lock_reason="pensive pool"
+lock_reason="tarkka pool"
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
-pool=${PENSIVE_POOL_DIR:-$main-pool}
-size=${PENSIVE_POOL_SIZE:-4}
+pool=${TARKKA_POOL_DIR:-$main-pool}
+size=${TARKKA_POOL_SIZE:-4}
 queue=$pool/queue
 
 die() {
@@ -25,7 +25,7 @@ die() {
 # The claim marker sits in the slot's Git metadata, so it never shows up in the working tree.
 # Making it is atomic, which keeps two claims from taking the same slot.
 marker() {
-  echo "$(git -C "$1" rev-parse --absolute-git-dir)/pensive-claim"
+  echo "$(git -C "$1" rev-parse --absolute-git-dir)/tarkka-claim"
 }
 
 unclaim() {

@@ -10,7 +10,7 @@ use components::Activity;
 use gpui::{App, Context, Entity, SharedString, Task, Window, prelude::*};
 use model::{Finished, Notice, Operation, ProjectId, Projects, Severity};
 
-use super::Pensive;
+use super::Tarkka;
 use crate::{control_notice::NOTICE_FOR, palette::NewRepository};
 
 /// What the title bar's activity is about, as the control its notice is on.
@@ -38,7 +38,7 @@ impl Made {
     }
 }
 
-impl Pensive {
+impl Tarkka {
     /// Makes what `request` names in the folder it names, or one the user picks.
     pub(super) fn make_repository(
         &mut self,

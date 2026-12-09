@@ -22,7 +22,7 @@ pub trait ConfigBackend: Send + Sync + Debug {
     fn read_themes(&self) -> Result<Vec<TomlFile>>;
     /// The folder the theme files are in, to show and open. `None` when they aren't on disk.
     fn themes_folder(&self) -> Option<PathBuf>;
-    /// The text of `trusted.toml`, the repositories Pensive may run code from. Empty when there's
+    /// The text of `trusted.toml`, the repositories Tarkka may run code from. Empty when there's
     /// no file.
     fn read_trusted(&self) -> Result<String>;
     /// Replaces `trusted.toml` with `text`.
@@ -133,7 +133,7 @@ impl ConfigFiles {
     fn watch(&mut self, cx: &mut Context<Self>) {
         let (changed, mut changes) = mpsc::unbounded();
         let watch = self.backend.call(
-            "Settings won't reload while Pensive runs",
+            "Settings won't reload while Tarkka runs",
             move |backend| {
                 backend.watch(Box::new(move || {
                     changed.unbounded_send(()).ok();
@@ -346,7 +346,7 @@ impl ConfigFiles {
                 let notice = Notice {
                     severity: Severity::Error,
                     origin: Origin::Config,
-                    title: "settings.toml changed on disk, so the change made in Pensive wasn't \
+                    title: "settings.toml changed on disk, so the change made in Tarkka wasn't \
                             saved"
                         .into(),
                     detail: None,
@@ -458,7 +458,7 @@ mod tests {
         let (files, events) = load(&fake, cx);
         events.borrow_mut().clear();
         let added = files.update(cx, |files, cx| {
-            files.add_theme("nord".into(), "extends = \"pensive-dark\"\n".into(), cx)
+            files.add_theme("nord".into(), "extends = \"tarkka-dark\"\n".into(), cx)
         });
         cx.run_until_parked();
         assert!(cx.foreground_executor().block_test(added).is_ok());

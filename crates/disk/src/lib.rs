@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn replacing_through_a_dangling_symlink_creates_its_target_and_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let dotfiles = dir.path().join("dotfiles").join("pensive.toml");
+        let dotfiles = dir.path().join("dotfiles").join("tarkka.toml");
         let link = dir.path().join("settings.toml");
         symlink(&dotfiles, &link).unwrap();
 

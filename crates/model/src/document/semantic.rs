@@ -477,7 +477,7 @@ mod tests {
     use crate::{
         DiagnosticSeverity, FileKey, InlayHintKind, TokenRole,
         fixtures::{
-            self, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE,
+            self, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE, SYNTAX_SAMPLE, TARKKA_ROOT,
         },
     };
 
@@ -492,14 +492,14 @@ mod tests {
         };
         projects
             .update(cx, |projects, cx| {
-                projects.open_document(PENSIVE_ROOT.into(), key.clone(), cx)
+                projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
             })
             .await
             .unwrap();
         cx.run_until_parked();
         projects.read_with(cx, |projects, _| {
             projects
-                .document(Path::new(PENSIVE_ROOT), &key)
+                .document(Path::new(TARKKA_ROOT), &key)
                 .unwrap()
                 .clone()
         })

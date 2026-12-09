@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Design
 
-Sets up a design session whose boards use the app's own values. Boards are screens and components of the Pensive app, not web pages, drawn as HTML and shown inline in the chat. Drafts are throwaway. Once a design is built, its mocks are the record.
+Sets up a design session whose boards use the app's own values. Boards are screens and components of the Tarkka app, not web pages, drawn as HTML and shown inline in the chat. Drafts are throwaway. Once a design is built, its mocks are the record.
 
 ## Setup
 
@@ -23,7 +23,7 @@ Sets up a design session whose boards use the app's own values. Boards are scree
 
 - Draw each board as its own HTML file next to `tokens.css`. It links `tokens.css` and loads the theme's fonts from Google Fonts. One board per file keeps a change to one board from resending the others.
 - Boards use only the variables and classes in `tokens.css`. A value the crate doesn't have is a proposal, so label it on the board.
-- Draw screens at the window size the `pensive` crate opens. The inline frame is 728px wide, so draw a 1:1 crop of the window around what the board is about, or the whole window with `zoom` and the scale written on the board.
+- Draw screens at the window size the `tarkka` crate opens. The inline frame is 728px wide, so draw a 1:1 crop of the window around what the board is about, or the whole window with `zoom` and the scale written on the board.
 - Fit the crop to the frame. The frame is narrower in a side pane or on a phone, so a script sets the crop's `zoom` from the frame's width and its height to match, and the board writes the scale it's showing at.
 - When a board weighs a choice, make it one interactive board rather than a board per option. Each open question gets a row of chips with one chip per option, so the user flips between them on the same screen. Keep the chips outside the drawn window, so they don't read as part of the app.
 - Use plain blocks for the parts of a screen the board isn't about, not screenshots. An embedded image is resent with every render.

@@ -135,7 +135,7 @@ impl Projects {
     }
 
     /// [`Self::fetch`] that the user didn't ask for, skipped in a repository that isn't trusted,
-    /// that Pensive fetched in the last five minutes, or where the user's own work is talking to
+    /// that Tarkka fetched in the last five minutes, or where the user's own work is talking to
     /// the remotes. It runs beside the writes rather than in line with them, so a slow remote
     /// never holds up a commit, but the user's fetch, pull or push waits for it. Git asks for no
     /// password, and a failure is held for the badge without a toast, in place of the last one.
@@ -296,7 +296,7 @@ impl Projects {
     }
 
     /// Sets aside every uncommitted change in `worktree`, untracked files too, as a stash named
-    /// after its files, unless the changes say Pensive doesn't offer one.
+    /// after its files, unless the changes say Tarkka doesn't offer one.
     pub fn stash(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
         let changes = self.changes(worktree);
         let offered = changes.is_none_or(|changes| changes.offers_stash());
@@ -457,7 +457,7 @@ mod tests {
 
     #[gpui::test]
     async fn staging_is_written_to_git_and_survives_the_next_read(cx: &mut TestAppContext) {
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         let staging = |cx: &mut TestAppContext, path: &Path| {
             projects.read_with(cx, |projects, _| {
@@ -503,7 +503,7 @@ mod tests {
 
     #[gpui::test]
     async fn a_commit_waits_for_the_staging_before_it(cx: &mut TestAppContext) {
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         projects
             .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
@@ -554,7 +554,7 @@ mod tests {
     /// place of the one before.
     #[gpui::test]
     async fn a_background_fetch_waits_five_minutes_and_fails_quietly(cx: &mut TestAppContext) {
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let git = Arc::new(FakeGit::default());
         git.refuse_writes(Some(RefusedWrite::Fetch));
         let projects = cx.new(|_| fixtures::trusting(git));
@@ -606,7 +606,7 @@ mod tests {
     /// The fake answers at once, so this checks the fetch takes no place in that line.
     #[gpui::test]
     async fn a_background_fetch_never_holds_up_a_write(cx: &mut TestAppContext) {
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let projects = cx.new(|_| fixtures::trusting(Arc::default()));
         projects.update(cx, |projects, cx| {
             projects.fetch_in_background(&root, cx);
@@ -622,7 +622,7 @@ mod tests {
     /// executor never runs two Git calls at once, so the first half only checks the order.
     #[gpui::test]
     async fn a_pull_and_a_background_fetch_never_overlap(cx: &mut TestAppContext) {
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let git = Arc::new(FakeGit::default());
         let projects = cx.new(|_| fixtures::trusting(git.clone()));
         let pull = projects.update(cx, |projects, cx| {

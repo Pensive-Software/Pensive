@@ -51,13 +51,13 @@ pub enum Action {
 pub enum Outcome {
     Allowed,
     Refused,
-    /// Git allows it, but Pensive doesn't offer it: a stash, which would drop a merge, and a new
+    /// Git allows it, but Tarkka doesn't offer it: a stash, which would drop a merge, and a new
     /// branch with a stash's conflicts left, which Switch branch doesn't tell apart from another.
     NotOffered,
 }
 
 use Action::*;
-use Outcome::{Allowed as Y, NotOffered as Pensive, Refused as N};
+use Outcome::{Allowed as Y, NotOffered as Tarkka, Refused as N};
 use State::*;
 
 pub const ACTIONS: [Action; 9] = [
@@ -78,8 +78,8 @@ pub const TABLE: [(State, [Outcome; 9]); 5] = [
     //                  commit stash    restore switch new      worktree full merge abort
     (Clean,             [N,    N,       Y,      Y,     Y,       Y,       N,   Y,    N]),
     (ConflictsLeft,     [N,    N,       N,      N,     N,       Y,       N,   N,    Y]),
-    (ConflictsResolved, [Y,    Pensive, Y,      N,     N,       Y,       N,   N,    Y]),
-    (StashPopConflicts, [N,    N,       N,      N,     Pensive, Y,       N,   N,    N]),
+    (ConflictsResolved, [Y,    Tarkka, Y,      N,     N,       Y,       N,   N,    Y]),
+    (StashPopConflicts, [N,    N,       N,      N,     Tarkka, Y,       N,   N,    N]),
     (Detached,          [N,    N,       Y,      Y,     Y,       Y,       N,   Y,    N]),
 ];
 
@@ -224,7 +224,7 @@ impl Action {
         }
     }
 
-    /// What says whether Pensive offers this, where it's stricter than the rule.
+    /// What says whether Tarkka offers this, where it's stricter than the rule.
     pub fn offered(self) -> Option<fn(&Changes) -> bool> {
         match self {
             Stash => Some(Changes::offers_stash),

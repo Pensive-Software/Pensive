@@ -5200,31 +5200,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pensive"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "assets",
- "config",
- "embed-resource",
- "git",
- "gpui",
- "gpui_platform",
- "image",
- "log",
- "lsp",
- "mock",
- "model",
- "serde",
- "settings",
- "theme",
- "toml 1.2.1+spec-1.1.0",
- "toml_edit 0.25.19+spec-1.1.0",
- "ui",
- "web-sys",
-]
-
-[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6605,6 +6580,31 @@ name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
+
+[[package]]
+name = "tarkka"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "config",
+ "embed-resource",
+ "git",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "log",
+ "lsp",
+ "mock",
+ "model",
+ "serde",
+ "settings",
+ "theme",
+ "toml 1.2.1+spec-1.1.0",
+ "toml_edit 0.25.19+spec-1.1.0",
+ "ui",
+ "web-sys",
+]
 
 [[package]]
 name = "tauri-winrt-notification"

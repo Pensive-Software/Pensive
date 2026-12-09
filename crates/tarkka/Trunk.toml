@@ -1,4 +1,4 @@
-# `trunk serve --config crates/pensive/Trunk.toml` builds Pensive for the browser, serves it, and
+# `trunk serve --config crates/tarkka/Trunk.toml` builds Tarkka for the browser, serves it, and
 # rebuilds when a crate or asset changes.
 
 [build]

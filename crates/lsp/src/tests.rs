@@ -379,7 +379,7 @@ fn a_definition_is_in_the_open_copy_or_on_disk_and_only_in_the_worktree() {
     // The crab is two UTF-16 units and four bytes.
     let linked = json!([{"targetUri": format!("{root}/src/lib.rs"), "targetRange": at(1, 0), "targetSelectionRange": at(1, 7)}]);
     assert_eq!(ask(linked), found("src/lib.rs", "// 🦀\npub fn ".len()));
-    // Only Pensive's copy of the open file exists.
+    // Only Tarkka's copy of the open file exists.
     let open = json!({"uri": format!("{root}/src/main.rs"), "range": at(1, 3)});
     assert_eq!(ask(open), found("src/main.rs", main.find("main").unwrap()));
     assert_eq!(
@@ -611,9 +611,9 @@ fn wait_for<T>(
 }
 
 #[test]
-#[ignore = "runs the real servers; set PENSIVE_LSP_SMOKE_CACHE to a cache folder, which may download them"]
+#[ignore = "runs the real servers; set TARKKA_LSP_SMOKE_CACHE to a cache folder, which may download them"]
 fn real_servers_report_problems_hints_hovers_and_definitions() {
-    let cache = std::env::var_os("PENSIVE_LSP_SMOKE_CACHE").expect("a cache folder");
+    let cache = std::env::var_os("TARKKA_LSP_SMOKE_CACHE").expect("a cache folder");
     let backend = LanguageServers::new(Some(cache.into()));
     let folder = tempfile::tempdir().unwrap();
     let cases = [

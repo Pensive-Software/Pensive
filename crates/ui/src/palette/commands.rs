@@ -1,4 +1,4 @@
-//! Pensive's own commands, as the palette lists them.
+//! Tarkka's own commands, as the palette lists them.
 
 use components::IconName;
 use gpui::{Keymap, SharedString};
@@ -215,7 +215,7 @@ pub(crate) fn commands(
                 IconName::Settings,
                 "Settings",
                 Some(&OpenSettings),
-                "Pensive",
+                "Tarkka",
                 Action::OpenSettings,
             ),
         ),

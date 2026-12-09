@@ -1,4 +1,4 @@
-//! Why the Git on this machine can't run Pensive's commands, and what the user can do about it.
+//! Why the Git on this machine can't run Tarkka's commands, and what the user can do about it.
 
 use std::{fmt, path::PathBuf};
 
@@ -47,7 +47,7 @@ pub enum Platform {
 }
 
 impl Platform {
-    /// The one Pensive was built for.
+    /// The one Tarkka was built for.
     pub const CURRENT: Self = if cfg!(target_os = "macos") {
         Self::MacOs
     } else if cfg!(windows) {
@@ -57,10 +57,10 @@ impl Platform {
     };
 }
 
-/// Why Pensive can't use the Git it looked for.
+/// Why Tarkka can't use the Git it looked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitProblem {
-    /// No `git` in any of the places Pensive looks.
+    /// No `git` in any of the places Tarkka looks.
     Missing,
     /// A `git` whose `git version` failed, such as macOS's stand-in before the command line tools
     /// are installed.
@@ -98,14 +98,14 @@ impl GitProblem {
         let minimum = GitVersion::MINIMUM;
         let fix = self.fix(platform);
         match self {
-            GitProblem::Missing => format!("Pensive needs Git {minimum} or newer. {fix}"),
+            GitProblem::Missing => format!("Tarkka needs Git {minimum} or newer. {fix}"),
             GitProblem::Broken { path, reason } => format!(
                 "`{} version` didn't work: {}. {fix}",
                 path.display(),
                 first_line(reason)
             ),
             GitProblem::TooOld { path, version } => format!(
-                "Pensive needs Git {minimum} or newer, and {} is {version}. {fix}",
+                "Tarkka needs Git {minimum} or newer, and {} is {version}. {fix}",
                 path.display()
             ),
         }
@@ -155,7 +155,7 @@ fn first_line(reason: &str) -> String {
     }
 }
 
-/// The title and detail, with the instructions for the platform Pensive was built for.
+/// The title and detail, with the instructions for the platform Tarkka was built for.
 impl fmt::Display for GitProblem {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}. {}", self.title(), self.detail(Platform::CURRENT))

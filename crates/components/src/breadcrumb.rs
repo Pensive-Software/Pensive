@@ -121,7 +121,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     [
                         (
                             "Project and branch",
-                            Breadcrumb::new(["pensive", "feat/command-palette"]),
+                            Breadcrumb::new(["tarkka", "feat/command-palette"]),
                         ),
                         (
                             "A file's path",

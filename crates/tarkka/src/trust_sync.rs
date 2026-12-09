@@ -48,7 +48,7 @@ mod tests {
     use std::sync::Arc;
 
     use gpui::{AppContext as _, TestAppContext};
-    use model::fixtures::{FakeConfig, PENSIVE, PENSIVE_ROOT};
+    use model::fixtures::{FakeConfig, TARKKA, TARKKA_ROOT};
 
     use super::*;
 
@@ -65,35 +65,35 @@ mod tests {
         (projects, files)
     }
 
-    fn pensive_trusted() -> TrustedRepositories {
-        TrustedRepositories::new([(PENSIVE_ROOT, model::fixtures::trust_key(PENSIVE_ROOT))])
+    fn tarkka_trusted() -> TrustedRepositories {
+        TrustedRepositories::new([(TARKKA_ROOT, model::fixtures::trust_key(TARKKA_ROOT))])
     }
 
-    fn trusts_pensive(projects: &Entity<Projects>, cx: &TestAppContext) -> Option<bool> {
-        projects.read_with(cx, |projects, _| projects.trusts(PENSIVE))
+    fn trusts_tarkka(projects: &Entity<Projects>, cx: &TestAppContext) -> Option<bool> {
+        projects.read_with(cx, |projects, _| projects.trusts(TARKKA))
     }
 
     #[gpui::test]
     fn only_what_the_file_lists_is_trusted(cx: &mut TestAppContext) {
         let config = Arc::new(FakeConfig::default());
         let (projects, files) = synced(&config, cx);
-        assert_eq!(trusts_pensive(&projects, cx), Some(false));
+        assert_eq!(trusts_tarkka(&projects, cx), Some(false));
 
-        config.edit_trusted(&pensive_trusted().to_text());
+        config.edit_trusted(&tarkka_trusted().to_text());
         files.update(cx, |files, cx| files.reload(cx));
         cx.run_until_parked();
-        assert_eq!(trusts_pensive(&projects, cx), Some(true));
+        assert_eq!(trusts_tarkka(&projects, cx), Some(true));
     }
 
     #[gpui::test]
     async fn trusting_a_repository_saves_the_file(cx: &mut TestAppContext) {
         let config = Arc::new(FakeConfig::default());
         let (projects, _files) = synced(&config, cx);
-        let trust = projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, true, cx));
+        let trust = projects.update(cx, |projects, cx| projects.set_trust(TARKKA, true, cx));
         trust.await.unwrap();
         cx.run_until_parked();
         let saved = TrustedRepositories::parse(&config.trusted()).unwrap();
-        assert_eq!(saved, pensive_trusted());
+        assert_eq!(saved, tarkka_trusted());
     }
 
     #[gpui::test]
@@ -101,6 +101,6 @@ mod tests {
         let config = Arc::new(FakeConfig::default());
         config.edit_trusted("repositories = [");
         let (projects, _files) = synced(&config, cx);
-        assert_eq!(trusts_pensive(&projects, cx), Some(false));
+        assert_eq!(trusts_tarkka(&projects, cx), Some(false));
     }
 }

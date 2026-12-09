@@ -644,7 +644,7 @@ mod tests {
     use model::{
         DocumentSide, FileKey, GitBackend, Projects, Source, TokenRole, Version,
         fixtures::{
-            self, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE,
+            self, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, SYNTAX_SAMPLE, TARKKA_ROOT,
         },
     };
 
@@ -672,11 +672,11 @@ mod tests {
             path: path.into(),
         };
         let open = projects.update(cx, |projects, cx| {
-            projects.open_document(PENSIVE_ROOT.into(), key.clone(), cx)
+            projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
         });
         open.await.unwrap();
         let document = projects.read_with(cx, |projects: &Projects, _| {
-            projects.document(Path::new(PENSIVE_ROOT), &key).cloned()
+            projects.document(Path::new(TARKKA_ROOT), &key).cloned()
         });
         let (editor, cx) =
             cx.add_window_view(|window, cx| Editor::new(Scope::Everywhere, window, cx));
@@ -702,7 +702,7 @@ mod tests {
 
     fn on_disk(git: &FakeGit) -> String {
         match git
-            .read_file(Path::new(PENSIVE_ROOT), Path::new(PATH))
+            .read_file(Path::new(TARKKA_ROOT), Path::new(PATH))
             .unwrap()
         {
             Version::Text(text) => text,
@@ -1078,13 +1078,13 @@ mod tests {
         };
         projects
             .update(cx, |projects, cx| {
-                projects.open_document(PENSIVE_ROOT.into(), key.clone(), cx)
+                projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
             })
             .await
             .unwrap();
         let commit = projects.read_with(cx, |projects, _| {
             projects
-                .document(Path::new(PENSIVE_ROOT), &key)
+                .document(Path::new(TARKKA_ROOT), &key)
                 .unwrap()
                 .clone()
         });
