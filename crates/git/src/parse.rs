@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use model::{FileChange, FileStatus};
+use model::{Branch, FileChange, FileStatus, Tracking};
 
 pub(crate) const WORKTREES: &[&str] = &["worktree", "list", "--porcelain", "-z"];
 
@@ -53,9 +53,42 @@ pub(crate) fn worktrees(output: &[u8]) -> Vec<ListedWorktree> {
 
 pub(crate) const BRANCHES: &[&str] = &[
     "for-each-ref",
-    "--format=%(refname:strip=2)%00%(committerdate:unix)",
+    "--format=%(refname:strip=2)%00%(committerdate:unix)%00%(upstream)%00%(upstream:track,nobracket)",
     "refs/heads",
 ];
+
+/// Reads `BRANCHES`: each local branch with its last commit, and how it compares with its upstream.
+pub(crate) fn branches(output: &[u8]) -> impl Iterator<Item = Branch> {
+    output.split(|&byte| byte == b'\n').filter_map(|line| {
+        let line = String::from_utf8_lossy(line);
+        let mut fields = line.split('\0');
+        let name = fields.next()?;
+        let seconds = fields.next()?.trim().parse().ok()?;
+        let (upstream, track) = (fields.next()?, fields.next()?);
+        Some(Branch {
+            name: name.to_owned().into(),
+            last_commit: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+            upstream: (!upstream.is_empty()).then(|| tracking(track)),
+        })
+    })
+}
+
+/// Reads `%(upstream:track,nobracket)`, such as `ahead 1, behind 2`, `gone`, or nothing when the
+/// branch and its upstream are level.
+fn tracking(track: &str) -> Tracking {
+    if track == "gone" {
+        return Tracking::Gone;
+    }
+    let count = |word: &str| {
+        let mut parts = track.split(", ");
+        let part = parts.find_map(|part| part.strip_prefix(word)?.strip_prefix(' '));
+        part.and_then(|count| count.parse().ok()).unwrap_or(0)
+    };
+    Tracking::Counts {
+        ahead: count("ahead"),
+        behind: count("behind"),
+    }
+}
 
 pub(crate) const REMOTE_BRANCHES: &[&str] = &[
     "for-each-ref",
@@ -73,7 +106,7 @@ pub(crate) const COMMIT_TIMES: &[&str] = &[
     "--end-of-options",
 ];
 
-/// Reads `BRANCHES`, `REMOTE_BRANCHES` and `COMMIT_TIMES`: a name and a Unix time on each line.
+/// Reads `REMOTE_BRANCHES` and `COMMIT_TIMES`: a name and a Unix time on each line.
 pub(crate) fn named_times(output: &[u8]) -> impl Iterator<Item = (String, SystemTime)> {
     output.split(|&byte| byte == b'\n').filter_map(|line| {
         let separator = line.iter().position(|&byte| byte == 0)?;

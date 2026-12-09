@@ -68,6 +68,17 @@ pub struct Worktree {
 pub struct Branch {
     pub name: SharedString,
     pub last_commit: SystemTime,
+    /// How it compares with the remote branch it tracks, or `None` when it tracks none.
+    pub upstream: Option<Tracking>,
+}
+
+/// A local branch against the remote branch it tracks, as of the last fetch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tracking {
+    /// Commits only the local branch has, and commits only the remote one has.
+    Counts { ahead: usize, behind: usize },
+    /// The remote branch was deleted, usually because its pull request merged.
+    Gone,
 }
 
 /// A branch fetched from a remote. The remote's name and the branch's can both have a `/` in

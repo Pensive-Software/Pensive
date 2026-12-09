@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, Div, FontWeight, HighlightStyle, SharedString, Stateful, StyledText, div,
     prelude::*,
 };
-use theme::{ColorRole, Density, Theme, Typeset, dp};
+use theme::{ColorRole, Density, IconSize, Theme, Typeset, dp};
 
 use super::KeyHint;
 use crate::{Icon, IconName, Kbd};
@@ -24,6 +24,7 @@ pub struct TrailingText {
     text: SharedString,
     color: ColorRole,
     code: bool,
+    icon: Option<IconName>,
 }
 
 impl TrailingText {
@@ -32,7 +33,14 @@ impl TrailingText {
             text: text.into(),
             color: |colors| colors.text_faint,
             code: false,
+            icon: None,
         }
+    }
+
+    /// An icon before the text, in the text's color, such as the arrow before a count of commits.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// Picks the color role, such as `|colors| colors.diff_added`.
@@ -278,12 +286,19 @@ impl PaletteEntry {
                     .child(control)
             }))
             .children(self.trailing.into_iter().map(|text| {
+                let color = (text.color)(colors);
                 div()
+                    .flex()
                     .flex_none()
+                    .items_center()
+                    .gap_0p5()
                     .whitespace_nowrap()
                     .font_family(font(text.code))
                     .typeset(density.small)
-                    .text_color((text.color)(colors))
+                    .text_color(color)
+                    .children(
+                        (text.icon).map(|icon| Icon::new(icon).size(IconSize::Small).color(color)),
+                    )
                     .child(text.text)
             }))
             .children(self.when.map(|when| {

@@ -355,6 +355,7 @@ mod tests {
         let branch = |name: &str, seconds| Branch {
             name: name.to_string().into(),
             last_commit: at(seconds),
+            upstream: None,
         };
         let remote = |remote, seconds| RemoteBranch::new(remote, "main", at(seconds));
         let repository = Repository {

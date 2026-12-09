@@ -15,7 +15,7 @@ use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
     FileVersions, GitBackend, InProgress, LanguageServerBackend, Merged, RecentBackend,
     RecentProject, Restore, Restored, SessionFile, Source, Staging, Started, TokenRole, TomlFile,
-    Trust, Version, WorktreeFiles,
+    Tracking, Trust, Version, WorktreeFiles,
 };
 use Trust::{Restricted, Trusted};
 
@@ -817,6 +817,14 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
     let changes = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert!(changes.upstream.is_some(), "the push set up no upstream");
     assert_eq!(changes.ahead_of_upstream(), 0, "commits left unpushed");
+    assert_eq!(
+        branch_upstream(backend, worktree),
+        Some(Tracking::Counts {
+            ahead: 0,
+            behind: changes.upstream.as_ref().map_or(0, |it| it.behind),
+        }),
+        "the branch list and the changes disagree about the upstream"
+    );
     let pulled = backend.pull(worktree, Trusted);
     if !as_ruled(pulled, changes.can_merge(), "pulling") {
         return;
@@ -829,7 +837,18 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
     assert_eq!(upstream.behind, 0, "the pull left commits behind");
 }
 
-/// A clone of the repository is on its branch, and a new repository opens with no branches and
+/// How the branch checked out at `worktree` compares with its upstream, as the branch list says.
+fn branch_upstream(backend: &dyn GitBackend, worktree: &Path) -> Option<Tracking> {
+    let repository = backend.repository(worktree, Trusted).unwrap();
+    let here = repository.worktrees.iter().find(|it| it.path == worktree);
+    let name = here.and_then(|it| it.branch.clone());
+    let name = name.expect("the worktree is on a branch");
+    let mut branches = repository.branches.into_iter();
+    let branch = branches.find(|it| it.name == name);
+    branch.expect("the branch is listed").upstream
+}
+
+/// A clone of the repository is on its branch, tracking it on origin, and a new repository opens with no branches and
 /// nothing in it. Each is made in a folder that doesn't exist yet, beside the repository, and
 /// neither takes a folder that has files in it.
 fn a_clone_and_a_new_repository_open_where_they_were_made(
@@ -847,6 +866,16 @@ fn a_clone_and_a_new_repository_open_where_they_were_made(
     let url = worktree.to_str().expect("the worktree's path is UTF-8");
     backend.clone_repository(url, &clone).unwrap();
     assert_eq!(branch(&clone), branch(worktree));
+    let level = Tracking::Counts {
+        ahead: 0,
+        behind: 0,
+    };
+    let tracking = branch_upstream(backend, &clone);
+    assert_eq!(
+        tracking,
+        Some(level),
+        "the clone's branch isn't level with origin's"
+    );
     assert!(
         backend.clone_repository(url, &clone).is_err(),
         "cloned into a folder that has files in it"

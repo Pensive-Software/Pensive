@@ -33,7 +33,7 @@ impl FreeBranch<'_> {
                 start: branch.full_name().clone(),
             },
         };
-        let entry = branch_entry(query, self.branch, matches)
+        let entry = branch_entry(query, self.project, self.branch, matches)
             .detail(query.desktop.shown(&self.folder))
             .hints(create_hints(query));
         add(entry, self.project, self.folder, checkout)

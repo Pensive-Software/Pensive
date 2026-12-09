@@ -53,7 +53,7 @@ pub use notices::{Held, Notices};
 pub use project_file::{PROJECT_FILE, ProjectFile, RunConfig};
 pub use projects::{
     Branch, Finished, GitWork, Opened, Operation, PROJECT_THEMES, Project, ProjectId, Projects,
-    ProjectsEvent, RemoteBranch, Trust, TrustedRepositories, Work, WorkKind, Worktree,
+    ProjectsEvent, RemoteBranch, Tracking, Trust, TrustedRepositories, Work, WorkKind, Worktree,
     stash_conflicted,
 };
 pub use recent::{RecentBackend, RecentProject};

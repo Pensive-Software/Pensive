@@ -4,7 +4,7 @@ use std::{ops::Range, path::PathBuf, time::SystemTime};
 
 use components::{IconName, KeyHint, Leading, PaletteEntry, TrailingText};
 use gpui::SharedString;
-use model::{Branch, Checkout, Project, RemoteBranch, Stash, Work, WorkKind};
+use model::{Branch, Checkout, Project, ProjectId, RemoteBranch, Stash, Tracking, Work, WorkKind};
 use settings::ControlState;
 
 use crate::{age::age, fuzzy::Fuzzy, project::StashVerb};
@@ -160,21 +160,60 @@ impl<'a> ListedBranch<'a> {
     }
 }
 
-/// A local or remote branch, with its last commit's age.
+/// A local or remote branch of `project`, with its last commit's age. A local one also says how
+/// it compares with its upstream.
 pub(super) fn branch_entry(
     query: &Query,
+    project: ProjectId,
     branch: ListedBranch,
     matches: Vec<Range<usize>>,
 ) -> PaletteEntry {
-    let icon = match branch {
-        ListedBranch::Local(_) => IconName::GitBranch,
-        ListedBranch::Remote(_) => IconName::Cloud,
+    let (icon, marks) = match branch {
+        ListedBranch::Local(local) => (IconName::GitBranch, upstream_marks(query, project, local)),
+        ListedBranch::Remote(_) => (IconName::Cloud, Vec::new()),
     };
-    PaletteEntry::new(branch.label().clone())
+    let entry = PaletteEntry::new(branch.label().clone())
         .icon(icon)
         .code()
-        .matches(matches)
+        .matches(matches);
+    marks
+        .into_iter()
+        .fold(entry, PaletteEntry::trailing)
         .when(age(query.projects.now(), branch.last_commit()))
+}
+
+/// What a local branch's row says beside its age: the commits its upstream lacks and the ones it
+/// lacks, with the Push and Pull buttons' arrows, or why there's nothing to compare. A branch with
+/// no upstream is only called unpushed when no remote has a branch of its name, and a repository
+/// with no remote branches says nothing at all.
+fn upstream_marks(query: &Query, project: ProjectId, branch: &Branch) -> Vec<TrailingText> {
+    match branch.upstream {
+        Some(Tracking::Counts { ahead, behind }) => {
+            let behind = (behind > 0).then(|| {
+                TrailingText::new(behind.to_string())
+                    .icon(IconName::ArrowDownToLine)
+                    .color(|colors| colors.accent_fg)
+            });
+            let ahead = (ahead > 0).then(|| {
+                TrailingText::new(ahead.to_string())
+                    .icon(IconName::ArrowUpFromLine)
+                    .color(|colors| colors.diff_added)
+            });
+            behind.into_iter().chain(ahead).collect()
+        }
+        Some(Tracking::Gone) => vec![TrailingText::new("Remote deleted")],
+        None => {
+            let Some(project) = query.projects.project(project) else {
+                return Vec::new();
+            };
+            let remote = &project.repository.remote_branches;
+            let published = remote.iter().any(|it| it.name() == branch.name.as_ref());
+            match published || remote.is_empty() {
+                true => Vec::new(),
+                false => vec![TrailingText::new("Not pushed")],
+            }
+        }
+    }
 }
 
 fn open_hints(query: &Query, verb: &str) -> Vec<KeyHint> {
@@ -308,10 +347,18 @@ fn work_item(
             open_hints(query, "Switch"),
         ),
     };
-    let mut entry = PaletteEntry::new(work.name)
+    let project = query.projects.project(work.project);
+    let branches = project.into_iter().flat_map(|it| &it.repository.branches);
+    let branch = branches.into_iter().find(|it| it.name == work.name);
+    let marks = branch.map(|branch| upstream_marks(query, work.project, branch));
+    let entry = PaletteEntry::new(work.name)
         .icon(icon)
         .code()
-        .matches(matches)
+        .matches(matches);
+    let mut entry = marks
+        .into_iter()
+        .flatten()
+        .fold(entry, PaletteEntry::trailing)
         .when(age(query.projects.now(), work.last_change))
         .hints(hints);
     if let Some(detail) = detail {
