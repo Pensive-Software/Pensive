@@ -85,7 +85,8 @@ pub trait GitBackend: Send + Sync + Debug {
     fn commit(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()>;
 
     /// Downloads what the remotes have, so the changes can say how far behind the upstream is.
-    fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()>;
+    /// Returns whether a remote branch moved.
+    fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool>;
 
     /// Moves the branch up to its upstream. Fails rather than merge or rebase when both have
     /// commits the other doesn't, and while a merge is left to finish.
@@ -149,6 +150,15 @@ pub trait GitBackend: Send + Sync + Debug {
 
     /// Deletes the stash at `sha` without bringing it back.
     fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()>;
+}
+
+/// Whether Git may ask for a password, in a window a credential helper or SSH opens. Git never
+/// asks on a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prompts {
+    Allowed,
+    /// For work the user didn't ask for, which fails instead.
+    Never,
 }
 
 /// How a merge went.

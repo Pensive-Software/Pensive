@@ -20,8 +20,8 @@ use super::changes;
 use super::states::State;
 use crate::{
     Base, Branch, Changes, Checkout, FileKey, FileSource, FileVersions, FixtureGap, GitBackend,
-    Merged, RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile, Tracking, Trust,
-    Upstream, Version, Worktree, WorktreeFiles, clock,
+    Merged, Prompts, RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile,
+    Tracking, Trust, Upstream, Version, Worktree, WorktreeFiles, clock,
 };
 use worktree::git_order;
 pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
@@ -81,6 +81,8 @@ pub struct FakeGit {
 /// A write that [`FakeGit`] can refuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefusedWrite {
+    /// As when the remote wants a password Git may not ask for.
+    Fetch,
     Push,
     Stash,
     /// Keeping a trust key, as on a read-only mount.
@@ -177,6 +179,10 @@ impl FakeGit {
         }
         let worktree = worktree.display();
         match write {
+            RefusedWrite::Fetch => bail!(
+                "`git fetch --quiet` failed in {worktree}: fatal: could not read Username for \
+                 'https://github.com': terminal prompts disabled"
+            ),
             RefusedWrite::Push => {
                 bail!("`git push --quiet` failed in {worktree}: ! [rejected] (fetch first)")
             }
@@ -575,9 +581,10 @@ impl GitBackend for FakeGit {
     }
 
     /// The samples' remotes have nothing new.
-    fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()> {
+    fn fetch(&self, worktree: &Path, trust: Trust, _prompts: Prompts) -> Result<bool> {
         trust.allow_write()?;
-        self.sample(worktree).map(drop)
+        self.refuse_write(RefusedWrite::Fetch, worktree)?;
+        self.sample(worktree).map(|_| false)
     }
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {

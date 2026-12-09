@@ -156,6 +156,8 @@ struct ProjectState {
     chosen_base: Option<SharedString>,
     /// None until read.
     themes: Option<Vec<TomlFile>>,
+    /// When a fetch last started, from Pensive.
+    fetched: Option<SystemTime>,
 }
 
 /// What Pensive has read and opened in one worktree.

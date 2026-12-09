@@ -3,6 +3,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::Result;
@@ -11,9 +12,12 @@ use gpui::{Context, SharedString, Task};
 
 use super::{GitWork, Operation, ProjectId, Projects, Trust, WorktreeState};
 use crate::{
-    Checkout, Failure, FileChange, GitBackend, Load, Merged, Notice, Origin, Restore, Restored,
-    Severity,
+    Checkout, Failure, FileChange, GitBackend, Load, Merged, Notice, Origin, Prompts, Restore,
+    Restored, Severity,
 };
+
+/// How long a fetch in the background waits after the last one.
+const BACKGROUND_FETCH_EVERY: Duration = Duration::from_secs(5 * 60);
 
 impl WorktreeState {
     /// Stages `paths` in the cached changes, or unstages them, and returns the pathspecs that
@@ -112,11 +116,71 @@ impl Projects {
         )
     }
 
-    /// Downloads what `worktree`'s remotes have, so its changes say how far behind it is.
+    /// Downloads what `worktree`'s remotes have, so its changes and its project's branches say
+    /// how far behind they are. Git may ask for a password.
     pub fn fetch(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write_work(worktree, GitWork::Fetch, cx, |git, worktree, trust| {
-            git.fetch(worktree, trust)
+        let project = self.project_at(worktree);
+        let fetch = self.write_work(worktree, GitWork::Fetch, cx, |git, worktree, trust| {
+            git.fetch(worktree, trust, Prompts::Allowed)
+        });
+        cx.spawn(async move |this, cx| {
+            if fetch.await?
+                && let Some(project) = project
+            {
+                let read = this.update(cx, |this, cx| this.read_repository(project, cx))?;
+                read.await.ok();
+            }
+            Ok(())
         })
+    }
+
+    /// [`Self::fetch`] that the user didn't ask for, skipped in a repository that isn't trusted
+    /// or that Pensive fetched in the last five minutes. Git asks for no password, and a failure
+    /// is held for the badge without a toast, in place of the last one. The changes and branches
+    /// are only read again when a remote branch moved.
+    pub fn fetch_in_background(&mut self, worktree: &Path, cx: &mut Context<Self>) {
+        let Some(project) = self.project_at(worktree) else {
+            return;
+        };
+        let now = self.now();
+        let state = self.project_states.entry(project).or_default();
+        let since = state.fetched.and_then(|at| now.duration_since(at).ok());
+        if since.is_some_and(|since| since < BACKGROUND_FETCH_EVERY) {
+            return;
+        }
+        state.fetched = Some(now);
+        let worktree = worktree.to_path_buf();
+        self.writes.push(
+            async move |this, cx| {
+                // Trust may have gone while earlier writes ran.
+                let Ok(Some(fetch)) = this.update(cx, |this, cx| {
+                    (this.trust(&worktree) == Trust::Trusted).then(|| {
+                        this.call_git(
+                            &worktree,
+                            Failure::quiet("Couldn't fetch in the background"),
+                            |git, worktree, trust| git.fetch(worktree, trust, Prompts::Never),
+                            cx,
+                        )
+                    })
+                }) else {
+                    return;
+                };
+                if !fetch.await.unwrap_or(false) {
+                    return;
+                }
+                let reads = this.update(cx, |this, cx| {
+                    (
+                        this.read_changes(worktree, cx),
+                        this.read_repository(project, cx),
+                    )
+                });
+                if let Ok((changes, branches)) = reads {
+                    changes.await.ok();
+                    branches.await.ok();
+                }
+            },
+            cx,
+        );
     }
 
     /// Moves `worktree`'s branch up to its upstream, refusing to merge or rebase.
@@ -351,7 +415,10 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
     use super::*;
-    use crate::{Staging, fixtures};
+    use crate::{
+        Notices, Staging, TrustedRepositories,
+        fixtures::{self, FakeGit, RefusedWrite},
+    };
 
     #[gpui::test]
     async fn staging_is_written_to_git_and_survives_the_next_read(cx: &mut TestAppContext) {
@@ -446,5 +513,49 @@ mod tests {
         projects.read_with(cx, |projects, _| {
             assert!(projects.changes(&root).unwrap().merging().is_some());
         });
+    }
+
+    /// Every fetch that runs fails, so each shows in the notices: held without a toast, and in
+    /// place of the one before.
+    #[gpui::test]
+    async fn a_background_fetch_waits_five_minutes_and_fails_quietly(cx: &mut TestAppContext) {
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let git = Arc::new(FakeGit::default());
+        git.refuse_writes(Some(RefusedWrite::Fetch));
+        let projects = cx.new(|_| fixtures::trusting(git));
+        let at = fixtures::as_of();
+        let fetch_at = |minutes: u64, cx: &mut TestAppContext| {
+            projects.update(cx, |projects, cx| {
+                projects.as_of = Some(at + Duration::from_secs(minutes * 60));
+                projects.fetch_in_background(&root, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let notices = Notices::global(cx).read(cx);
+                let counts = notices
+                    .held()
+                    .iter()
+                    .map(|held| held.count)
+                    .collect::<Vec<_>>();
+                (notices.errors_reported(), counts, notices.toasts().len())
+            })
+        };
+
+        assert_eq!(fetch_at(0, cx), (1, vec![1], 0));
+        assert_eq!(
+            fetch_at(4, cx),
+            (1, vec![1], 0),
+            "fetched again within five minutes"
+        );
+        assert_eq!(fetch_at(5, cx), (2, vec![1], 0));
+
+        projects.update(cx, |projects, cx| {
+            projects.set_trusted_repositories(TrustedRepositories::default(), cx)
+        });
+        assert_eq!(
+            fetch_at(10, cx),
+            (2, vec![1], 0),
+            "fetched in a repository that isn't trusted"
+        );
     }
 }

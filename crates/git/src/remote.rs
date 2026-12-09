@@ -4,9 +4,16 @@ use anyhow::{Result, bail};
 
 use crate::command::Runner;
 
-/// Downloads what the remotes have that this repository doesn't, without changing any branch.
-pub(crate) fn fetch(cli: &Runner<'_>) -> Result<()> {
-    cli.git(&["fetch", "--quiet"]).map(drop)
+/// Downloads what the remotes have that this repository doesn't, without changing any branch,
+/// and returns whether a remote branch moved.
+pub(crate) fn fetch(cli: &Runner<'_>) -> Result<bool> {
+    let remote_branches = || {
+        let format = "--format=%(objectname) %(refname)";
+        cli.git(&["for-each-ref", format, "refs/remotes"])
+    };
+    let before = remote_branches()?;
+    cli.git(&["fetch", "--quiet"])?;
+    Ok(remote_branches()? != before)
 }
 
 /// Moves the branch up to its upstream. A branch that has diverged is refused rather than merged

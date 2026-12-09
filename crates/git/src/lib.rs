@@ -24,8 +24,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, RemoteBranch,
-    Repository, Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, Prompts,
+    RemoteBranch, Repository, Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -182,8 +182,8 @@ impl GitBackend for GitCli {
         commit::commit(&self.writing(worktree, trust)?, message)
     }
 
-    fn fetch(&self, worktree: &Path, trust: Trust) -> Result<()> {
-        remote::fetch(&self.writing(worktree, trust)?)
+    fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool> {
+        remote::fetch(&self.writing(worktree, trust)?.prompting(prompts))
     }
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
@@ -745,6 +745,45 @@ mod tests {
             error.to_string().contains("refused by the hook"),
             "{error:#}"
         );
+    }
+
+    /// `git credential fill` asks for a username as a fetch from a remote that wants one does.
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_that_never_prompts_runs_no_askpass_program() {
+        use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
+
+        let repo = Repo::new();
+        let asked = repo.dir.path().join("asked");
+        let askpass = repo.dir.path().join("askpass");
+        let script = format!("#!/bin/sh\ntouch '{}'\necho someone\n", asked.display());
+        fs::write(&askpass, script).unwrap();
+        fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
+        let (cli, path) = (GitCli::from_env(), repo.path());
+        let fill = |prompts: Prompts| {
+            let runner = cli.writing(&path, Trust::Trusted).unwrap();
+            let mut command = runner.prompting(prompts).command().unwrap();
+            if prompts == Prompts::Allowed {
+                // As when the environment names none, which outranks core.askPass.
+                command.env_remove("GIT_ASKPASS");
+            }
+            let core_askpass = format!("core.askPass={}", askpass.display());
+            command
+                .args(["-c", &core_askpass, "credential", "fill"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let mut child = command.spawn().unwrap();
+            let mut input = child.stdin.take().unwrap();
+            input
+                .write_all(b"protocol=https\nhost=example.com\n\n")
+                .unwrap();
+            drop(input);
+            child.wait().unwrap();
+            fs::remove_file(&asked).is_ok()
+        };
+        assert!(!fill(Prompts::Never), "asked for a password");
+        assert!(fill(Prompts::Allowed), "the askpass program never ran");
     }
 
     #[test]
@@ -1365,7 +1404,8 @@ mod tests {
         repo.commit_all_empty("ours");
         // A setting that would otherwise rebase the branch onto theirs.
         repo.run(&["config", "pull.rebase", "true"]);
-        cli.fetch(&repo.path(), Trust::Trusted).unwrap();
+        let moved = cli.fetch(&repo.path(), Trust::Trusted, Prompts::Never);
+        assert!(moved.unwrap(), "the fetch moved no remote branch");
         assert_eq!(repo.changes().upstream.unwrap().behind, 1);
 
         assert!(cli.pull(&repo.path(), Trust::Trusted).is_err());

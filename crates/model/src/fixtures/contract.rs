@@ -13,7 +13,7 @@ use gpui::SharedString;
 
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
-    FileVersions, GitBackend, InProgress, LanguageServerBackend, Merged, RecentBackend,
+    FileVersions, GitBackend, InProgress, LanguageServerBackend, Merged, Prompts, RecentBackend,
     RecentProject, Restore, Restored, SessionFile, Source, Staging, Started, TokenRole, TomlFile,
     Tracking, Trust, Version, WorktreeFiles,
 };
@@ -598,7 +598,12 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
             "committing",
             backend.commit(worktree, Restricted, "Restricted"),
         ),
-        ("fetching", backend.fetch(worktree, Restricted)),
+        (
+            "fetching",
+            backend
+                .fetch(worktree, Restricted, Prompts::Allowed)
+                .map(drop),
+        ),
         ("pulling", backend.pull(worktree, Restricted)),
         ("pushing", backend.push(worktree, Restricted)),
         (
@@ -810,9 +815,12 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
 }
 
 /// After a fetch and a push, the branch has an upstream with every commit. A pull then leaves
-/// nothing behind, when the changes allow a merge.
+/// nothing behind, when the changes allow a merge. A fetch right after another moves no remote
+/// branch.
 fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree: &Path) {
-    backend.fetch(worktree, Trusted).unwrap();
+    backend.fetch(worktree, Trusted, Prompts::Never).unwrap();
+    let moved = backend.fetch(worktree, Trusted, Prompts::Never).unwrap();
+    assert!(!moved, "a second fetch moved a remote branch");
     backend.push(worktree, Trusted).unwrap();
     let changes = backend.changes(worktree, Trusted, 0, None).unwrap();
     assert!(changes.upstream.is_some(), "the push set up no upstream");

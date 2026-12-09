@@ -1,5 +1,5 @@
-//! How Pensive starts `git`: the one it found, in a clean environment, with no prompts and no
-//! console window. In a repository that isn't trusted, it runs nothing the repository's config
+//! How Pensive starts `git`: the one it found, in a clean environment, with no terminal prompts
+//! and no console window. In a repository that isn't trusted, it runs nothing the repository's config
 //! names.
 
 use std::{
@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use model::Trust;
+use model::{Prompts, Trust};
 
 use crate::{GitCli, parse, repo_config};
 
@@ -64,6 +64,7 @@ impl GitCli {
             cli: self,
             dir,
             trust,
+            prompts: Prompts::Allowed,
             overrides: Vec::new(),
         };
         if trust == Trust::Restricted {
@@ -85,6 +86,7 @@ pub(crate) struct Runner<'a> {
     cli: &'a GitCli,
     dir: &'a Path,
     trust: Trust,
+    prompts: Prompts,
     overrides: Vec<(OsString, &'static str)>,
 }
 
@@ -95,6 +97,11 @@ impl<'a> Runner<'a> {
         'a: 'b,
     {
         self.cli.at(dir, self.trust)
+    }
+
+    /// Lets Git open a window to ask for a password, or stops it.
+    pub(crate) fn prompting(self, prompts: Prompts) -> Self {
+        Self { prompts, ..self }
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -114,6 +121,14 @@ impl<'a> Runner<'a> {
     pub(crate) fn command(&self) -> Result<Command> {
         let mut command = clean(&self.cli.finder.git()?.path);
         command.arg("-C").arg(self.dir);
+        if self.prompts == Prompts::Never {
+            // An empty askpass makes Git skip `core.askPass` and `SSH_ASKPASS` both.
+            command
+                .env("GIT_ASKPASS", "")
+                .env("SSH_ASKPASS_REQUIRE", "never");
+            // Newer Git asks nothing with it, and neither does Git Credential Manager's window.
+            command.args(["-c", "credential.interactive=never"]);
+        }
         if self.trust == Trust::Restricted {
             // A partial clone fetches an object it's missing, running the transport its config
             // names. This allows no transport, whatever the config says, so the fetch fails first.

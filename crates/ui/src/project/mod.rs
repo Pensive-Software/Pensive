@@ -1,6 +1,7 @@
 //! The open project: the rail of panels, the branch timeline in the Changes panel, and the
 //! selected file's diff beside them.
 
+pub(crate) mod background_fetch;
 pub(crate) mod base_branch;
 mod changes_panel;
 mod file_tree;
@@ -286,13 +287,16 @@ impl ProjectView {
         let definition = cx.subscribe(&editor, |this, _, OpenDefinition(key), cx| {
             this.select(key.clone(), None, cx)
         });
-        // Git may have changed while another app had focus.
+        background_fetch::fetch(&projects, &worktree, cx);
+        // Git may have changed while another app had focus, and the remotes while Pensive was
+        // away.
         let refocused = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
                 let worktree = this.worktree.clone();
                 this.projects.update(cx, |projects, cx| {
-                    projects.refresh(this.project, worktree, cx)
+                    projects.refresh(this.project, worktree.clone(), cx)
                 });
+                background_fetch::fetch(&this.projects, &worktree, cx);
             }
         });
         let mut view = Self {
