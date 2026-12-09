@@ -629,6 +629,14 @@ impl GitBackend for FakeGit {
         let here = here.expect("the sample has the worktree");
         let branch = repository.branch_for(checkout, worktree, true)?;
         repository.worktrees[here].branch = Some(branch);
+        let upstream = repository.upstream_of(checkout);
+        drop(repositories);
+        if !matches!(checkout, Checkout::Existing(_)) {
+            self.in_worktree(worktree, |state| {
+                state.upstream = upstream;
+                Ok(())
+            })?;
+        }
         Ok(())
     }
 
@@ -680,7 +688,13 @@ impl GitBackend for FakeGit {
             branch: Some(branch),
             last_change,
         });
+        let upstream = repository.upstream_of(checkout);
+        drop(repositories);
         self.add_empty(folder);
+        self.in_worktree(folder, |state| {
+            state.upstream = upstream;
+            Ok(())
+        })?;
         Ok(folder.to_path_buf())
     }
 
@@ -828,7 +842,10 @@ impl Repository {
             bail!("a branch named {name} already exists");
         }
         let last_commit = match checkout {
-            Checkout::NewFrom { start, .. } => {
+            Checkout::NewFrom { start, .. }
+            | Checkout::Track {
+                upstream: start, ..
+            } => {
                 let mut remote = self.remote_branches.iter();
                 if !known(&self.branches, start) && !remote.any(|it| it.full_name() == start) {
                     bail!("there's no branch named {start}");
@@ -840,12 +857,30 @@ impl Repository {
                 here.map_or(SystemTime::UNIX_EPOCH, |here| here.last_change)
             }
         };
+        let upstream = matches!(checkout, Checkout::Track { .. }).then_some(Tracking::Counts {
+            ahead: 0,
+            behind: 0,
+        });
         self.branches.push(Branch {
             name: name.clone(),
             last_commit,
-            upstream: None,
+            upstream,
         });
         Ok(name.clone())
+    }
+
+    /// What the branch `checkout` creates tracks, level with it. `None` for an existing branch,
+    /// whose upstream the sample doesn't keep.
+    fn upstream_of(&self, checkout: &Checkout) -> Option<Upstream> {
+        let Checkout::Track { upstream, .. } = checkout else {
+            return None;
+        };
+        let mut remote = self.remote_branches.iter();
+        let remote = remote.find(|it| it.full_name() == upstream)?;
+        Some(Upstream {
+            remote: remote.remote().to_owned().into(),
+            behind: 0,
+        })
     }
 
     /// When the local or remote branch `name` was last committed to, or the epoch for none.

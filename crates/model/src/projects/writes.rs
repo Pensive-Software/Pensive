@@ -144,7 +144,9 @@ impl Projects {
     ) -> Task<Result<()>> {
         let title = match checkout {
             Checkout::Existing(_) => "Couldn't switch branch",
-            Checkout::New(_) | Checkout::NewFrom { .. } => "Couldn't create branch",
+            Checkout::New(_) | Checkout::NewFrom { .. } | Checkout::Track { .. } => {
+                "Couldn't create branch"
+            }
         };
         // No control shows a refused checkout, so it toasts.
         let write = self.write(worktree, title.into(), cx, move |git, worktree, trust| {

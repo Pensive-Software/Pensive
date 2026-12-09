@@ -848,9 +848,9 @@ fn branch_upstream(backend: &dyn GitBackend, worktree: &Path) -> Option<Tracking
     branch.expect("the branch is listed").upstream
 }
 
-/// A clone of the repository is on its branch, tracking it on origin, and a new repository opens with no branches and
-/// nothing in it. Each is made in a folder that doesn't exist yet, beside the repository, and
-/// neither takes a folder that has files in it.
+/// A clone of the repository is on its branch, tracking it on origin, and a new repository opens
+/// with no branches and nothing in it. Each is made in a folder that doesn't exist yet, beside the
+/// repository, and neither takes a folder that has files in it.
 fn a_clone_and_a_new_repository_open_where_they_were_made(
     backend: &dyn GitBackend,
     worktree: &Path,
@@ -931,7 +931,7 @@ fn a_new_branch_is_checked_out_and_switched_back_from(backend: &dyn GitBackend, 
     assert!(branches.iter().any(|branch| branch.name == "contract/new"));
 }
 
-/// A worktree is added for a new branch, for one from a remote branch, and for one that isn't
+/// A worktree is added for a new branch, for one tracking a remote branch, and for one that isn't
 /// checked out, and is listed with its branch at the path the call returns. A branch checked out
 /// in another worktree is refused, and so is a folder that's already a worktree, without leaving
 /// the new branch behind.
@@ -947,11 +947,11 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
             .map(Path::to_path_buf);
         assert_eq!(
             listed,
-            Some(added),
+            Some(added.clone()),
             "{} isn't listed where it was added",
             checkout.branch()
         );
-        anyhow::Ok(())
+        anyhow::Ok(added)
     };
 
     add(&Checkout::New("contract/worktree".into())).unwrap();
@@ -972,11 +972,19 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
 
     let remote = repository().remote_branches.first().cloned();
     let remote = remote.expect("the push made a remote branch");
-    let from_remote = Checkout::NewFrom {
+    let from_remote = Checkout::Track {
         branch: "contract/from-remote".into(),
-        start: remote.full_name().clone(),
+        upstream: remote.full_name().clone(),
     };
-    add(&from_remote).unwrap();
+    let tracking = add(&from_remote).unwrap();
+    assert_eq!(
+        branch_upstream(backend, &tracking),
+        Some(Tracking::Counts {
+            ahead: 0,
+            behind: 0
+        }),
+        "a branch made to track a remote branch doesn't"
+    );
 
     let repository = repository();
     let mut free = repository.branches.iter();

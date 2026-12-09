@@ -171,13 +171,21 @@ pub enum Checkout {
         branch: SharedString,
         start: SharedString,
     },
+    /// Starts at the remote branch `upstream`, such as `origin/release/1.9`, and tracks it.
+    Track {
+        branch: SharedString,
+        upstream: SharedString,
+    },
 }
 
 impl Checkout {
     /// The local branch checked out.
     pub fn branch(&self) -> &SharedString {
         match self {
-            Self::Existing(branch) | Self::New(branch) | Self::NewFrom { branch, .. } => branch,
+            Self::Existing(branch)
+            | Self::New(branch)
+            | Self::NewFrom { branch, .. }
+            | Self::Track { branch, .. } => branch,
         }
     }
 }

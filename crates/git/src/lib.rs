@@ -591,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_from_a_remote_branch_doesnt_track_it() {
+    fn a_worktree_tracks_a_remote_branch_only_when_asked() {
         let repo = Repo::new();
         repo.commit_all_empty("on main");
         repo.run(&["config", "remote.origin.url", "../remote.git"]);
@@ -601,35 +601,44 @@ mod tests {
             "+refs/heads/*:refs/remotes/origin/*",
         ]);
         repo.run(&["update-ref", "refs/remotes/origin/feat", "HEAD"]);
-        repo.run(&[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/feat",
-        ]);
-        let remote: Vec<_> = repo
-            .read()
-            .remote_branches
-            .into_iter()
-            .map(|it| it.full_name().clone())
-            .collect();
-        assert_eq!(remote, ["origin/feat"]);
-
-        let checkout = Checkout::NewFrom {
-            branch: "feat".into(),
-            start: "origin/feat".into(),
+        let upstream = |branch: &str| {
+            let output = repo
+                .command()
+                .args([
+                    "rev-parse",
+                    "--abbrev-ref",
+                    &format!("{branch}@{{upstream}}"),
+                ])
+                .output()
+                .unwrap();
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
         };
-        let folder = repo.dir.path().join("feat");
-        GitCli::from_env()
-            .add_worktree(&repo.path(), Trust::Trusted, &folder, &checkout)
-            .unwrap();
-        let upstream = repo
-            .command()
-            .args(["rev-parse", "feat@{upstream}"])
-            .output();
-        assert!(
-            !upstream.unwrap().status.success(),
-            "feat tracks origin/feat"
+
+        let add = |name: &str, checkout: Checkout| {
+            let folder = repo.dir.path().join(name);
+            GitCli::from_env()
+                .add_worktree(&repo.path(), Trust::Trusted, &folder, &checkout)
+                .unwrap();
+        };
+        add(
+            "feat",
+            Checkout::Track {
+                branch: "feat".into(),
+                upstream: "origin/feat".into(),
+            },
         );
+        add(
+            "other",
+            Checkout::NewFrom {
+                branch: "other".into(),
+                start: "origin/feat".into(),
+            },
+        );
+        assert_eq!(upstream("feat").as_deref(), Some("origin/feat"));
+        assert_eq!(upstream("other"), None);
     }
 
     /// Windows needs a privilege to make a symlink.

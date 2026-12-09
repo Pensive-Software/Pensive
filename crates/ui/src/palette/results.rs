@@ -899,9 +899,9 @@ mod tests {
                 ),
                 add_worktree(
                     "~/Projects/pensive-worktrees/morgan-devtools-panel",
-                    Checkout::NewFrom {
+                    Checkout::Track {
                         branch: "morgan/devtools-panel".into(),
-                        start: "origin/morgan/devtools-panel".into(),
+                        upstream: "origin/morgan/devtools-panel".into(),
                     }
                 ),
             ]
@@ -1035,9 +1035,9 @@ mod tests {
             .into_items()
             .filter_map(|item| match item.action {
                 Action::AddWorktree {
-                    checkout: Checkout::NewFrom { branch, start },
+                    checkout: Checkout::Track { branch, upstream },
                     ..
-                } if branch == "release/1.9" => Some(start),
+                } if branch == "release/1.9" => Some(upstream),
                 _ => None,
             })
             .collect();
@@ -1057,14 +1057,14 @@ mod tests {
             .filter_map(|item| match item.action {
                 Action::AddWorktree {
                     folder,
-                    checkout: Checkout::NewFrom { branch, start },
+                    checkout: Checkout::Track { branch, upstream },
                     ..
-                } => Some((folder, branch, start)),
+                } => Some((folder, branch, upstream)),
                 _ => None,
             })
             .collect();
-        let from = |folder: &str, branch: &str, start: &str| {
-            (PathBuf::from(folder), branch.into(), start.into())
+        let from = |folder: &str, branch: &str, upstream: &str| {
+            (PathBuf::from(folder), branch.into(), upstream.into())
         };
         assert_eq!(
             started,
