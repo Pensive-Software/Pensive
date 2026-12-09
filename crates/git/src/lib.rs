@@ -809,6 +809,61 @@ mod tests {
         assert!(error.to_string().contains("was stopped"), "{error:#}");
     }
 
+    /// Why the user's fetch, pull and push wait for a background fetch: each fetch checks the
+    /// remote-tracking branches it read at the start before it moves them, so the later of two
+    /// that overlap fails when the remote has something new.
+    #[cfg(unix)]
+    #[test]
+    fn git_fails_one_of_two_fetches_that_overlap() {
+        use std::{os::unix::fs::PermissionsExt as _, thread};
+
+        let repo = Repo::new();
+        repo.commit_all_empty("first");
+        repo.run(&[
+            "init",
+            "-q",
+            "--bare",
+            "--initial-branch=main",
+            "../remote.git",
+        ]);
+        repo.run(&["remote", "add", "origin", "../remote.git"]);
+        let cli = GitCli::from_env();
+        cli.push(&repo.path(), Trust::Trusted).unwrap();
+        repo.run(&["clone", "-q", "../remote.git", "../other"]);
+        let theirs = [
+            "-C",
+            "../other",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "theirs",
+        ];
+        repo.run(&theirs);
+        repo.run(&["-C", "../other", "push", "-q"]);
+        let slow = repo.dir.path().join("slow-upload-pack");
+        fs::write(&slow, "#!/bin/sh\nsleep 1\nexec git-upload-pack \"$@\"\n").unwrap();
+        fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+        repo.run(&[
+            "config",
+            "remote.origin.uploadpack",
+            &slow.display().to_string(),
+        ]);
+
+        let path = repo.path();
+        let fetch = || cli.fetch(&path, Trust::Trusted, Prompts::Never);
+        let (first, second) = thread::scope(|scope| {
+            let first = scope.spawn(fetch);
+            let second = scope.spawn(fetch);
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        let failed: Vec<_> = [first, second]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+        assert_eq!(failed.len(), 1, "{failed:?}");
+    }
+
     #[test]
     fn each_worktree_lists_its_own_branch() {
         let repo = Repo::new();

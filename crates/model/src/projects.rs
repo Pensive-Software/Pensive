@@ -19,6 +19,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use changes::ChangesRead;
 pub use documents::Opened;
+use futures::future::Shared;
 use gpui::{Context, EventEmitter, SharedString, Task};
 pub use operations::{Finished, GitWork, Operation};
 pub use trust::{Trust, TrustedRepositories};
@@ -156,8 +157,10 @@ struct ProjectState {
     chosen_base: Option<SharedString>,
     /// None until read.
     themes: Option<Vec<TomlFile>>,
-    /// When a fetch last started, from Pensive.
+    /// When a background fetch last started.
     fetched: Option<SystemTime>,
+    /// The last background fetch, which says whether a remote branch moved, at once once done.
+    fetching: Option<Shared<Task<bool>>>,
 }
 
 /// What Pensive has read and opened in one worktree.

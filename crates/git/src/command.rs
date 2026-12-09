@@ -96,8 +96,9 @@ pub(crate) struct Runner<'a> {
 }
 
 /// How long Git that may not ask for a password runs. Nobody can answer it, so a remote that
-/// doesn't respond, or SSH waiting on a terminal, would otherwise keep it running forever.
-const UNATTENDED_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// doesn't respond, or SSH waiting on a terminal, would otherwise keep it running forever. A
+/// pull the user clicks meanwhile waits for it, so it's kept short.
+const UNATTENDED_LIMIT: Duration = Duration::from_secs(60);
 
 impl<'a> Runner<'a> {
     /// Runs Git in another folder of the same repository.
@@ -119,7 +120,7 @@ impl<'a> Runner<'a> {
     }
 
     /// Stops Git once it has run for `limit`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn limited(self, limit: Duration) -> Self {
         Self {
             limit: Some(limit),

@@ -76,6 +76,16 @@ pub struct FakeGit {
     /// The trust each worktree's changes, and each file's versions by its path, were last read
     /// with.
     read_with: Mutex<HashMap<(PathBuf, Option<PathBuf>), Trust>>,
+    /// Each fetch, pull and push, in the order they ran.
+    reached_remote: Mutex<Vec<RemoteCall>>,
+}
+
+/// A call to [`FakeGit`] that talks to a remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteCall {
+    Fetch(Prompts),
+    Pull,
+    Push,
 }
 
 /// A write that [`FakeGit`] can refuse.
@@ -150,6 +160,7 @@ impl FakeGit {
             failing: Mutex::default(),
             refusing: Mutex::default(),
             read_with: Mutex::default(),
+            reached_remote: Mutex::default(),
         }
     }
 
@@ -198,6 +209,15 @@ impl FakeGit {
     }
 
     /// The trust the changes in `worktree` were last read with, or the versions of `file`.
+    /// Each fetch, pull and push so far, in the order they ran.
+    pub fn reached_remote(&self) -> Vec<RemoteCall> {
+        self.reached_remote.lock().expect("not poisoned").clone()
+    }
+
+    fn reach_remote(&self, call: RemoteCall) {
+        self.reached_remote.lock().expect("not poisoned").push(call);
+    }
+
     pub fn read_with(&self, worktree: &Path, file: Option<&Path>) -> Option<Trust> {
         let read = (worktree.to_path_buf(), file.map(Path::to_path_buf));
         self.read_with
@@ -581,14 +601,16 @@ impl GitBackend for FakeGit {
     }
 
     /// The samples' remotes have nothing new.
-    fn fetch(&self, worktree: &Path, trust: Trust, _prompts: Prompts) -> Result<bool> {
+    fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool> {
         trust.allow_write()?;
+        self.reach_remote(RemoteCall::Fetch(prompts));
         self.refuse_write(RefusedWrite::Fetch, worktree)?;
         self.sample(worktree).map(|_| false)
     }
 
     fn pull(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
+        self.reach_remote(RemoteCall::Pull);
         self.refuse_unless(
             worktree,
             Changes::can_merge,
@@ -605,6 +627,7 @@ impl GitBackend for FakeGit {
 
     fn push(&self, worktree: &Path, trust: Trust) -> Result<()> {
         trust.allow_write()?;
+        self.reach_remote(RemoteCall::Push);
         self.refuse_write(RefusedWrite::Push, worktree)?;
         self.in_worktree(worktree, |state| {
             for recorded in &mut state.commits {
