@@ -1,12 +1,59 @@
 //! The control that changes a declared setting, built from what it shows now.
 
+use std::rc::Rc;
+
 use components::{
-    FolderField, IconName, ScrollToChange, SegmentedControl, Select, Stepper, Toggle,
+    Callback, FolderField, IconName, Opened, ScrollToChange, SegmentedControl, Select, Stepper,
+    Toggle,
 };
-use gpui::{AnyElement, App, IntoElement, PathPromptOptions};
+use gpui::{AnyElement, App, Context, IntoElement, PathPromptOptions, SharedString};
 use model::{Notice, Notices, Origin};
 use settings::{AnySetting, ControlState, Scope, Settings};
 use strum::VariantArray;
+
+use crate::{
+    popover::{self, Popover, PopoverHost},
+    view_callback_with,
+};
+
+/// The menus of the dropdowns a view shows for settings, which the view keeps as one popover
+/// open on a setting's key.
+#[derive(Clone)]
+pub(crate) struct SettingMenus {
+    open: Option<(&'static str, Opened)>,
+    open_on: Callback<&'static str>,
+    close: Callback<()>,
+}
+
+impl SettingMenus {
+    pub fn new<V: PopoverHost<Key = &'static str>>(
+        popover: &Popover<&'static str>,
+        cx: &Context<V>,
+    ) -> Self {
+        Self {
+            open: popover.shown().map(|(key, opened)| (*key, opened)),
+            open_on: Rc::new(view_callback_with(cx, |view: &mut V, key, window, cx| {
+                view.open_popover(key, window, cx)
+            })),
+            close: components::callback(popover::dismiss(cx)),
+        }
+    }
+
+    /// The dropdown of `setting`, open or not.
+    fn select(&self, setting: &'static str, label: impl Into<SharedString>) -> Select {
+        let opened = self
+            .open
+            .clone()
+            .filter(|(key, _)| *key == setting)
+            .map(|(_, opened)| opened);
+        let open_on = self.open_on.clone();
+        let close = self.close.clone();
+        Select::new(setting, label)
+            .opened(opened)
+            .on_open(move |window, cx| open_on(setting, window, cx))
+            .on_close(move |window, cx| close((), window, cx))
+    }
+}
 
 /// The control for `setting`, whose `state` was read in `shown`. Using it changes the setting in
 /// `scope`, and so does the wheel once the pointer rests on a control with ordered values.
@@ -15,6 +62,7 @@ pub(crate) fn setting_control(
     state: &ControlState,
     shown: Scope,
     scope: Scope,
+    menus: &SettingMenus,
 ) -> AnyElement {
     let edit = move |cx: &mut App, change: &dyn Fn(&mut App)| Settings::edit_in(scope, cx, change);
     let id = setting.key();
@@ -40,7 +88,8 @@ pub(crate) fn setting_control(
             selected,
             sections,
             actions,
-        } => Select::new(id, label.clone())
+        } => menus
+            .select(id, label.clone())
             .options(options.clone(), *selected)
             .sections(sections.clone())
             .actions(
@@ -126,11 +175,17 @@ mod tests {
 
     impl Render for Row {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let menus = SettingMenus {
+                open: None,
+                open_on: Rc::new(|_, _, _| {}),
+                close: Rc::new(|_, _, _| {}),
+            };
             div().size_full().child(setting_control(
                 &CACHE,
                 &CACHE.state(Scope::Everywhere, cx),
                 Scope::Everywhere,
                 Scope::Everywhere,
+                &menus,
             ))
         }
     }

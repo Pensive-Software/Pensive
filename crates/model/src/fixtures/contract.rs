@@ -866,7 +866,7 @@ fn a_clone_and_a_new_repository_open_where_they_were_made(
     let beside = worktree.parent().expect("the worktree is in a folder");
     let branch = |path: &Path| {
         let repository = backend.repository(path, Trusted).unwrap();
-        assert_eq!(repository.root, path);
+        assert_eq!(resolved(&repository.root), resolved(path));
         repository.worktrees[0].branch.clone()
     };
 

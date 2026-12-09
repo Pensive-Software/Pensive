@@ -1,6 +1,6 @@
 //! The title bar's Run button: a split button that runs the chosen configuration, with a chevron
-//! that picks another. While it runs, stop and restart take play's and the chevron's places. After
-//! a failed run, a log segment appears and the outline turns red.
+//! that asks to open a picker for another. While it runs, stop and restart take play's and the
+//! chevron's places. After a failed run, a log segment appears and the outline turns red.
 
 use std::rc::Rc;
 
@@ -8,8 +8,8 @@ use gpui::{AnyElement, App, ElementId, SharedString, Window, deferred, div, prel
 use theme::{ActiveTheme, IconSize, Typeset, dp};
 
 use crate::{
-    Callback, FadeText, Icon, IconName, Tone,
-    menu::{Leading, menu, menu_divider, menu_row, menu_section},
+    Callback, FadeText, Icon, IconName, Opened, Tone, callback,
+    menu::{Leading, menu, menu_divider, menu_row, menu_section, pick},
 };
 
 /// Where the last run got to.
@@ -46,11 +46,12 @@ pub struct RunButton {
     choices: Vec<RunChoice>,
     selected: Option<usize>,
     state: RunState,
-    open: Option<bool>,
-    hovered: Option<usize>,
+    opened: Option<Opened>,
     notice: Option<AnyElement>,
     outcome: Tone,
     on_action: Option<Callback<RunAction>>,
+    on_open: Option<Callback<()>>,
+    on_close: Option<Callback<()>>,
 }
 
 impl RunButton {
@@ -60,11 +61,12 @@ impl RunButton {
             choices,
             selected,
             state: RunState::Idle,
-            open: None,
-            hovered: None,
+            opened: None,
             notice: None,
             outcome: Tone::Neutral,
             on_action: None,
+            on_open: None,
+            on_close: None,
         }
     }
 
@@ -73,11 +75,22 @@ impl RunButton {
         self
     }
 
-    /// Shows the picker open with the row at `hovered` filled, for a mock. The chevron opens it
-    /// otherwise. The row after the choices is Edit run configurations.
-    pub fn open(mut self, hovered: Option<usize>) -> Self {
-        self.open = Some(true);
-        self.hovered = hovered;
+    /// Shows the picker open, or closed for `None`. Its owner keeps whether it's open. The row
+    /// after the choices is Edit run configurations. It never shows while a run is going.
+    pub fn opened(mut self, opened: Option<Opened>) -> Self {
+        self.opened = opened;
+        self
+    }
+
+    /// Called on a click on the chevron while the picker is closed.
+    pub fn on_open(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(callback(handler));
+        self
+    }
+
+    /// Called to close the picker: on a click outside it, and after a row is picked.
+    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(callback(handler));
         self
     }
 
@@ -104,9 +117,9 @@ impl RunButton {
 
 impl RenderOnce for RunButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let opened = window.use_keyed_state(ElementId::Name("run-open".into()), cx, |_, _| false);
         let running = matches!(self.state, RunState::Running { .. });
-        let open = !running && self.open.unwrap_or(*opened.read(cx));
+        let opened = self.opened.filter(|_| !running);
+        let open = opened.is_some();
         let name = self
             .selected
             .and_then(|index| self.choices.get(index))
@@ -120,7 +133,7 @@ impl RenderOnce for RunButton {
                 }
             }
         };
-        let menu = open.then(|| {
+        let menu = opened.map(|opened| {
             let mut rows: Vec<AnyElement> = vec![menu_section("Saved", cx)];
             if self.choices.is_empty() {
                 rows.push(
@@ -136,14 +149,12 @@ impl RenderOnce for RunButton {
             }
             let count = self.choices.len();
             for (index, choice) in self.choices.into_iter().enumerate() {
-                let hovered = self.hovered == Some(index);
+                let hovered = opened.highlighted == Some(index);
                 let leading = if self.selected == Some(index) {
                     Leading::Check
                 } else {
                     Leading::Blank
                 };
-                let opened = opened.clone();
-                let choose = act(RunAction::Choose(index), &self.on_action);
                 rows.push(
                     menu_row(index, leading, hovered, cx)
                         .child(div().flex_none().child(choice.name))
@@ -160,32 +171,31 @@ impl RenderOnce for RunButton {
                                     |colors| colors.surface_raised
                                 })),
                         )
-                        .on_click(move |event, window, cx| {
-                            opened.write(cx, false);
-                            choose(event, window, cx)
-                        })
+                        .on_click(pick(
+                            RunAction::Choose(index),
+                            &self.on_action,
+                            &self.on_close,
+                        ))
                         .into_any_element(),
                 );
             }
             rows.push(menu_divider(cx));
-            let opened_edit = opened.clone();
-            let edit = act(RunAction::EditConfigs, &self.on_action);
             rows.push(
                 menu_row(
                     "edit",
                     Leading::Icon(IconName::FileCog),
-                    self.hovered == Some(count),
+                    opened.highlighted == Some(count),
                     cx,
                 )
                 .child("Edit run configurations")
-                .on_click(move |event, window, cx| {
-                    opened_edit.write(cx, false);
-                    edit(event, window, cx)
-                })
+                .on_click(pick(
+                    RunAction::EditConfigs,
+                    &self.on_action,
+                    &self.on_close,
+                ))
                 .into_any_element(),
             );
-            let close = opened.clone();
-            menu(rows, move |_, cx| close.write(cx, false), cx)
+            menu(rows, opened.focus, self.on_close.clone(), cx)
         });
         let theme = cx.theme();
         let colors = &theme.colors;
@@ -270,12 +280,12 @@ impl RenderOnce for RunButton {
                         .size(IconSize::Small)
                         .color(if open { colors.text } else { colors.text_faint }),
                 )
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    opened.update(cx, |open, cx| {
-                        *open = !*open;
-                        cx.notify();
-                    });
+                // While it's open, a click here is outside the picker, which closes it.
+                .when_some(self.on_open.filter(|_| !open), |pick, on_open| {
+                    pick.on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_open((), window, cx)
+                    })
                 })
         };
         let button = div()
@@ -380,7 +390,11 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     "Picker open, with demo hovered",
                     [(
                         "",
-                        bar("picker", RunButton::new(choices(), Some(0)).open(Some(1))),
+                        bar(
+                            "picker",
+                            RunButton::new(choices(), Some(0))
+                                .opened(Some(Opened::highlighting(Some(1)))),
+                        ),
                     )],
                 )
                 .into_any_element()

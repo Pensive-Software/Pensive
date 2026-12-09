@@ -75,7 +75,7 @@ pub use icon::{Icon, IconName};
 pub use icon_button::IconButton;
 pub use kbd::Kbd;
 pub use list_row::ListRow;
-pub use menu::Opened;
+pub use menu::{MENU_CONTEXT, Opened};
 pub use nav_list::{NavItem, NavList};
 pub use next_card::NextCard;
 pub use notice_list::{NoticeList, NoticeRow};

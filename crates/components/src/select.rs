@@ -1,5 +1,5 @@
-//! A dropdown: the current value and a chevron, which opens a menu of the options with a check on
-//! the current one.
+//! A dropdown: the current value and a chevron. A click asks to open a menu of the options with a
+//! check on the current one. While it's open, a click anywhere outside the menu asks to close it.
 
 use std::rc::Rc;
 
@@ -7,8 +7,8 @@ use gpui::{App, ElementId, SharedString, Window, div, prelude::*};
 use theme::{ActiveTheme, IconSize, Typeset};
 
 use crate::{
-    Callback, Icon, IconName, child_id,
-    menu::{Leading, MIN_WIDTH, menu, menu_divider, menu_row, menu_section},
+    Callback, Icon, IconName, Opened, callback,
+    menu::{Leading, MIN_WIDTH, menu, menu_divider, menu_row, menu_section, pick},
 };
 
 #[derive(IntoElement)]
@@ -19,10 +19,11 @@ pub struct Select {
     selected: Option<usize>,
     sections: Vec<(usize, SharedString)>,
     actions: Vec<(IconName, SharedString)>,
-    open: Option<bool>,
-    hovered: Option<usize>,
+    opened: Option<Opened>,
     on_choose: Option<Callback<usize>>,
     on_action: Option<Callback<usize>>,
+    on_open: Option<Callback<()>>,
+    on_close: Option<Callback<()>>,
 }
 
 impl Select {
@@ -34,10 +35,11 @@ impl Select {
             selected: None,
             sections: Vec::new(),
             actions: Vec::new(),
-            open: None,
-            hovered: None,
+            opened: None,
             on_choose: None,
             on_action: None,
+            on_open: None,
+            on_close: None,
         }
     }
 
@@ -70,10 +72,21 @@ impl Select {
         self
     }
 
-    /// Shows the menu open with `hovered` filled, for a mock. Clicking opens it otherwise.
-    pub fn open(mut self, hovered: Option<usize>) -> Self {
-        self.open = Some(true);
-        self.hovered = hovered;
+    /// Shows the menu open, or closed for `None`. Its owner keeps whether it's open.
+    pub fn opened(mut self, opened: Option<Opened>) -> Self {
+        self.opened = opened;
+        self
+    }
+
+    /// Called on a click while it's closed.
+    pub fn on_open(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(callback(handler));
+        self
+    }
+
+    /// Called to close it: on a click outside the menu, and after an option or action is picked.
+    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(callback(handler));
         self
     }
 
@@ -85,14 +98,12 @@ impl Select {
 }
 
 impl RenderOnce for Select {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let opened = window.use_keyed_state(child_id(&self.id, "open"), cx, |_, _| false);
-        let open = self.open.unwrap_or(*opened.read(cx)) && !self.options.is_empty();
-        let menu = open.then(|| {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let opened = self.opened.filter(|_| !self.options.is_empty());
+        let open = opened.is_some();
+        let menu = opened.map(|opened| {
             let mut rows = Vec::new();
             for (index, option) in self.options.into_iter().enumerate() {
-                let opened = opened.clone();
-                let on_choose = self.on_choose.clone();
                 let leading = if self.selected == Some(index) {
                     Leading::Check
                 } else {
@@ -102,15 +113,9 @@ impl RenderOnce for Select {
                     rows.push(menu_section(name.clone(), cx));
                 }
                 rows.push(
-                    menu_row(index, leading, self.hovered == Some(index), cx)
+                    menu_row(index, leading, opened.highlighted == Some(index), cx)
                         .child(option)
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            opened.write(cx, false);
-                            if let Some(handler) = &on_choose {
-                                handler(index, window, cx)
-                            }
-                        })
+                        .on_click(pick(index, &self.on_choose, &self.on_close))
                         .into_any_element(),
                 );
             }
@@ -118,23 +123,14 @@ impl RenderOnce for Select {
                 rows.push(menu_divider(cx));
             }
             for (index, (icon, label)) in self.actions.into_iter().enumerate() {
-                let opened = opened.clone();
-                let on_action = self.on_action.clone();
                 rows.push(
                     menu_row(("action", index), Leading::Icon(icon), false, cx)
                         .child(label)
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            opened.write(cx, false);
-                            if let Some(handler) = &on_action {
-                                handler(index, window, cx)
-                            }
-                        })
+                        .on_click(pick(index, &self.on_action, &self.on_close))
                         .into_any_element(),
                 );
             }
-            let close = opened.clone();
-            menu(rows, move |_, cx| close.write(cx, false), cx)
+            menu(rows, opened.focus, self.on_close, cx)
         });
         let colors = &cx.theme().colors;
         let density = cx.density();
@@ -177,12 +173,12 @@ impl RenderOnce for Select {
                 }),
             )
             .children(menu)
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                opened.update(cx, |open, cx| {
-                    *open = !*open;
-                    cx.notify();
-                });
+            // While it's open, a click here is outside the menu, which closes it.
+            .when_some(self.on_open.filter(|_| !open), |select, on_open| {
+                select.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_open((), window, cx)
+                })
             })
     }
 }
@@ -209,7 +205,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         "",
                         Select::new("font", FONTS[0])
                             .options(FONTS, Some(0))
-                            .open(Some(1))
+                            .opened(Some(Opened::highlighting(Some(1))))
                             .into_any_element(),
                     )],
                 )
@@ -233,7 +229,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                                 Some(0),
                             )
                             .sections(vec![(2, "Made for light themes".into())])
-                            .open(Some(1))
+                            .opened(Some(Opened::highlighting(Some(1))))
                             .into_any_element(),
                     )],
                 )
@@ -249,7 +245,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         Select::new("theme", "Pensive Dark")
                             .options(["Pensive Dark", "Pensive Light", "Pensive Paper"], Some(0))
                             .actions(vec![(IconName::Copy, "Duplicate Pensive Dark".into())])
-                            .open(None)
+                            .opened(Some(Opened::default()))
                             .into_any_element(),
                     )],
                 )
@@ -268,16 +264,33 @@ mod tests {
 
     use super::*;
 
+    /// A select whose menu opens and closes as its owner would keep it.
     struct Field {
+        open: bool,
         chosen: Rc<Cell<Option<usize>>>,
     }
 
     impl Render for Field {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let chosen = self.chosen.clone();
+            let field = cx.entity().downgrade();
+            let set_open = move |open: bool| {
+                let field = field.clone();
+                move |_: &mut Window, cx: &mut App| {
+                    field
+                        .update(cx, |field, cx| {
+                            field.open = open;
+                            cx.notify();
+                        })
+                        .ok();
+                }
+            };
             div().size_full().child(
                 Select::new("days", "1 day")
                     .options(["1 day", "7 days", "30 days"], Some(0))
+                    .opened(self.open.then(Opened::default))
+                    .on_open(set_open(true))
+                    .on_close(set_open(false))
                     .on_choose(move |index, _, _| chosen.set(Some(index))),
             )
         }
@@ -287,7 +300,8 @@ mod tests {
     fn clicking_opens_the_menu_and_an_option_picks_it(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let chosen = Rc::new(Cell::new(None));
-        let (_, cx) = cx.add_window_view(|_, _| Field {
+        let (field, cx) = cx.add_window_view(|_, _| Field {
+            open: false,
             chosen: chosen.clone(),
         });
         cx.simulate_resize(size(px(400.), px(300.)));
@@ -302,5 +316,20 @@ mod tests {
         cx.simulate_click(point(px(20.), px(14.)), Modifiers::none());
         cx.simulate_click(point(px(20.), px(84.)), Modifiers::none());
         assert_eq!(chosen.get(), Some(1));
+        field.read_with(cx, |field, _| assert!(!field.open, "picking left it open"));
+    }
+
+    #[gpui::test]
+    fn clicking_the_field_while_its_menu_is_open_closes_it(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (field, cx) = cx.add_window_view(|_, _| Field {
+            open: false,
+            chosen: Rc::default(),
+        });
+        cx.simulate_resize(size(px(400.), px(300.)));
+        cx.simulate_click(point(px(20.), px(14.)), Modifiers::none());
+        field.read_with(cx, |field, _| assert!(field.open));
+        cx.simulate_click(point(px(20.), px(14.)), Modifiers::none());
+        field.read_with(cx, |field, _| assert!(!field.open, "it opened again"));
     }
 }

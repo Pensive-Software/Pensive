@@ -1473,6 +1473,25 @@ mod tests {
     }
 
     #[test]
+    fn reading_leaves_the_index_alone() {
+        let repo = Repo::new();
+        repo.write("file", "one\n");
+        repo.commit_all("first");
+        // The same text with a new time, which Git refreshes the index for when it can.
+        let file = fs::File::options()
+            .write(true)
+            .open(repo.path().join("file"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        let index = || fs::read(repo.path().join(".git/index")).unwrap();
+        let before = index();
+        repo.read_all(Trust::Restricted);
+        repo.read_all(Trust::Trusted);
+        assert!(index() == before, "a read wrote the index");
+    }
+
+    #[test]
     fn a_restricted_repository_fetches_no_missing_object() {
         let repo = Repo::new();
         repo.write("file", "one\n");

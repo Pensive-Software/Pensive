@@ -33,6 +33,7 @@ use crate::{
     PANEL, clear_after,
     control_notice::ControlNotice,
     key_binding,
+    popover::{self, Popover, PopoverHost},
     rail_gear::GearClicked,
     smooth_scroll::SmoothScroll,
     text_input::{Changed, TextInput},
@@ -154,6 +155,8 @@ pub(crate) struct SettingsView {
     /// Whose settings the rows show and change.
     scope: Scope,
     search: Entity<TextInput>,
+    /// The menu of the setting dropdown that's open, by the setting's key.
+    menus: Popover<&'static str>,
     scroll: SmoothScroll,
     /// The list of pages or search results beside the page.
     list_scroll: SmoothScroll,
@@ -238,6 +241,7 @@ impl SettingsView {
             scope: Scope::Everywhere,
             project,
             search,
+            menus: Popover::default(),
             scroll: SmoothScroll::new(),
             list_scroll: SmoothScroll::new(),
             anchors: Vec::new(),
@@ -467,6 +471,7 @@ impl SettingsView {
     /// A wheel notch glides the page, and a trackpad moves it as it reports. Either way the page
     /// is back to following the scroll.
     fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popover(window, cx);
         self.pinned = None;
         let view = cx.entity_id();
         self.scroll.wheel(event, view, window, cx);
@@ -639,6 +644,14 @@ impl SettingsView {
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.search.focus_handle(cx), cx);
+    }
+}
+
+impl PopoverHost for SettingsView {
+    type Key = &'static str;
+
+    fn popover(&mut self) -> &mut Popover<&'static str> {
+        &mut self.menus
     }
 }
 
@@ -886,6 +899,7 @@ impl Render for SettingsView {
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::dismiss))
+            .on_action(popover::close_on_escape(cx))
             .on_action(cx.listener(Self::focus_search))
             .flex()
             .flex_1()
