@@ -851,17 +851,25 @@ mod tests {
         ]);
 
         let path = repo.path();
-        let fetch = || cli.fetch(&path, Trust::Trusted, Prompts::Never);
-        let (first, second) = thread::scope(|scope| {
+        let started = std::time::Instant::now();
+        let fetch = || {
+            let fetched = cli.fetch(&path, Trust::Trusted, Prompts::Never);
+            (fetched, started.elapsed())
+        };
+        let fetches = thread::scope(|scope| {
             let first = scope.spawn(fetch);
             let second = scope.spawn(fetch);
-            (first.join().unwrap(), second.join().unwrap())
+            [first.join().unwrap(), second.join().unwrap()]
         });
-        let failed: Vec<_> = [first, second]
-            .into_iter()
-            .filter_map(Result::err)
-            .collect();
-        assert_eq!(failed.len(), 1, "{failed:?}");
+        let failed = fetches.iter().filter(|(fetched, _)| fetched.is_err());
+        let git = cli.finder.git().unwrap();
+        assert_eq!(
+            failed.count(),
+            1,
+            "Git {} at {}: {fetches:?}",
+            git.version,
+            git.path.display()
+        );
     }
 
     #[test]
