@@ -4,9 +4,11 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    io::{self, Write as _},
+    io::{self, Read, Write as _},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail};
@@ -65,6 +67,7 @@ impl GitCli {
             dir,
             trust,
             prompts: Prompts::Allowed,
+            limit: None,
             overrides: Vec::new(),
         };
         if trust == Trust::Restricted {
@@ -87,8 +90,14 @@ pub(crate) struct Runner<'a> {
     dir: &'a Path,
     trust: Trust,
     prompts: Prompts,
+    /// How long Git may run before it's stopped.
+    limit: Option<Duration>,
     overrides: Vec<(OsString, &'static str)>,
 }
+
+/// How long Git that may not ask for a password runs. Nobody can answer it, so a remote that
+/// doesn't respond, or SSH waiting on a terminal, would otherwise keep it running forever.
+const UNATTENDED_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 impl<'a> Runner<'a> {
     /// Runs Git in another folder of the same repository.
@@ -99,9 +108,23 @@ impl<'a> Runner<'a> {
         self.cli.at(dir, self.trust)
     }
 
-    /// Lets Git open a window to ask for a password, or stops it.
+    /// Lets Git open a window to ask for a password, or stops it, with a time limit then.
     pub(crate) fn prompting(self, prompts: Prompts) -> Self {
-        Self { prompts, ..self }
+        let limit = (prompts == Prompts::Never).then_some(UNATTENDED_LIMIT);
+        Self {
+            prompts,
+            limit,
+            ..self
+        }
+    }
+
+    /// Stops Git once it has run for `limit`.
+    #[cfg(test)]
+    pub(crate) fn limited(self, limit: Duration) -> Self {
+        Self {
+            limit: Some(limit),
+            ..self
+        }
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -128,6 +151,10 @@ impl<'a> Runner<'a> {
                 .env("SSH_ASKPASS_REQUIRE", "never");
             // Newer Git asks nothing with it, and neither does Git Credential Manager's window.
             command.args(["-c", "credential.interactive=never"]);
+            // Out of the terminal's foreground group, SSH stops if it tries to read the terminal
+            // it was started from, instead of waiting there for an answer.
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
         }
         if self.trust == Trust::Restricted {
             // A partial clone fetches an object it's missing, running the transport its config
@@ -175,7 +202,7 @@ impl<'a> Runner<'a> {
             }
             started => started.context("couldn't start Git")?,
         };
-        finish(child, self.dir, args, input)
+        finish(child, self.dir, args, input, self.limit)
     }
 }
 
@@ -185,20 +212,30 @@ fn finish(
     dir: &Path,
     args: &[impl AsRef<OsStr>],
     input: Option<&[u8]>,
+    limit: Option<Duration>,
 ) -> Result<Vec<u8>> {
     // Dropping stdin closes it, which ends the input.
     let written = match (input, child.stdin.take()) {
         (Some(input), Some(mut stdin)) => stdin.write_all(input),
         _ => Ok(()),
     };
-    let output = child
-        .wait_with_output()
-        .context("couldn't read what Git printed")?;
+    let args: Vec<_> = args
+        .iter()
+        .map(|arg| arg.as_ref().to_string_lossy())
+        .collect();
+    let output = match limit {
+        None => child.wait_with_output().map(Some),
+        Some(limit) => wait_at_most(child, limit),
+    };
+    let Some(output) = output.context("couldn't read what Git printed")? else {
+        bail!(
+            "`git {}` was stopped in {} after {} seconds",
+            args.join(" "),
+            dir.display(),
+            limit.unwrap_or_default().as_secs()
+        );
+    };
     if !output.status.success() {
-        let args: Vec<_> = args
-            .iter()
-            .map(|arg| arg.as_ref().to_string_lossy())
-            .collect();
         bail!(
             "`git {}` failed in {}: {}",
             args.join(" "),
@@ -209,4 +246,39 @@ fn finish(
     // Checked after Git's own error, which says more when Git stopped reading early.
     written.context("couldn't write to `git`")?;
     Ok(output.stdout)
+}
+
+/// What `child` printed once it ends, or `None` when it's killed for running past `limit`. What
+/// it prints is read on threads of its own, so a full pipe never stops it.
+fn wait_at_most(mut child: Child, limit: Duration) -> io::Result<Option<Output>> {
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        thread::spawn(move || {
+            let mut printed = Vec::new();
+            if let Some(mut pipe) = pipe {
+                pipe.read_to_end(&mut printed).ok();
+            }
+            printed
+        })
+    };
+    let stdout = read(child.stdout.take().map(|it| Box::new(it) as _));
+    let stderr = read(child.stderr.take().map(|it| Box::new(it) as _));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            child.kill().ok();
+            child.wait()?;
+            // The readers end once whatever Git started lets go of the pipes.
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let joined = |reader: thread::JoinHandle<Vec<u8>>| reader.join().unwrap_or_default();
+    Ok(Some(Output {
+        status,
+        stdout: joined(stdout),
+        stderr: joined(stderr),
+    }))
 }

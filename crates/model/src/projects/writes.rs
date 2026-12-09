@@ -135,13 +135,17 @@ impl Projects {
     }
 
     /// [`Self::fetch`] that the user didn't ask for, skipped in a repository that isn't trusted
-    /// or that Pensive fetched in the last five minutes. Git asks for no password, and a failure
-    /// is held for the badge without a toast, in place of the last one. The changes and branches
-    /// are only read again when a remote branch moved.
+    /// or that Pensive fetched in the last five minutes. It runs beside the writes rather than
+    /// after them, so a slow remote never holds up a commit. Git asks for no password, and a
+    /// failure is held for the badge without a toast, in place of the last one. The changes and
+    /// branches are only read again when a remote branch moved.
     pub fn fetch_in_background(&mut self, worktree: &Path, cx: &mut Context<Self>) {
         let Some(project) = self.project_at(worktree) else {
             return;
         };
+        if self.trust(worktree) != Trust::Trusted {
+            return;
+        }
         let now = self.now();
         let state = self.project_states.entry(project).or_default();
         let since = state.fetched.and_then(|at| now.duration_since(at).ok());
@@ -149,38 +153,29 @@ impl Projects {
             return;
         }
         state.fetched = Some(now);
-        let worktree = worktree.to_path_buf();
-        self.writes.push(
-            async move |this, cx| {
-                // Trust may have gone while earlier writes ran.
-                let Ok(Some(fetch)) = this.update(cx, |this, cx| {
-                    (this.trust(&worktree) == Trust::Trusted).then(|| {
-                        this.call_git(
-                            &worktree,
-                            Failure::quiet("Couldn't fetch in the background"),
-                            |git, worktree, trust| git.fetch(worktree, trust, Prompts::Never),
-                            cx,
-                        )
-                    })
-                }) else {
-                    return;
-                };
-                if !fetch.await.unwrap_or(false) {
-                    return;
-                }
-                let reads = this.update(cx, |this, cx| {
-                    (
-                        this.read_changes(worktree, cx),
-                        this.read_repository(project, cx),
-                    )
-                });
-                if let Ok((changes, branches)) = reads {
-                    changes.await.ok();
-                    branches.await.ok();
-                }
-            },
+        let fetch = self.call_git(
+            worktree,
+            Failure::quiet("Couldn't fetch in the background"),
+            |git, worktree, trust| git.fetch(worktree, trust, Prompts::Never),
             cx,
         );
+        let worktree = worktree.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            if !fetch.await.unwrap_or(false) {
+                return;
+            }
+            let reads = this.update(cx, |this, cx| {
+                (
+                    this.read_changes(worktree, cx),
+                    this.read_repository(project, cx),
+                )
+            });
+            if let Ok((changes, branches)) = reads {
+                changes.await.ok();
+                branches.await.ok();
+            }
+        })
+        .detach();
     }
 
     /// Moves `worktree`'s branch up to its upstream, refusing to merge or rebase.
@@ -557,5 +552,28 @@ mod tests {
             (2, vec![1], 0),
             "fetched in a repository that isn't trusted"
         );
+        projects.update(cx, |projects, cx| {
+            projects.set_trusted_repositories(fixtures::trusted(), cx)
+        });
+        assert_eq!(
+            fetch_at(11, cx),
+            (3, vec![1], 0),
+            "the skipped fetch started the five minutes"
+        );
+    }
+
+    /// A commit clicked while a background fetch runs waits for nothing but the writes before it.
+    /// The fake answers at once, so this checks the fetch takes no place in that line.
+    #[gpui::test]
+    async fn a_background_fetch_never_holds_up_a_write(cx: &mut TestAppContext) {
+        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
+        projects.update(cx, |projects, cx| {
+            projects.fetch_in_background(&root, cx);
+            assert!(
+                !projects.writes.is_busy(),
+                "the fetch is in line with the writes"
+            );
+        });
     }
 }

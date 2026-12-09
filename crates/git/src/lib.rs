@@ -786,6 +786,29 @@ mod tests {
         assert!(fill(Prompts::Allowed), "the askpass program never ran");
     }
 
+    /// SSH that never answers stands in for an unreachable host or a prompt on a terminal.
+    #[cfg(unix)]
+    #[test]
+    fn a_fetch_nobody_can_answer_is_stopped_at_its_time_limit() {
+        use std::{os::unix::fs::PermissionsExt as _, time::Duration};
+
+        let repo = Repo::new();
+        repo.commit_all_empty("first");
+        let ssh = repo.dir.path().join("ssh");
+        fs::write(&ssh, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        repo.run(&["config", "core.sshCommand", &ssh.display().to_string()]);
+        repo.run(&["remote", "add", "origin", "ssh://example.invalid/repo.git"]);
+
+        let (cli, path) = (GitCli::from_env(), repo.path());
+        let runner = cli.writing(&path, Trust::Trusted).unwrap();
+        let runner = runner
+            .prompting(Prompts::Never)
+            .limited(Duration::from_secs(1));
+        let error = remote::fetch(&runner).unwrap_err();
+        assert!(error.to_string().contains("was stopped"), "{error:#}");
+    }
+
     #[test]
     fn each_worktree_lists_its_own_branch() {
         let repo = Repo::new();
