@@ -848,7 +848,8 @@ fn the_upstream_has_every_commit_after_a_push(backend: &dyn GitBackend, worktree
 /// How the branch checked out at `worktree` compares with its upstream, as the branch list says.
 fn branch_upstream(backend: &dyn GitBackend, worktree: &Path) -> Option<Tracking> {
     let repository = backend.repository(worktree, Trusted).unwrap();
-    let here = repository.worktrees.iter().find(|it| it.path == worktree);
+    let mut worktrees = repository.worktrees.iter();
+    let here = worktrees.find(|it| resolved(&it.path) == resolved(worktree));
     let name = here.and_then(|it| it.branch.clone());
     let name = name.expect("the worktree is on a branch");
     let mut branches = repository.branches.into_iter();
