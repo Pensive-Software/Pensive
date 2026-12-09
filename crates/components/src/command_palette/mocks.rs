@@ -78,11 +78,11 @@ fn project_entry(tile: &str, name: &str, path: &str, branch: &str, when: &str) -
         .hints(open())
 }
 
-fn pensive() -> PaletteEntry {
+fn tarkka() -> PaletteEntry {
     project_entry(
         "P",
-        "pensive",
-        "~/Projects/pensive",
+        "tarkka",
+        "~/Projects/tarkka",
         "feat/command-palette",
         "2m",
     )
@@ -125,7 +125,7 @@ fn landing() -> CommandPalette {
         .placeholder("Search, or paste a clone URL")
         .section(PaletteSection::new(
             "Recent",
-            [pensive(), harbor(), lantern(), glyph_ui(), dotfiles()],
+            [tarkka(), harbor(), lantern(), glyph_ui(), dotfiles()],
         ))
         .section(PaletteSection::new(
             "Start",
@@ -147,8 +147,8 @@ fn active() -> CommandPalette {
             PaletteSection::new(
                 "Last hour",
                 [
-                    work(IconName::FolderGit2, "feat/palette-scopes", "pensive", "4m"),
-                    work(IconName::FolderGit2, "fix/fuzzy-ranking", "pensive", "11m"),
+                    work(IconName::FolderGit2, "feat/palette-scopes", "tarkka", "4m"),
+                    work(IconName::FolderGit2, "fix/fuzzy-ranking", "tarkka", "11m"),
                     work(IconName::GitBranch, "morgan/ui-scaling", "harbor", "26m"),
                     work(
                         IconName::FolderGit2,
@@ -164,7 +164,7 @@ fn active() -> CommandPalette {
             "Today",
             [
                 work(IconName::FolderGit2, "chore/lint-pass", "glyph-ui", "2h"),
-                work(IconName::GitBranch, "feat/command-palette", "pensive", "3h"),
+                work(IconName::GitBranch, "feat/command-palette", "tarkka", "3h"),
                 work(IconName::FolderGit2, "fix/tooltip-clip", "harbor", "5h"),
             ],
         ))
@@ -185,8 +185,8 @@ fn project() -> CommandPalette {
                 dotfiles(),
                 project_entry(
                     "P",
-                    "pensive",
-                    "~/Projects/pensive",
+                    "tarkka",
+                    "~/Projects/tarkka",
                     "feat/command-palette",
                     "This window",
                 ),
@@ -214,7 +214,7 @@ fn typing() -> CommandPalette {
                 work(IconName::GitBranch, "morgan/gui-tooltips", "harbor", "1d")
                     .matches(once(7..10)),
                 glyph_ui().matches([0..1, 6..8]),
-                work(IconName::FolderGit2, "fix/gutter-icons", "pensive", "2d")
+                work(IconName::FolderGit2, "fix/gutter-icons", "tarkka", "2d")
                     .matches([4..6, 11..12]),
                 work(IconName::GitBranch, "feat/gpu-instancing", "glyph-ui", "3w").matches([
                     5..6,

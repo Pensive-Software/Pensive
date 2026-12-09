@@ -1,4 +1,4 @@
-//! The title bar Pensive draws: project › branch on the left, and background work, the notice
+//! The title bar Tarkka draws: project › branch on the left, and background work, the notice
 //! badge, the Run button and the window
 //! controls, with the empty space dragging the window.
 
@@ -465,9 +465,9 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
     vec![
         mock::Mock::component("title_bar", "gallery", || {
             let bar = |title_bar: TitleBar| div().w(dp(960.)).child(title_bar).into_any_element();
-            let pensive = TitleBarProject {
+            let tarkka = TitleBarProject {
                 initial: "P".into(),
-                name: "pensive".into(),
+                name: "tarkka".into(),
                 branch: Some("feat/command-palette".into()),
             };
             crate::Gallery::new("TitleBar")
@@ -475,7 +475,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     "Project open",
                     [(
                         "With window controls, as on Linux and Windows",
-                        bar(TitleBar::new(Some(pensive)).controls(true)),
+                        bar(TitleBar::new(Some(tarkka)).controls(true)),
                     )],
                 )
                 .section(
@@ -484,7 +484,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         "The repository isn't trusted",
                         bar(TitleBar::new(Some(TitleBarProject {
                             initial: "P".into(),
-                            name: "pensive".into(),
+                            name: "tarkka".into(),
                             branch: Some("feat/command-palette".into()),
                         }))
                         .controls(true)
@@ -497,7 +497,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         "Settings in place of the branch",
                         bar(TitleBar::new(Some(TitleBarProject {
                             initial: "P".into(),
-                            name: "pensive".into(),
+                            name: "tarkka".into(),
                             branch: Some("main".into()),
                         }))
                         .controls(true)
@@ -517,7 +517,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         "Background work, the badge and Run, in that order",
                         bar(TitleBar::new(Some(TitleBarProject {
                             initial: "P".into(),
-                            name: "pensive".into(),
+                            name: "tarkka".into(),
                             branch: Some("main".into()),
                         }))
                         .controls(true)
@@ -525,7 +525,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                         .notices(1, 3, false)
                         .run(crate::RunButton::new(
                             vec![crate::RunChoice {
-                                name: "pensive".into(),
+                                name: "tarkka".into(),
                                 command: "cargo run".into(),
                             }],
                             Some(0),

@@ -1,11 +1,11 @@
 ---
 name: pooled-thread
-description: Start a new T3 Code thread for Pensive work in a pooled worktree, which keeps its build from earlier tasks, or queue it until one is free. Use whenever you start a new thread, chat or agent for Pensive in its own worktree, in place of a new T3 worktree. Also use to start queued tasks.
+description: Start a new T3 Code thread for Tarkka work in a pooled worktree, which keeps its build from earlier tasks, or queue it until one is free. Use whenever you start a new thread, chat or agent for Tarkka in its own worktree, in place of a new T3 worktree. Also use to start queued tasks.
 ---
 
 # Pooled thread
 
-A new T3 worktree builds Pensive from scratch and stays on disk until someone deletes it. `script/worktree` keeps a few worktrees, called slots, and hands them out again, so a new thread starts with a warm build. CONTRIBUTING.md explains the pool. When every slot is taken, tasks wait in a queue and start as slots free up.
+A new T3 worktree builds Tarkka from scratch and stays on disk until someone deletes it. `script/worktree` keeps a few worktrees, called slots, and hands them out again, so a new thread starts with a warm build. CONTRIBUTING.md explains the pool. When every slot is taken, tasks wait in a queue and start as slots free up.
 
 ## Starting a thread
 
@@ -25,7 +25,7 @@ Run `script/worktree list`. For each claimed slot with an owner, call `t3_thread
 ## Queueing a task
 
 1. Pipe the task to `script/worktree queue <branch> [<base>]`: the thread title on the first line, then the brief.
-2. Schedule a check. Look for a task titled "Start queued Pensive tasks" in `list_scheduled_tasks`. If it has a `nextRunAt`, a check is already coming, so skip this step. A task that already ran stays listed with `nextRunAt: null`, so pass its `scheduledTaskId` to reuse it. Call `schedule_task` with that title, `schedule: {type: "once", runAt: <15 minutes from now>}`, `bindToCurrentThread: true` and the prompt "Start queued tasks with the pooled-thread skill."
+2. Schedule a check. Look for a task titled "Start queued Tarkka tasks" in `list_scheduled_tasks`. If it has a `nextRunAt`, a check is already coming, so skip this step. A task that already ran stays listed with `nextRunAt: null`, so pass its `scheduledTaskId` to reuse it. Call `schedule_task` with that title, `schedule: {type: "once", runAt: <15 minutes from now>}`, `bindToCurrentThread: true` and the prompt "Start queued tasks with the pooled-thread skill."
 3. Tell the user the task is queued and its place in line.
 
 ## Starting queued tasks

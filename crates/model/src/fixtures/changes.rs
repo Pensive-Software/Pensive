@@ -1,8 +1,8 @@
 //! Sample changes for each project's main worktree, and the files, index and HEAD `FakeGit`
-//! starts each with. Pensive's are the files and commits drawn on the app shell canvas, and the
+//! starts each with. Tarkka's are the files and commits drawn on the app shell canvas, and the
 //! other projects have smaller sets.
 //!
-//! Pensive's line counts match the canvas. Each file's versions are an excerpt, so a file can count
+//! Tarkka's line counts match the canvas. Each file's versions are an excerpt, so a file can count
 //! more lines than its diff shows.
 
 mod other_projects;
@@ -16,7 +16,7 @@ use std::{
 use gpui::SharedString;
 
 use super::{
-    DOTFILES, GLYPH_UI, HARBOR, LANTERN, PENSIVE, ZED,
+    DOTFILES, GLYPH_UI, HARBOR, LANTERN, TARKKA, ZED,
     fake_git::{
         Described, FakeWorktree, Recorded, SAMPLE_PROJECT_FILE, SAMPLE_PROJECT_THEME,
         SAMPLE_THEME_FILE, set,
@@ -27,17 +27,17 @@ use crate::{
     Staging, Symbol, SymbolKind, Upstream, Version, WorktreeFiles,
 };
 
-/// Pensive's: seven uncommitted files, two staged and one partly staged, then two unpushed commits
+/// Tarkka's: seven uncommitted files, two staged and one partly staged, then two unpushed commits
 /// and one pushed.
 pub fn changes() -> Changes {
-    pensive().changes()
+    tarkka().changes()
 }
 
 /// The main worktree at `worktree` as the samples leave it, or with `changed` false their files
 /// with nothing changed and no commits, if it's a sample project's.
 pub(crate) fn worktree(worktree: &Path, changed: bool) -> Option<FakeWorktree> {
     let samples = samples_in(worktree)?;
-    let listed = if worktree == Path::new(super::PENSIVE_ROOT) {
+    let listed = if worktree == Path::new(super::TARKKA_ROOT) {
         super::worktree_files()
     } else {
         WorktreeFiles {
@@ -48,11 +48,11 @@ pub(crate) fn worktree(worktree: &Path, changed: bool) -> Option<FakeWorktree> {
     Some(samples.state(listed, changed))
 }
 
-/// Both versions of the editor sample at `path` in the pensive sample. They're the one exception
+/// Both versions of the editor sample at `path` in the tarkka sample. They're the one exception
 /// to `FakeGit` reading only the files it lists: listing them would add them to the timeline or the
 /// Files panel, and their old version is in no commit.
 pub(crate) fn editor_sample(worktree: &Path, path: &Path) -> Option<(Version, Version)> {
-    if worktree != Path::new(super::PENSIVE_ROOT) {
+    if worktree != Path::new(super::TARKKA_ROOT) {
         return None;
     }
     let mut samples = editor_samples().into_iter();
@@ -268,7 +268,7 @@ fn samples_in(worktree: &Path) -> Option<WorktreeSamples> {
         .iter()
         .position(|(repository, _)| repository.root == worktree)?;
     match ProjectId(index) {
-        PENSIVE => Some(pensive()),
+        TARKKA => Some(tarkka()),
         HARBOR => Some(other_projects::harbor()),
         LANTERN => Some(other_projects::lantern()),
         GLYPH_UI => Some(other_projects::glyph_ui()),
@@ -292,7 +292,7 @@ fn origin(behind: usize) -> Option<Upstream> {
     })
 }
 
-fn pensive() -> WorktreeSamples {
+fn tarkka() -> WorktreeSamples {
     WorktreeSamples {
         base: base("master"),
         upstream: origin(1),
@@ -432,7 +432,7 @@ fn uncommitted() -> Vec<Sample> {
             (12, 3),
             Staging::Unstaged,
         )
-        .symbol(SymbolKind::Function, "Pensive::render", (9, 2))
+        .symbol(SymbolKind::Function, "Tarkka::render", (9, 2))
         .symbol(SymbolKind::Function, "mocks", (3, 1))
         .lines(&root()),
         file(
@@ -501,10 +501,10 @@ fn open_palette() -> Vec<Sample> {
             (21, 2),
             Staging::Staged,
         )
-        .symbol(SymbolKind::Function, "Pensive::open_palette", (12, 0))
-        .symbol(SymbolKind::Function, "Pensive::render", (9, 2))
+        .symbol(SymbolKind::Function, "Tarkka::open_palette", (12, 0))
+        .symbol(SymbolKind::Function, "Tarkka::render", (9, 2))
         .lines(&[
-            (' ', "impl Pensive {"),
+            (' ', "impl Tarkka {"),
             (
                 '+',
                 "    pub fn open_palette(&mut self, tab: Tab, cx: &mut Context<Self>) {",
@@ -528,7 +528,7 @@ fn add_projects() -> Vec<Sample> {
         .renamed_from("crates/model/src/workspace.rs")
         .symbol(SymbolKind::Type, "Project", (3, 1))
         .lines(&[
-            ('-', "//! The workspaces Pensive has open."),
+            ('-', "//! The workspaces Tarkka has open."),
             (
                 '+',
                 "//! Projects, with the worktrees and branches of each.",
@@ -571,7 +571,7 @@ fn root() -> Vec<(char, String)> {
         (' ', "        let theme = cx.theme();"),
         ('+', "        let density = cx.density();"),
         (' ', "        let root = div()"),
-        ('-', "            .id(\"pensive\")"),
+        ('-', "            .id(\"tarkka\")"),
         ('+', "            .id(\"window\")"),
         ('+', "            .flex_col()"),
     ]));

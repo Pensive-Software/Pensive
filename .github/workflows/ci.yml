@@ -40,7 +40,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - run: cargo clippy -p pensive --target wasm32-unknown-unknown --features demo
+      - run: cargo clippy -p tarkka --target wasm32-unknown-unknown --features demo
 
   platforms:
     runs-on: ubuntu-24.04
@@ -78,7 +78,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # Every feature, so code behind `demo` and `mocks` is checked too.
       - run: cargo clippy --all-targets --all-features
-      # A workspace build always turns on `mocks` for `ui` and `components`, since `pensive`'s
+      # A workspace build always turns on `mocks` for `ui` and `components`, since `tarkka`'s
       # dev-dependency asks for it. This builds their tests without it.
       - if: runner.os == 'Linux'
         run: cargo clippy -p ui -p components --all-targets

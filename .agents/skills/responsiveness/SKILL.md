@@ -23,7 +23,7 @@ To tell a new break from one that was already there, render the matrix before ch
 
 Look at the cramped cells first. Zoom divides the room a window has, so at 200% the windows act half their size:
 
-1. `720x480-zoom200-calm` and `-dense`: the smallest window Pensive allows, at the largest zoom.
+1. `720x480-zoom200-calm` and `-dense`: the smallest window Tarkka allows, at the largest zoom.
 2. `960x540-zoom200-calm`, `960x1080-zoom200-calm` and `1080x1920-zoom200-calm`: narrow and portrait.
 3. `3440x1440-zoom80-calm`: the widest.
 

@@ -297,12 +297,12 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
     use gpui::AnyView;
     use model::{
         GitProblem, GitVersion, Platform,
-        fixtures::{self, PENSIVE},
+        fixtures::{self, TARKKA},
     };
 
     use crate::mock_window;
 
-    /// The pensive project's window after the samples below, with their toasts folded into the
+    /// The tarkka project's window after the samples below, with their toasts folded into the
     /// badge if `fold`, and the list open if `open`.
     fn window(fold: bool, open: bool, window: &mut Window, cx: &mut App) -> AnyView {
         Notices::global(cx).update(cx, |notices, cx| {
@@ -314,12 +314,12 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 }
             }
         });
-        let pensive = mock_window::pensive(Some(PENSIVE), window, cx);
+        let tarkka = mock_window::tarkka(Some(TARKKA), window, cx);
         if open {
-            let overlay = pensive.read(cx).notices();
+            let overlay = tarkka.read(cx).notices();
             overlay.update(cx, NoticeOverlay::toggle_list);
         }
-        pensive.into()
+        tarkka.into()
     }
 
     /// Four minutes ago, a settings warning three times and a settings error. A minute ago, a
@@ -366,7 +366,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
         notices.as_of = Some(start + Duration::from_secs(240));
     }
 
-    /// What Pensive shows when it starts with a Git older than it needs, on Linux, so the text
+    /// What Tarkka shows when it starts with a Git older than it needs, on Linux, so the text
     /// doesn't change with the machine that renders it.
     fn git_too_old(window: &mut Window, cx: &mut App) -> AnyView {
         let problem = GitProblem::TooOld {
@@ -377,7 +377,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
             notices.as_of = Some(fixtures::as_of());
             notices.report(problem.notice(Platform::Linux), cx);
         });
-        mock_window::pensive(Some(PENSIVE), window, cx).into()
+        mock_window::tarkka(Some(TARKKA), window, cx).into()
     }
 
     vec![

@@ -1,4 +1,4 @@
-//! What a repository shares in its `.pensive` folder for everyone who opens it: themes and run
+//! What a repository shares in its `.tarkka` folder for everyone who opens it: themes and run
 //! configurations.
 
 use std::path::Path;
@@ -10,7 +10,7 @@ use super::{ProjectId, Projects, ProjectsEvent};
 use crate::{Notice, Notices, Origin, PROJECT_FILE, ProjectFile, RunConfig, TomlFile, Version};
 
 /// Where a repository shares its themes, which only apply in that project.
-pub const PROJECT_THEMES: &str = ".pensive/themes";
+pub const PROJECT_THEMES: &str = ".tarkka/themes";
 
 impl Projects {
     /// The themes `project` shares, once they're read.
@@ -79,7 +79,7 @@ impl Projects {
             .map_or(&[], |state| state.run_configs.as_slice())
     }
 
-    /// Reads the run configurations in the project's `.pensive/project.toml` off the UI thread.
+    /// Reads the run configurations in the project's `.tarkka/project.toml` off the UI thread.
     /// A project without the file has none, and a file that doesn't parse posts a notice.
     pub fn read_run_configs(
         &mut self,
@@ -127,7 +127,7 @@ mod tests {
         let projects = cx.new(|_| fixtures::projects());
         let mut add = |name: &str| {
             projects.update(cx, |projects, cx| {
-                projects.add_theme(fixtures::PENSIVE, name.into(), "# new".into(), cx)
+                projects.add_theme(fixtures::TARKKA, name.into(), "# new".into(), cx)
             })
         };
         assert!(add("new").await.is_ok());

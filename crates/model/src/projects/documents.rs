@@ -211,7 +211,7 @@ mod tests {
     async fn a_file_that_failed_to_open_opens_when_asked_again(cx: &mut TestAppContext) {
         let git = Arc::new(FakeGit::failing(FailingRead::Versions));
         let projects = cx.new(|_| Projects::new(git.clone()));
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let key = FileKey {
             source: Source::Uncommitted,
             path: "crates/theme/src/colors.rs".into(),
@@ -242,7 +242,7 @@ mod tests {
 
     #[gpui::test]
     async fn opening_a_committed_rename_uses_the_changes_original_path(cx: &mut TestAppContext) {
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
         projects
             .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
@@ -282,7 +282,7 @@ mod tests {
     #[gpui::test]
     async fn catalog_changes_reach_open_pending_and_future_documents(cx: &mut TestAppContext) {
         use crate::DocumentSide;
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
         let key = FileKey {
             source: Source::Uncommitted,

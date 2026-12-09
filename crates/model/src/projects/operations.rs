@@ -237,7 +237,7 @@ impl Projects {
         }
     }
 
-    /// Why `operation` can't start now, such as "Already pushing in ~/Projects/pensive".
+    /// Why `operation` can't start now, such as "Already pushing in ~/Projects/tarkka".
     fn refuse(&self, operation: &Operation) -> Option<String> {
         match operation {
             Operation::Clone { .. } => self.cloning().map(|name| format!("Already cloning {name}")),
@@ -278,7 +278,7 @@ mod tests {
     #[gpui::test]
     async fn a_second_commit_while_one_runs_is_refused(cx: &mut TestAppContext) {
         let projects = projects(cx);
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         projects
             .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
             .await
@@ -288,7 +288,7 @@ mod tests {
             (first, projects.commit(&root, "Second".into(), cx))
         });
         let refused = second.await.unwrap_err().to_string();
-        assert_eq!(refused, "Already committing in ~/Projects/pensive");
+        assert_eq!(refused, "Already committing in ~/Projects/tarkka");
         first.await.unwrap();
         projects.read_with(cx, |projects, _| {
             let commits = &projects.changes(&root).unwrap().commits;
@@ -309,15 +309,15 @@ mod tests {
         });
         let clone = |name: &str, projects: &mut Projects, cx: &mut Context<Projects>| {
             let path = PathBuf::from("~/Projects").join(name);
-            projects.clone_repository(fixtures::PENSIVE_ROOT.into(), path, cx)
+            projects.clone_repository(fixtures::TARKKA_ROOT.into(), path, cx)
         };
         let (first, second) = projects.update(cx, |projects, cx| {
-            let first = clone("pensive-copy", projects, cx);
-            assert_eq!(projects.cloning().as_deref(), Some("pensive-copy"));
-            (first, clone("pensive-other", projects, cx))
+            let first = clone("tarkka-copy", projects, cx);
+            assert_eq!(projects.cloning().as_deref(), Some("tarkka-copy"));
+            (first, clone("tarkka-other", projects, cx))
         });
         let refused = second.await.unwrap_err().to_string();
-        assert_eq!(refused, "Already cloning pensive-copy");
+        assert_eq!(refused, "Already cloning tarkka-copy");
         first.await.unwrap();
         projects.read_with(cx, |projects, _| assert_eq!(projects.cloning(), None));
     }
@@ -325,7 +325,7 @@ mod tests {
     #[gpui::test]
     async fn finishing_says_how_it_went_after_the_changes_are_read(cx: &mut TestAppContext) {
         let projects = projects(cx);
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         projects
             .update(cx, |projects, cx| projects.read_changes(root.clone(), cx))
             .await
@@ -335,7 +335,7 @@ mod tests {
         cx.update(|cx| {
             let (said, ahead) = (said.clone(), ahead.clone());
             cx.subscribe(&projects, move |projects, finished: &Finished, cx| {
-                let changes = projects.read(cx).changes(Path::new(fixtures::PENSIVE_ROOT));
+                let changes = projects.read(cx).changes(Path::new(fixtures::TARKKA_ROOT));
                 ahead.set(changes.map(|changes| changes.ahead_of_upstream()));
                 said.borrow_mut().push(finished.clone());
             })

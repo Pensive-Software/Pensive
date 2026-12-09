@@ -5,7 +5,7 @@ use std::time::Duration;
 use gpui::{AppContext, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext};
 use model::fixtures;
 
-use crate::root::Pensive;
+use crate::root::Tarkka;
 
 /// The theme, keys and settings, set up as the app sets them up.
 pub(crate) fn init(cx: &mut TestAppContext) {
@@ -15,12 +15,12 @@ pub(crate) fn init(cx: &mut TestAppContext) {
     });
 }
 
-/// A window on the sample pensive project, laid out and idle.
-pub(crate) fn pensive_window(cx: &mut TestAppContext) -> (Entity<Pensive>, &mut VisualTestContext) {
+/// A window on the sample tarkka project, laid out and idle.
+pub(crate) fn tarkka_window(cx: &mut TestAppContext) -> (Entity<Tarkka>, &mut VisualTestContext) {
     init(cx);
     let projects = cx.new(|_| fixtures::projects());
-    let (view, cx) = cx
-        .add_window_view(|window, cx| Pensive::new(projects, Some(fixtures::PENSIVE), window, cx));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| Tarkka::new(projects, Some(fixtures::TARKKA), window, cx));
     cx.run_until_parked();
     (view, cx)
 }

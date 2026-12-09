@@ -1,4 +1,4 @@
-# The roles every Pensive theme shares, each naming a palette entry or another role it follows
+# The roles every Tarkka theme shares, each naming a palette entry or another role it follows
 # until a theme sets it. Apart from the window shadow and scrim it sets no colors, so a theme that
 # extends it fills in the palette and the roles left out here.
 #

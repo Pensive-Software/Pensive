@@ -1,4 +1,4 @@
-# Only `git`, `config`, `lsp` and `pensive` do I/O, and each has its own clippy.toml that drops these
+# Only `git`, `config`, `lsp` and `tarkka` do I/O, and each has its own clippy.toml that drops these
 # rules. Every other crate goes through a model, so any view can render from mock data. Sizes go
 # through theme::dp so they follow the zoom, and every color is a role a theme file sets. See the
 # rules in docs/architecture.md.
@@ -13,12 +13,12 @@ disallowed-methods = [
     { path = "std::fs::create_dir_all", reason = "write files through a model's backend" },
     { path = "std::fs::remove_file", reason = "write files through a model's backend" },
     { path = "std::fs::rename", reason = "write files through a model's backend" },
-    { path = "std::env::var", reason = "read the environment in pensive and pass the value in" },
-    { path = "std::env::var_os", reason = "read the environment in pensive and pass the value in" },
-    { path = "std::env::vars", reason = "read the environment in pensive and pass the value in" },
-    { path = "std::env::args", reason = "read the command line in pensive and pass it in" },
-    { path = "std::env::args_os", reason = "read the command line in pensive and pass it in" },
-    { path = "std::env::current_dir", reason = "read the environment in pensive and pass the value in" },
+    { path = "std::env::var", reason = "read the environment in tarkka and pass the value in" },
+    { path = "std::env::var_os", reason = "read the environment in tarkka and pass the value in" },
+    { path = "std::env::vars", reason = "read the environment in tarkka and pass the value in" },
+    { path = "std::env::args", reason = "read the command line in tarkka and pass it in" },
+    { path = "std::env::args_os", reason = "read the command line in tarkka and pass it in" },
+    { path = "std::env::current_dir", reason = "read the environment in tarkka and pass the value in" },
     { path = "std::process::Command::new", reason = "run commands in a backend crate, such as git" },
     { path = "std::time::SystemTime::now", reason = "panics in a browser; read a model's now()" },
     { path = "std::time::Instant::now", reason = "panics in a browser; use GPUI's executor timers" },

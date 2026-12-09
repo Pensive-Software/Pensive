@@ -1,11 +1,11 @@
-//! One mock per board on the app shell canvas: the pensive project's window in each state,
+//! One mock per board on the app shell canvas: the tarkka project's window in each state,
 //! built from the sample changes, then harbor's window partway through a merge.
 
 use gpui::{AnyView, App, Context, Window};
 use mock::Mock;
 use model::{
     FileChange, FileStatus, Notice, Notices, Projects, Restore,
-    fixtures::{self, FailingRead, HARBOR, PENSIVE},
+    fixtures::{self, FailingRead, HARBOR, TARKKA},
     stash_conflicted,
 };
 use theme::DensityPreset;
@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// Git's refusal of a push the remote is ahead of.
-const PUSH_REJECTED: &str = "`git push --quiet` failed in ~/Projects/pensive: \
+const PUSH_REJECTED: &str = "`git push --quiet` failed in ~/Projects/tarkka: \
     ! [rejected] feat/command-palette -> feat/command-palette (fetch first)";
 
 pub(crate) fn mocks() -> Vec<Mock> {
@@ -91,7 +91,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("project", "pull_and_push_failed", |window, cx| {
             framed(
                 |view, _, cx| {
-                    let error = "`git pull --ff-only --quiet` failed in ~/Projects/pensive: \
+                    let error = "`git pull --ff-only --quiet` failed in ~/Projects/tarkka: \
                         fatal: Not possible to fast-forward, aborting.";
                     view.show_failure(Control::Pull, error, cx);
                     view.show_failure(Control::Push, PUSH_REJECTED, cx);
@@ -127,7 +127,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("project", "commit_failed", |window, cx| {
             framed(
                 |view, _, cx| {
-                    let error = "`git commit -q --file=-` failed in ~/Projects/pensive: \
+                    let error = "`git commit -q --file=-` failed in ~/Projects/tarkka: \
                         Author identity unknown";
                     view.show_failure(Control::Commit, error, cx)
                 },
@@ -171,7 +171,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
             stashed(
                 |_| {},
                 |view, _, cx| {
-                    let error = "`git stash apply --quiet 57a5c0de1` failed in ~/Projects/pensive: \
+                    let error = "`git stash apply --quiet 57a5c0de1` failed in ~/Projects/tarkka: \
                         error: Your local changes to the following files would be overwritten by \
                         merge: crates/components/src/palette.rs";
                     view.show_failure(Control::Stashed(StashVerb::Pop), error, cx)
@@ -254,7 +254,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
             )
         }),
         mock_window::mock("project", "renamed_and_conflicted", |window, cx| {
-            mock_window::pensive(Some(HARBOR), window, cx).into()
+            mock_window::tarkka(Some(HARBOR), window, cx).into()
         }),
         mock_window::fixed("project", "some_staged_dense", |window, cx| {
             cx.set_global(DensityPreset::Dense.density());
@@ -366,11 +366,11 @@ pub(crate) fn mocks() -> Vec<Mock> {
     ]
 }
 
-/// The pensive project's window on `projects`, which it reads its changes from as the app does.
+/// The tarkka project's window on `projects`, which it reads its changes from as the app does.
 fn reading(projects: fn() -> Projects, window: &mut Window, cx: &mut App) -> AnyView {
     // A failed read posts a toast, whose timer drains on the notices' clock.
     Notices::global(cx).update(cx, |notices, _| notices.as_of = Some(fixtures::as_of()));
-    mock_window::pensive_on(projects(), Some(PENSIVE), window, cx).into()
+    mock_window::tarkka_on(projects(), Some(TARKKA), window, cx).into()
 }
 
 /// The point `x`, `y` in the window, in dp.
@@ -381,7 +381,7 @@ fn at(window: &Window, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
 
 fn untouched(_: &mut ProjectView, _: &mut Window, _: &mut Context<ProjectView>) {}
 
-/// The pensive project's window on the sample changes, with its view set up by `setup`.
+/// The tarkka project's window on the sample changes, with its view set up by `setup`.
 fn framed(
     setup: fn(&mut ProjectView, &mut Window, &mut Context<ProjectView>),
     window: &mut Window,
@@ -390,7 +390,7 @@ fn framed(
     framed_on(fixtures::projects(), setup, window, cx)
 }
 
-/// [`framed`] with pensive's sample stashes, and its uncommitted files as `uncommitted` leaves
+/// [`framed`] with tarkka's sample stashes, and its uncommitted files as `uncommitted` leaves
 /// them.
 fn stashed(
     uncommitted: fn(&mut Vec<FileChange>),
@@ -408,11 +408,11 @@ fn framed_on(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    let pensive = mock_window::pensive_on(projects, Some(PENSIVE), window, cx);
-    let view = pensive
+    let tarkka = mock_window::tarkka_on(projects, Some(TARKKA), window, cx);
+    let view = tarkka
         .read(cx)
         .project_view()
         .expect("the window opens on a project");
     view.update(cx, |view, cx| setup(view, window, cx));
-    pensive.into()
+    tarkka.into()
 }

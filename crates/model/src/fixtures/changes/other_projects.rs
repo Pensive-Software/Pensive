@@ -1,5 +1,5 @@
-//! Smaller sets of sample changes for the projects besides pensive. Harbor is partway through
-//! merging master, so it has the statuses pensive's samples don't.
+//! Smaller sets of sample changes for the projects besides tarkka. Harbor is partway through
+//! merging master, so it has the statuses tarkka's samples don't.
 
 use super::{Build, SampleCommit, WorktreeSamples, base, file, origin};
 use crate::{FileStatus, Staging, SymbolKind};

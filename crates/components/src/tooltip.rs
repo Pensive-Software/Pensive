@@ -177,7 +177,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             Tooltip::new("Fetch failed")
                                 .tone(Tone::Error)
                                 .tag(Tag::new("Fixture").accent())
-                                .detail("FakeGit has no remote for ~/Projects/pensive")
+                                .detail("FakeGit has no remote for ~/Projects/tarkka")
                                 .into_any_element(),
                         ),
                     ],

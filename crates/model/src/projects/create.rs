@@ -1,4 +1,4 @@
-//! Repositories Pensive makes, a clone or a new one, opened once Git has made them.
+//! Repositories Tarkka makes, a clone or a new one, opened once Git has made them.
 
 use std::path::PathBuf;
 
@@ -71,7 +71,7 @@ impl Projects {
 /// Why nothing is made before the trusted list is read: trusting what's made, or not, would
 /// replace the list.
 fn trust_unknown() -> anyhow::Error {
-    anyhow!("Pensive hasn't read which repositories are trusted yet")
+    anyhow!("Tarkka hasn't read which repositories are trusted yet")
 }
 
 #[cfg(test)]
@@ -83,7 +83,7 @@ mod tests {
     use super::*;
     use crate::{
         Notices, TrustedRepositories,
-        fixtures::{FakeGit, PENSIVE_ROOT},
+        fixtures::{FakeGit, TARKKA_ROOT},
     };
 
     fn projects(cx: &mut TestAppContext) -> Entity<Projects> {
@@ -97,9 +97,9 @@ mod tests {
     #[gpui::test]
     async fn a_clone_opens_untrusted(cx: &mut TestAppContext) {
         let projects = projects(cx);
-        let path = PathBuf::from("~/Projects/pensive-copy");
+        let path = PathBuf::from("~/Projects/tarkka-copy");
         let clone = projects.update(cx, |projects, cx| {
-            projects.clone_repository(PENSIVE_ROOT.into(), path.clone(), cx)
+            projects.clone_repository(TARKKA_ROOT.into(), path.clone(), cx)
         });
         let project = clone.await.unwrap();
         projects.read_with(cx, |projects, _| {
@@ -119,14 +119,14 @@ mod tests {
 
     #[gpui::test]
     async fn a_clone_where_a_trusted_repository_was_opens_untrusted(cx: &mut TestAppContext) {
-        let path = PathBuf::from("~/Projects/pensive-copy");
+        let path = PathBuf::from("~/Projects/tarkka-copy");
         let projects = cx.new(|_| {
             let mut projects = Projects::new(Arc::new(FakeGit::default()));
             projects.insert_trusted(TrustedRepositories::new([(path.clone(), "the old key")]));
             projects
         });
         let clone = projects.update(cx, |projects, cx| {
-            projects.clone_repository(PENSIVE_ROOT.into(), path, cx)
+            projects.clone_repository(TARKKA_ROOT.into(), path, cx)
         });
         let project = clone.await.unwrap();
         projects.read_with(cx, |projects, _| assert!(projects.untrusted(project)));
@@ -147,7 +147,7 @@ mod tests {
         // A sample is already there.
         let refused_clone = |cx: &mut TestAppContext| {
             projects.update(cx, |projects, cx| {
-                projects.clone_repository(PENSIVE_ROOT.into(), PENSIVE_ROOT.into(), cx)
+                projects.clone_repository(TARKKA_ROOT.into(), TARKKA_ROOT.into(), cx)
             })
         };
         let notices = cx.update(Notices::global);

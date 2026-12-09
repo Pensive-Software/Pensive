@@ -369,7 +369,7 @@ fn built_for<'a>(window: &Window, cx: &'a App) -> Option<&'a (Theme, Density)> {
 
 /// The theme and density the settings ask for in `scope`, and what went wrong building the theme.
 /// A project whose settings hold its own themes draws with everywhere's until they're read, so it
-/// doesn't flash Pensive Dark or report them missing.
+/// doesn't flash Tarkka Dark or report them missing.
 fn build(scope: Scope, cx: &App) -> (Theme, Density, Vec<String>) {
     let no_user_themes = UserThemes::default();
     let user_themes = cx.try_global::<UserThemes>().unwrap_or(&no_user_themes);
@@ -497,10 +497,10 @@ mod tests {
     fn code_colors_replace_only_the_syntax_roles(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::init(cx);
-            CODE_COLORS.set(Some("pensive-light".into()), cx);
+            CODE_COLORS.set(Some("tarkka-light".into()), cx);
             assert!(apply(cx).is_empty());
-            let light = Theme::pensive_light().colors;
-            let dark = Theme::pensive_dark().colors;
+            let light = Theme::tarkka_light().colors;
+            let dark = Theme::tarkka_dark().colors;
             assert_eq!(cx.theme().colors.syntax.keyword, light.syntax.keyword);
             assert_eq!(cx.theme().colors.surface_app, dark.surface_app);
         });
@@ -520,14 +520,14 @@ mod tests {
                 options,
                 [
                     "From the theme",
-                    "Pensive Dark",
-                    "Pensive Light",
-                    "Pensive Paper"
+                    "Tarkka Dark",
+                    "Tarkka Light",
+                    "Tarkka Paper"
                 ]
             );
             assert_eq!(sections, [(2, "Made for light themes".into())]);
             assert_eq!(CODE_COLORS.note(Scope::Everywhere, cx), None);
-            CODE_COLORS.set(Some("pensive-paper".into()), cx);
+            CODE_COLORS.set(Some("tarkka-paper".into()), cx);
             assert_eq!(
                 CODE_COLORS.note(Scope::Everywhere, cx),
                 Some(Note::Warning(
@@ -542,12 +542,12 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
             cx.default_global::<UserThemes>()
-                .load([("pensive-dark-copy".to_string(), String::new())], None);
+                .load([("tarkka-dark-copy".to_string(), String::new())], None);
             let copy = copy_of_theme(Scope::Everywhere, cx);
-            assert_eq!(copy.key, "pensive-dark-copy-2");
+            assert_eq!(copy.key, "tarkka-dark-copy-2");
             let (file, problems) = crate::ThemeFile::from_toml(&copy.text).unwrap();
             assert!(problems.is_empty());
-            assert_eq!(file.extends, Some("pensive-dark".into()));
+            assert_eq!(file.extends, Some("tarkka-dark".into()));
         });
     }
 
@@ -555,7 +555,7 @@ mod tests {
     fn a_user_theme_says_where_its_file_is(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::init(cx);
-            let folder = PathBuf::from("/home/you/.config/pensive/themes");
+            let folder = PathBuf::from("/home/you/.config/tarkka/themes");
             cx.default_global::<UserThemes>()
                 .load([("nord".to_string(), String::new())], Some(folder.clone()));
             assert_eq!(THEME.note(Scope::Everywhere, cx), None);
@@ -578,7 +578,7 @@ mod tests {
                 3,
                 "team".into(),
                 [("dusk".to_string(), String::new())],
-                PathBuf::from("/code/team/.pensive/themes"),
+                PathBuf::from("/code/team/.tarkka/themes"),
             );
             let options = |scope, cx: &App| match THEME.state(scope, cx) {
                 ControlState::Select { options, .. } => options,
@@ -593,7 +593,7 @@ mod tests {
             let copy = copy_of_theme(project, cx);
             assert_eq!(copy.key, "project/dusk-copy");
             assert_eq!(copy.project, Some(3));
-            assert_eq!(THEME.get_in(Scope::Everywhere, cx), "pensive-dark");
+            assert_eq!(THEME.get_in(Scope::Everywhere, cx), "tarkka-dark");
         });
     }
 

@@ -1,4 +1,4 @@
-//! What a project shares in `.pensive/project.toml`: its run configurations, as `[[run]]` tables,
+//! What a project shares in `.tarkka/project.toml`: its run configurations, as `[[run]]` tables,
 //! and the branch its work starts from.
 
 use std::path::Path;
@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::{GitBackend, Version};
 
 /// Where a project keeps its own settings, relative to its root.
-pub const PROJECT_FILE: &str = ".pensive/project.toml";
+pub const PROJECT_FILE: &str = ".tarkka/project.toml";
 
 /// A command the Run button can start, under the name its picker shows.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -25,7 +25,7 @@ pub struct ProjectFile {
     #[serde(default)]
     pub run: Vec<RunConfig>,
     /// The branch the project's work starts from, so a branch's own commits are the ones since
-    /// it. It's a branch's name, without its remote. Unset, Pensive guesses.
+    /// it. It's a branch's name, without its remote. Unset, Tarkka guesses.
     pub base_branch: Option<String>,
 }
 
@@ -55,7 +55,7 @@ mod tests {
             icon = "logo.svg"
 
             [[run]]
-            name = "pensive"
+            name = "tarkka"
             command = "cargo run"
 
             [[run]]
@@ -68,7 +68,7 @@ mod tests {
             .into_iter()
             .map(|config| config.name)
             .collect();
-        assert_eq!(names, ["pensive", "mocks"]);
+        assert_eq!(names, ["tarkka", "mocks"]);
     }
 
     #[test]
@@ -79,6 +79,6 @@ mod tests {
 
     #[test]
     fn a_run_table_without_a_command_is_an_error() {
-        assert!(ProjectFile::parse("[[run]]\nname = \"pensive\"\n").is_err());
+        assert!(ProjectFile::parse("[[run]]\nname = \"tarkka\"\n").is_err());
     }
 }

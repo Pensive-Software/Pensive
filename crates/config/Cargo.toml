@@ -1,7 +1,7 @@
 [package]
 name = "config"
 version = "0.1.0"
-description = "Backends for Pensive's folders on disk: the settings and theme files, and the projects opened."
+description = "Backends for Tarkka's folders on disk: the settings and theme files, and the projects opened."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

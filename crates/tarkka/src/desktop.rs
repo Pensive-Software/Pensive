@@ -1,4 +1,4 @@
-//! Reads what Pensive shows about this computer: the home folder and the file manager's name.
+//! Reads what Tarkka shows about this computer: the home folder and the file manager's name.
 
 use model::Desktop;
 

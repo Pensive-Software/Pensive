@@ -636,7 +636,7 @@ mod tests {
     use super::*;
     use crate::{
         Notices, Projects,
-        fixtures::{FakeGit, PENSIVE_ROOT},
+        fixtures::{FakeGit, TARKKA_ROOT},
     };
 
     const PATH: &str = "crates/theme/src/colors.rs";
@@ -665,12 +665,12 @@ mod tests {
             path: PATH.into(),
         };
         let open = projects.update(cx, |projects, cx| {
-            projects.open_document(PENSIVE_ROOT.into(), key.clone(), cx)
+            projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
         });
         open.await.unwrap();
         let document = projects.read_with(cx, |projects, _| {
             projects
-                .document(Path::new(PENSIVE_ROOT), &key)
+                .document(Path::new(TARKKA_ROOT), &key)
                 .unwrap()
                 .clone()
         });
@@ -679,7 +679,7 @@ mod tests {
 
     fn on_disk(git: &FakeGit) -> String {
         match git
-            .read_file(Path::new(PENSIVE_ROOT), Path::new(PATH))
+            .read_file(Path::new(TARKKA_ROOT), Path::new(PATH))
             .unwrap()
         {
             Version::Text(text) => text,
@@ -701,7 +701,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (Entity<Document>, Arc<FakeGit>) {
         let git = Arc::new(FakeGit::default());
-        git.write_file(Path::new(PENSIVE_ROOT), Path::new(PATH), text)
+        git.write_file(Path::new(TARKKA_ROOT), Path::new(PATH), text)
             .unwrap();
         let contents = Contents::new(versions(
             Version::Text(text.into()),
@@ -710,7 +710,7 @@ mod tests {
         .unwrap();
         let document = cx.new(|_| {
             Document::new(
-                PENSIVE_ROOT.into(),
+                TARKKA_ROOT.into(),
                 FileKey {
                     source,
                     path: PATH.into(),
@@ -755,7 +755,7 @@ mod tests {
                 }
                 let document = cx.new(|_| {
                     Document::new(
-                        PENSIVE_ROOT.into(),
+                        TARKKA_ROOT.into(),
                         FileKey {
                             source: if committed {
                                 Source::Commit("new-commit".into())
@@ -790,7 +790,7 @@ mod tests {
         versions.new_source.path = "new.ts".into();
         let document = cx.new(|_| {
             Document::new(
-                PENSIVE_ROOT.into(),
+                TARKKA_ROOT.into(),
                 FileKey {
                     source: Source::Uncommitted,
                     path: "new.ts".into(),
@@ -1217,7 +1217,7 @@ mod tests {
         let changes = changes(&document, cx);
         document.update(cx, |document, cx| document.edit(8..13, " mine", cx));
         git.write_file(
-            Path::new(PENSIVE_ROOT),
+            Path::new(TARKKA_ROOT),
             Path::new(PATH),
             "same\r\nê changed\r\n",
         )
@@ -1329,7 +1329,7 @@ mod tests {
     #[gpui::test]
     fn a_refresh_that_keeps_dirty_text_does_not_cancel_reload(cx: &mut TestAppContext) {
         let (document, git) = sample("original", cx);
-        git.write_file(Path::new(PENSIVE_ROOT), Path::new(PATH), "changed on disk")
+        git.write_file(Path::new(TARKKA_ROOT), Path::new(PATH), "changed on disk")
             .unwrap();
 
         document.update(cx, |document, cx| {
@@ -1352,7 +1352,7 @@ mod tests {
     #[gpui::test]
     fn edits_overtake_a_pending_reload(cx: &mut TestAppContext) {
         let (document, git) = sample("original\n", cx);
-        git.write_file(Path::new(PENSIVE_ROOT), Path::new(PATH), "disk\n")
+        git.write_file(Path::new(TARKKA_ROOT), Path::new(PATH), "disk\n")
             .unwrap();
         document.update(cx, |document, cx| {
             document.reload(cx);
@@ -1367,7 +1367,7 @@ mod tests {
     fn reloading_a_commit_keeps_its_snapshot_and_history(cx: &mut TestAppContext) {
         let (document, git) = sample_with_source("committed\n", Source::Commit("abc".into()), cx);
         let before = document.read_with(cx, |document, _| document.snapshot());
-        git.write_file(Path::new(PENSIVE_ROOT), Path::new(PATH), "worktree\n")
+        git.write_file(Path::new(TARKKA_ROOT), Path::new(PATH), "worktree\n")
             .unwrap();
         document.update(cx, |document, cx| document.reload(cx));
         cx.run_until_parked();
@@ -1384,7 +1384,7 @@ mod tests {
         let (document, git) = sample("", cx);
         document.update(cx, |document, _| document.set_on_disk(Version::Missing));
         assert!(!document.read_with(cx, |document, _| document.is_editable()));
-        git.write_file(Path::new(PENSIVE_ROOT), Path::new(PATH), "recreated\n")
+        git.write_file(Path::new(TARKKA_ROOT), Path::new(PATH), "recreated\n")
             .unwrap();
         document.update(cx, |document, cx| document.reload(cx));
         cx.run_until_parked();
@@ -1396,7 +1396,7 @@ mod tests {
     #[gpui::test]
     fn an_older_reload_cannot_publish_while_the_latest_is_pending(cx: &mut TestAppContext) {
         let (document, git) = sample("original\n", cx);
-        git.write_file(Path::new(PENSIVE_ROOT), Path::new(PATH), "latest\n")
+        git.write_file(Path::new(TARKKA_ROOT), Path::new(PATH), "latest\n")
             .unwrap();
 
         document.update(cx, |document, cx| {
@@ -1523,7 +1523,7 @@ mod tests {
     #[gpui::test]
     async fn a_file_changed_on_disk_isnt_overwritten(cx: &mut TestAppContext) {
         let (document, git) = open(cx).await;
-        git.write_file(Path::new(PENSIVE_ROOT), Path::new(PATH), "theirs\n")
+        git.write_file(Path::new(TARKKA_ROOT), Path::new(PATH), "theirs\n")
             .unwrap();
         document.update(cx, |document, cx| {
             document.edit(0..0, "mine\n", cx);

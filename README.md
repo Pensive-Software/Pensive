@@ -1,8 +1,8 @@
-# Pensive
+# Tarkka
 
 A code editor and Git client for people who spend their day reading code. Written in Rust with [GPUI](https://www.gpui.rs).
 
-Pensive is in early development, and there's nothing to download yet.
+Tarkka is in early development, and there's nothing to download yet.
 
 ## Why
 
@@ -14,13 +14,13 @@ Zed is fast and never makes you wait. Its Git support is thin, though, and code 
 
 Agent apps show their changes as a flat diff. From there you can't jump to a definition, find a function's callers or see how a file got this way.
 
-## What Pensive is for
+## What Tarkka is for
 
-Working with agents means working in parallel, across several worktrees, branches and often projects. Pensive believes that every switch between these should be instant instant. Opening a file, jumping to a commit, and moving to another worktree should never wait on an indexer.
+Working with agents means working in parallel, across several worktrees, branches and often projects. Tarkka believes that every switch between these should be instant instant. Opening a file, jumping to a commit, and moving to another worktree should never wait on an indexer.
 
 When you get there, the context is already on screen: what changed, the history of the line you're on, where a function is defined and who calls it. That holds on any commit, not only the one checked out. The slow work happens in the background, and the interface never waits for it.
 
-Pensive also recognizes that indexing isn't binary, and strives to give users more configuration on what their LSP or custom indexer is actually doing. This means less memory, prioritized indexing, and the experience you choose.
+Tarkka also recognizes that indexing isn't binary, and strives to give users more configuration on what their LSP or custom indexer is actually doing. This means less memory, prioritized indexing, and the experience you choose.
 
 ## Download
 
@@ -33,7 +33,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Documentation
 
 - [Architecture](docs/architecture.md): how the code is organized
-- [Design](docs/design.md): the feel Pensive aims for
+- [Design](docs/design.md): the feel Tarkka aims for
 - [Glossary](docs/glossary.md): what terms like view, component and mock mean here
 
 ## License

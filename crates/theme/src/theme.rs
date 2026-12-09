@@ -1,4 +1,4 @@
-//! A named set of colors and fonts, the themes Pensive ships, and the user themes layered over
+//! A named set of colors and fonts, the themes Tarkka ships, and the user themes layered over
 //! them.
 
 use std::{
@@ -13,7 +13,7 @@ use settings::Scope;
 
 use crate::{ThemeColors, ThemeFile, ThemeFonts};
 
-/// A theme that ships with Pensive, written as a theme file.
+/// A theme that ships with Tarkka, written as a theme file.
 pub(crate) struct BuiltIn {
     /// The name `settings.toml` and `extends` use.
     pub(crate) key: &'static str,
@@ -26,19 +26,19 @@ pub(crate) struct BuiltIn {
 /// extends when it names none.
 pub(crate) const BUILT_IN: [BuiltIn; 3] = [
     BuiltIn {
-        key: "pensive-dark",
-        name: "Pensive Dark",
-        source: include_str!("../themes/pensive-dark.toml"),
+        key: "tarkka-dark",
+        name: "Tarkka Dark",
+        source: include_str!("../themes/tarkka-dark.toml"),
     },
     BuiltIn {
-        key: "pensive-light",
-        name: "Pensive Light",
-        source: include_str!("../themes/pensive-light.toml"),
+        key: "tarkka-light",
+        name: "Tarkka Light",
+        source: include_str!("../themes/tarkka-light.toml"),
     },
     BuiltIn {
-        key: "pensive-paper",
-        name: "Pensive Paper",
-        source: include_str!("../themes/pensive-paper.toml"),
+        key: "tarkka-paper",
+        name: "Tarkka Paper",
+        source: include_str!("../themes/tarkka-paper.toml"),
     },
 ];
 
@@ -110,15 +110,15 @@ pub(crate) const PROJECT_PREFIX: &str = "project/";
 impl Global for UserThemes {}
 
 impl Theme {
-    pub fn pensive_dark() -> Self {
+    pub fn tarkka_dark() -> Self {
         BUILT_IN[0].theme()
     }
 
-    pub fn pensive_light() -> Self {
+    pub fn tarkka_light() -> Self {
         BUILT_IN[1].theme()
     }
 
-    pub fn pensive_paper() -> Self {
+    pub fn tarkka_paper() -> Self {
         BUILT_IN[2].theme()
     }
 
@@ -132,7 +132,7 @@ impl Theme {
     /// look up the palette the whole chain built, so changing a palette entry recolors every role
     /// that names it, whichever theme set the role. Returns what went wrong, such as a missing
     /// theme, a loop of themes extending each other, or roles nothing on the chain sets, which come
-    /// from Pensive Dark.
+    /// from Tarkka Dark.
     pub(crate) fn named_in(scope: Scope, name: &str, themes: &UserThemes) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let (shown_name, file) = layered(scope, name, themes, &mut problems);
@@ -144,12 +144,12 @@ impl Theme {
                 let missing =
                     fill_missing(&mut roles, &default.resolve(&mut Vec::new()), "colors.");
                 problems.push(format!(
-                    "Theme `{name}` doesn't set {}, so they come from Pensive Dark",
+                    "Theme `{name}` doesn't set {}, so they come from Tarkka Dark",
                     missing.join(", ")
                 ));
                 toml::Value::Table(roles)
                     .try_into()
-                    .expect("Pensive Dark sets every role")
+                    .expect("Tarkka Dark sets every role")
             }
         };
         let mut fonts = ThemeFonts::default_pair();
@@ -165,7 +165,7 @@ impl Theme {
 }
 
 /// Every file on `name`'s `extends` chain layered into one, and the name the app shows for it. A
-/// missing theme or a loop stops the chain there, over Pensive Dark.
+/// missing theme or a loop stops the chain there, over Tarkka Dark.
 fn layered(
     scope: Scope,
     name: &str,
@@ -386,7 +386,7 @@ mod tests {
             code = "Geist Mono"
             "##,
         );
-        let base = Theme::pensive_dark();
+        let base = Theme::tarkka_dark();
         assert_eq!(theme.colors.text_muted, rgb(0x9a9a9a).into());
         assert_eq!(theme.colors.syntax.keyword, rgb(0xffd2a8).into());
         assert_eq!(theme.colors.text, base.colors.text);
@@ -403,7 +403,7 @@ mod tests {
         assert_eq!(theme.colors.syntax.keyword, rgb(0xaa00aa).into());
         assert_eq!(
             theme.colors.text_strong,
-            Theme::pensive_dark().colors.text_strong
+            Theme::tarkka_dark().colors.text_strong
         );
     }
 
@@ -441,25 +441,25 @@ mod tests {
         assert_eq!(theme.colors.text_muted, rgb(0x333333).into());
         assert_eq!(
             theme.colors.surface_app,
-            Theme::pensive_dark().colors.surface_app
+            Theme::tarkka_dark().colors.surface_app
         );
     }
 
     #[test]
     fn a_theme_can_extend_any_built_in_theme() {
-        let theme = theme("extends = \"pensive-light\"\n[colors]\ntext = \"#111111\"");
+        let theme = theme("extends = \"tarkka-light\"\n[colors]\ntext = \"#111111\"");
         assert_eq!(theme.colors.text, rgb(0x111111).into());
         assert_eq!(
             theme.colors.surface_app,
-            Theme::pensive_light().colors.surface_app
+            Theme::tarkka_light().colors.surface_app
         );
     }
 
     #[test]
-    fn a_theme_extending_blank_takes_the_roles_it_leaves_out_from_pensive_dark() {
+    fn a_theme_extending_blank_takes_the_roles_it_leaves_out_from_tarkka_dark() {
         let (themes, _) = themes(&[("bare", "extends = \"blank\"")]);
         let (theme, problems) = Theme::named("bare", &themes);
-        assert_eq!(theme.colors.shadow, Theme::pensive_dark().colors.shadow);
+        assert_eq!(theme.colors.shadow, Theme::tarkka_dark().colors.shadow);
         assert!(
             problems
                 .iter()
@@ -476,7 +476,7 @@ mod tests {
     fn a_role_naming_a_missing_palette_entry_is_reported() {
         let (themes, _) = themes(&[("typo", "[colors]\ntext = \"grey_11\"")]);
         let (theme, problems) = Theme::named("typo", &themes);
-        assert_eq!(theme.colors.text, Theme::pensive_dark().colors.text);
+        assert_eq!(theme.colors.text, Theme::tarkka_dark().colors.text);
         assert_eq!(
             problems[0],
             "`colors.text` names `grey_11`, which isn't a palette entry or a role"
@@ -523,7 +523,7 @@ mod tests {
         let (theme, problems) = Theme::named("loop", &themes);
         assert_eq!(
             theme.colors.syntax.call,
-            Theme::pensive_dark().colors.syntax.call
+            Theme::tarkka_dark().colors.syntax.call
         );
         assert!(
             problems.contains(&"`syntax.call` names roles that lead back to it".to_string()),
@@ -540,7 +540,7 @@ mod tests {
                 ("dusk", "extends = \"project/base\"".into()),
             ]
             .map(|(name, text)| (name.to_string(), text));
-            let folder = PathBuf::from(format!("/{project}/.pensive/themes"));
+            let folder = PathBuf::from(format!("/{project}/.tarkka/themes"));
             let problems = themes.load_project(project, "app".into(), files, folder);
             assert!(problems.is_empty(), "{problems:?}");
         };
@@ -551,7 +551,7 @@ mod tests {
             let (theme, problems) = Theme::named_in(scope, "project/dusk", &themes);
             assert!(problems.is_empty(), "{problems:?}");
             assert_eq!(theme.colors.text, rgb(text).into());
-            let file = format!("/{project}/.pensive/themes/dusk.toml");
+            let file = format!("/{project}/.tarkka/themes/dusk.toml");
             let folder = themes.folders(scope).last().unwrap();
             assert_eq!(folder.path("project/dusk"), Some(file.into()));
         }
@@ -562,11 +562,11 @@ mod tests {
     #[test]
     fn a_projects_theme_can_extend_the_built_in_theme_its_named_like() {
         let mut themes = UserThemes::default();
-        let text = "extends = \"pensive-light\"\n[colors]\ntext = \"#111111\"";
-        let files = [("pensive-light".to_string(), text.to_string())];
+        let text = "extends = \"tarkka-light\"\n[colors]\ntext = \"#111111\"";
+        let files = [("tarkka-light".to_string(), text.to_string())];
         themes.load_project(3, "app".into(), files, "/app".into());
         let scope = Scope::Project(3);
-        let (theme, problems) = Theme::named_in(scope, "project/pensive-light", &themes);
+        let (theme, problems) = Theme::named_in(scope, "project/tarkka-light", &themes);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(theme.colors.text, rgb(0x111111).into());
         assert!(theme.colors.is_light());
@@ -586,11 +586,11 @@ mod tests {
 
     #[test]
     fn a_file_named_like_a_built_in_theme_is_skipped() {
-        for name in ["pensive-light", "blank"] {
+        for name in ["tarkka-light", "blank"] {
             let (themes, problems) = themes(&[(name, "[colors]\ntext = \"#111111\"")]);
             assert_eq!(problems.len(), 1);
-            let (theme, _) = Theme::named("pensive-light", &themes);
-            assert_eq!(theme.colors.text, Theme::pensive_light().colors.text);
+            let (theme, _) = Theme::named("tarkka-light", &themes);
+            assert_eq!(theme.colors.text, Theme::tarkka_light().colors.text);
         }
     }
 
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn a_missing_theme_falls_back_to_the_default() {
         let (theme, problems) = Theme::named("nord", &UserThemes::default());
-        assert_eq!(theme.name, Theme::pensive_dark().name);
+        assert_eq!(theme.name, Theme::tarkka_dark().name);
         assert_eq!(problems, ["There's no theme named `nord`"]);
     }
 

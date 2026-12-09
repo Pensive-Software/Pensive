@@ -7,7 +7,7 @@ use settings::{AnySetting, Scope, Settings};
 
 use crate::{editor, notices, palette, project};
 
-/// The categories Pensive knows, in the rail's order, with their icons. A setting can name a
+/// The categories Tarkka knows, in the rail's order, with their icons. A setting can name a
 /// category that isn't here, and it's listed last with the gear for its icon.
 static KNOWN: [(&settings::Category, IconName); 6] = [
     (&theme::APPEARANCE, IconName::Palette),

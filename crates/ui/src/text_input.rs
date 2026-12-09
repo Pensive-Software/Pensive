@@ -551,14 +551,14 @@ mod tests {
     #[gpui::test]
     fn select_all_cut_and_paste_go_through_the_clipboard(cx: &mut TestAppContext) {
         let (input, cx) = input_window(cx);
-        cx.simulate_input("pensive");
+        cx.simulate_input("tarkka");
         cx.simulate_keystrokes(&format!("{} {}", secondary("a"), secondary("x")));
         assert_eq!(text(&input, cx), "");
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied.as_deref(), Some("pensive"));
+        assert_eq!(copied.as_deref(), Some("tarkka"));
 
         cx.simulate_keystrokes(&format!("{} {}", secondary("v"), secondary("v")));
-        assert_eq!(text(&input, cx), "pensivepensive");
+        assert_eq!(text(&input, cx), "tarkkatarkka");
     }
 
     #[gpui::test]

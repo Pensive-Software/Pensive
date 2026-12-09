@@ -19,7 +19,7 @@ pub struct TrustDialog {
 
 impl TrustDialog {
     /// Asks about the repository at `path`, as the user would write it, such as
-    /// `~/Projects/pensive`.
+    /// `~/Projects/tarkka`.
     pub fn new(id: impl Into<ElementId>, path: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -216,7 +216,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     [
                         (
                             "With the key for Not now",
-                            TrustDialog::new("trust", "~/Projects/pensive")
+                            TrustDialog::new("trust", "~/Projects/tarkka")
                                 .not_now_keys(Some("Esc".into()))
                                 .into_any_element(),
                         ),

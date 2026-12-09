@@ -7,7 +7,7 @@ use gpui::{
 use mock::Mock;
 use model::{
     FileKey, Source,
-    fixtures::{self, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE},
+    fixtures::{self, FakeLanguageServers, LANGUAGE_SAMPLE, SYNTAX_SAMPLE, TARKKA_ROOT},
 };
 use settings::Scope;
 use theme::{ActiveTheme, Theme, dp};
@@ -21,12 +21,12 @@ pub(crate) fn mocks() -> Vec<Mock> {
         })
         .size(760., 390.),
         Mock::new("editor", "syntax_changes_light", |window, cx| {
-            cx.set_global(Theme::pensive_light());
+            cx.set_global(Theme::tarkka_light());
             editor(Mode::Changes, Source::Uncommitted, window, cx)
         })
         .size(760., 390.),
         Mock::new("editor", "syntax_changes_paper", |window, cx| {
-            cx.set_global(Theme::pensive_paper());
+            cx.set_global(Theme::tarkka_paper());
             editor(Mode::Changes, Source::Uncommitted, window, cx)
         })
         .size(760., 390.),
@@ -45,7 +45,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
         .size(760., 620.),
         // The server's colors over tree-sitter's, in a theme that gives parameters their own.
         Mock::new("editor", "language_colors_paper", |window, cx| {
-            cx.set_global(Theme::pensive_paper());
+            cx.set_global(Theme::tarkka_paper());
             language(Mode::File, None, window, cx)
         })
         .size(760., 620.),
@@ -118,7 +118,7 @@ fn open(
         path: path.into(),
     };
     let open = projects.update(cx, |projects, cx| {
-        projects.open_document(PENSIVE_ROOT.into(), key.clone(), cx)
+        projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
     });
     let editor = cx.new(|cx| {
         cx.spawn_in(window, async move |editor, cx| {
@@ -127,7 +127,7 @@ fn open(
                 .update_in(cx, |editor: &mut Editor, window, cx| {
                     let document = projects
                         .read(cx)
-                        .document(Path::new(PENSIVE_ROOT), &key)
+                        .document(Path::new(TARKKA_ROOT), &key)
                         .cloned();
                     editor.set_mode(mode, cx);
                     editor.set_document(document.clone(), cx);

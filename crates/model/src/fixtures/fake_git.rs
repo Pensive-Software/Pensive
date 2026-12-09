@@ -26,25 +26,25 @@ use crate::{
 use worktree::git_order;
 pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
 
-/// The pensive sample's `.pensive/project.toml`. The other samples have none.
+/// The tarkka sample's `.tarkka/project.toml`. The other samples have none.
 pub(crate) const SAMPLE_PROJECT_FILE: &str = r#"[[run]]
-name = "pensive"
+name = "tarkka"
 command = "cargo run"
 
 [[run]]
 name = "demo"
-command = "cargo run -p pensive --features demo -- --size 1280x800"
+command = "cargo run -p tarkka --features demo -- --size 1280x800"
 
 [[run]]
 name = "mocks"
 command = "cargo mocks"
 "#;
 
-pub(super) const SAMPLE_THEME_FILE: &str = ".pensive/themes/team-dusk.toml";
+pub(super) const SAMPLE_THEME_FILE: &str = ".tarkka/themes/team-dusk.toml";
 
-/// A theme the pensive sample shares, in `SAMPLE_THEME_FILE`.
+/// A theme the tarkka sample shares, in `SAMPLE_THEME_FILE`.
 pub const SAMPLE_PROJECT_THEME: &str = r##"# The team's theme, shared in the repository.
-extends = "pensive-dark"
+extends = "tarkka-dark"
 
 [palette]
 gray_1 = "#11131a"
@@ -202,7 +202,7 @@ impl FakeGit {
                  error: could not write index"
             ),
             RefusedWrite::TrustKey => bail!(
-                "`git config --local pensive.trust` failed in {worktree}: \
+                "`git config --local tarkka.trust` failed in {worktree}: \
                  error: could not lock config file .git/config: Read-only file system"
             ),
         }
@@ -929,11 +929,11 @@ mod tests {
     use super::*;
     use crate::{
         FileStatus, PROJECT_FILE, PROJECT_THEMES,
-        fixtures::{LANGUAGE_SAMPLE, PENSIVE_ROOT, SYNTAX_SAMPLE, contract, repositories},
+        fixtures::{LANGUAGE_SAMPLE, SYNTAX_SAMPLE, TARKKA_ROOT, contract, repositories},
     };
 
     const HARBOR_ROOT: &str = "~/code/harbor";
-    const PENSIVE_LINKED: &str = "~/Projects/pensive-wt/gutter-icons";
+    const TARKKA_LINKED: &str = "~/Projects/tarkka-wt/gutter-icons";
 
     fn roots() -> Vec<PathBuf> {
         repositories()
@@ -944,7 +944,7 @@ mod tests {
 
     #[test]
     fn keeps_the_git_contract() {
-        contract::git(&FakeGit::default(), Path::new(PENSIVE_ROOT));
+        contract::git(&FakeGit::default(), Path::new(TARKKA_ROOT));
     }
 
     /// The contract's reads on the sample the Merge mocks are drawn from: a conflicted file, a
@@ -1029,7 +1029,7 @@ mod tests {
         }
     }
 
-    /// Every path Pensive reads in `worktree`'s sample: each changed file at both its paths, the
+    /// Every path Tarkka reads in `worktree`'s sample: each changed file at both its paths, the
     /// project file and the editor samples.
     fn paths_read(git: &FakeGit, worktree: &Path) -> Vec<PathBuf> {
         let changes = git
@@ -1045,7 +1045,7 @@ mod tests {
     #[test]
     fn a_stash_pops_into_a_linked_worktree() {
         let git = FakeGit::default();
-        let (main, linked) = (Path::new(PENSIVE_ROOT), Path::new(PENSIVE_LINKED));
+        let (main, linked) = (Path::new(TARKKA_ROOT), Path::new(TARKKA_LINKED));
         let paths = |worktree| -> Vec<PathBuf> {
             let changes = git.changes(worktree, Trust::Trusted, 0, None).unwrap();
             changes

@@ -1,4 +1,4 @@
-//! The frame around a window whose decorations Pensive draws: a shadow, rounded corners and
+//! The frame around a window whose decorations Tarkka draws: a shadow, rounded corners and
 //! edges that resize the window. Adapted from GPUI's `examples/window_shadow.rs` (Apache-2.0, in
 //! this crate's `LICENSE-APACHE`) at the Zed tag pinned in the root `Cargo.toml`.
 //!
@@ -18,7 +18,7 @@ use theme::ActiveTheme;
 const SHADOW: Pixels = px(10.);
 const ROUNDING: Pixels = px(10.);
 
-/// Whether Pensive draws minimize, maximize and close in the title bar. macOS keeps its own,
+/// Whether Tarkka draws minimize, maximize and close in the title bar. macOS keeps its own,
 /// and so does a Linux compositor that decorates the window itself.
 pub(crate) fn draws_window_controls(window: &Window) -> bool {
     if cfg!(target_os = "macos") {

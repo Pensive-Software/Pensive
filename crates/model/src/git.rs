@@ -229,7 +229,7 @@ pub struct Repository {
     /// The branches fetched from remotes.
     pub remote_branches: Vec<RemoteBranch>,
     pub identity: Identity,
-    /// The key Pensive keeps in the repository's own Git config once the user trusts it, kept
+    /// The key Tarkka keeps in the repository's own Git config once the user trusts it, kept
     /// apart from the identity since trust never follows that. A clone never copies Git config,
     /// so another repository put at the same path has none.
     pub trust_key: Option<String>,
@@ -291,7 +291,7 @@ impl Repository {
 /// What tells a repository apart wherever it's cloned or moved, to find its settings by.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Identity {
-    /// The id Pensive keeps in the repository's own Git config, once it has given it one.
+    /// The id Tarkka keeps in the repository's own Git config, once it has given it one.
     pub id: Option<String>,
     /// The commits its history starts from. Empty before the first commit, and in a shallow
     /// clone, whose oldest commit isn't where the history starts.
@@ -325,18 +325,18 @@ mod tests {
     #[test]
     fn a_remote_reads_the_same_however_it_was_cloned() {
         for url in [
-            "https://github.com/Pensive-Software/Pensive.git",
-            "https://user@GitHub.com:443/Pensive-Software/Pensive/",
-            "git@github.com:Pensive-Software/Pensive.git",
-            "ssh://git@github.com/Pensive-Software/Pensive",
+            "https://github.com/Pensive-Software/Tarkka.git",
+            "https://user@GitHub.com:443/Pensive-Software/Tarkka/",
+            "git@github.com:Pensive-Software/Tarkka.git",
+            "ssh://git@github.com/Pensive-Software/Tarkka",
         ] {
             assert_eq!(
                 remote_key(url),
-                "github.com/Pensive-Software/Pensive",
+                "github.com/Pensive-Software/Tarkka",
                 "{url}"
             );
         }
-        assert_eq!(remote_key("/srv/git/pensive.git"), "/srv/git/pensive");
+        assert_eq!(remote_key("/srv/git/tarkka.git"), "/srv/git/tarkka");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The projects Pensive knows about, with their worktrees and branches.
+//! The projects Tarkka knows about, with their worktrees and branches.
 
 mod changes;
 mod create;
@@ -34,12 +34,12 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProjectId(pub usize);
 
-/// A repository Pensive has opened.
+/// A repository Tarkka has opened.
 #[derive(Clone, Debug)]
 pub struct Project {
     pub id: ProjectId,
     pub name: SharedString,
-    /// When Pensive last opened it.
+    /// When Tarkka last opened it.
     pub last_opened: SystemTime,
     pub repository: Repository,
 }
@@ -147,9 +147,9 @@ pub enum ProjectsEvent {
 impl EventEmitter<ProjectsEvent> for Projects {}
 
 /// Where a repository shares its themes, which only apply in that project.
-pub const PROJECT_THEMES: &str = ".pensive/themes";
+pub const PROJECT_THEMES: &str = ".tarkka/themes";
 
-/// What Pensive has read and the user has chosen for one project.
+/// What Tarkka has read and the user has chosen for one project.
 #[derive(Default)]
 struct ProjectState {
     run_configs: Vec<RunConfig>,
@@ -163,7 +163,7 @@ struct ProjectState {
     fetching: Option<Shared<Task<bool>>>,
 }
 
-/// What Pensive has read and opened in one worktree.
+/// What Tarkka has read and opened in one worktree.
 #[derive(Default)]
 struct WorktreeState {
     /// None until a read starts.
@@ -292,7 +292,7 @@ impl Projects {
         id
     }
 
-    /// Reads again what Git may have changed outside Pensive, as a commit or checkout in a
+    /// Reads again what Git may have changed outside Tarkka, as a commit or checkout in a
     /// terminal does: the project's worktrees, branches and themes, and the changes and files of
     /// the worktree at `worktree`, with its open uncommitted files. Each failure is reported.
     pub fn refresh(&mut self, project: ProjectId, worktree: PathBuf, cx: &mut Context<Self>) {
@@ -454,7 +454,7 @@ impl Projects {
             .map_or(&[], |state| state.run_configs.as_slice())
     }
 
-    /// Reads the run configurations in the project's `.pensive/project.toml` off the UI thread.
+    /// Reads the run configurations in the project's `.tarkka/project.toml` off the UI thread.
     /// A project without the file has none, and a file that doesn't parse posts a notice.
     pub fn read_run_configs(
         &mut self,
@@ -689,7 +689,7 @@ mod tests {
     #[gpui::test]
     async fn refresh_reads_the_repository_but_leaves_when_it_was_opened(cx: &mut TestAppContext) {
         let projects = cx.new(|_| Projects::new(Arc::new(FakeGit::default())));
-        let root = PathBuf::from(fixtures::PENSIVE_ROOT);
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
         let opened = SystemTime::UNIX_EPOCH;
         // As it was before a branch was checked out in a terminal.
         let before = Repository {
@@ -715,7 +715,7 @@ mod tests {
         let projects = cx.new(|_| fixtures::projects());
         let mut add = |name: &str| {
             projects.update(cx, |projects, cx| {
-                projects.add_theme(fixtures::PENSIVE, name.into(), "# new".into(), cx)
+                projects.add_theme(fixtures::TARKKA, name.into(), "# new".into(), cx)
             })
         };
         assert!(add("new").await.is_ok());

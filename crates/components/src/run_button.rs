@@ -332,10 +332,10 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
 
     fn choices() -> Vec<RunChoice> {
         [
-            ("pensive", "cargo run"),
+            ("tarkka", "cargo run"),
             (
                 "demo",
-                "cargo run -p pensive --features demo -- --size 1280x800",
+                "cargo run -p tarkka --features demo -- --size 1280x800",
             ),
             ("mocks", "cargo mocks"),
         ]

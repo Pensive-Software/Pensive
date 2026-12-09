@@ -1,4 +1,4 @@
-//! The projects Pensive remembers between launches, and the backend that keeps them.
+//! The projects Tarkka remembers between launches, and the backend that keeps them.
 
 use std::{fmt::Debug, path::PathBuf, time::SystemTime};
 

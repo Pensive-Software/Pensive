@@ -5,7 +5,7 @@ use gpui::{AnyElement, App, Context, Div, Stateful, Window};
 #[cfg(feature = "mocks")]
 use gpui::{Entity, Focusable, prelude::*};
 
-use super::Pensive;
+use super::Tarkka;
 #[cfg(feature = "mocks")]
 use crate::{
     mock_browser::{MockBrowser, MockBrowserEvent, MockMode, ViewMocks},
@@ -13,7 +13,7 @@ use crate::{
 };
 
 #[cfg(feature = "mocks")]
-impl Pensive {
+impl Tarkka {
     /// Ctrl Shift M: the browser from anywhere, closing the palette, back to it from a mock, or
     /// out of it.
     pub(crate) fn view_mocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -95,9 +95,9 @@ impl Pensive {
 
     /// `root` answering Ctrl Shift M, which a window shown inside a mock leaves to the real one.
     pub(super) fn on_view_mocks(root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
-        root.on_action(cx.listener(|pensive, _: &ViewMocks, window, cx| {
-            if pensive.is_window_root(window, cx) {
-                pensive.view_mocks(window, cx)
+        root.on_action(cx.listener(|tarkka, _: &ViewMocks, window, cx| {
+            if tarkka.is_window_root(window, cx) {
+                tarkka.view_mocks(window, cx)
             } else {
                 cx.propagate()
             }
@@ -106,7 +106,7 @@ impl Pensive {
 }
 
 #[cfg(not(feature = "mocks"))]
-impl Pensive {
+impl Tarkka {
     pub(super) fn leave_mocks(&mut self, _: &mut Context<Self>) {}
 
     pub(super) fn in_mocks(&self) -> bool {

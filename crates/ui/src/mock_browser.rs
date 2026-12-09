@@ -609,30 +609,30 @@ impl MockMode {
 }
 
 pub(crate) fn mocks() -> Vec<Mock> {
-    use model::fixtures::PENSIVE;
+    use model::fixtures::TARKKA;
 
-    use crate::{mock_window, root::Pensive};
+    use crate::{mock_window, root::Tarkka};
 
-    /// The pensive project's window after Ctrl Shift M, set up by `setup`.
+    /// The tarkka project's window after Ctrl Shift M, set up by `setup`.
     fn browsing(
-        setup: fn(&mut Pensive, &mut Window, &mut Context<Pensive>),
+        setup: fn(&mut Tarkka, &mut Window, &mut Context<Tarkka>),
         window: &mut Window,
         cx: &mut App,
     ) -> AnyView {
-        let pensive = mock_window::pensive(Some(PENSIVE), window, cx);
-        pensive.update(cx, |pensive, cx| {
-            pensive.view_mocks(window, cx);
-            setup(pensive, window, cx);
+        let tarkka = mock_window::tarkka(Some(TARKKA), window, cx);
+        tarkka.update(cx, |tarkka, cx| {
+            tarkka.view_mocks(window, cx);
+            setup(tarkka, window, cx);
         });
-        pensive.into()
+        tarkka.into()
     }
 
     fn browser(
-        pensive: &Pensive,
+        tarkka: &Tarkka,
         cx: &mut App,
         update: impl FnOnce(&mut MockBrowser, &mut Context<MockBrowser>),
     ) {
-        if let Some(browser) = pensive.mock_browser() {
+        if let Some(browser) = tarkka.mock_browser() {
             browser.update(cx, update);
         }
     }
@@ -640,8 +640,8 @@ pub(crate) fn mocks() -> Vec<Mock> {
     vec![
         mock_window::fixed("mock_browser", "browsing", |window, cx| {
             browsing(
-                |pensive, _, cx| {
-                    browser(pensive, cx, |browser, cx| {
+                |tarkka, _, cx| {
+                    browser(tarkka, cx, |browser, cx| {
                         browser.select_subject("project", cx)
                     })
                 },
@@ -651,21 +651,19 @@ pub(crate) fn mocks() -> Vec<Mock> {
         }),
         mock_window::fixed("mock_browser", "filtered", |window, cx| {
             browsing(
-                |pensive, _, cx| {
-                    browser(pensive, cx, |browser, cx| browser.set_filter("staged", cx))
-                },
+                |tarkka, _, cx| browser(tarkka, cx, |browser, cx| browser.set_filter("staged", cx)),
                 window,
                 cx,
             )
         }),
         mock_window::fixed("mock_browser", "component_open", |window, cx| {
             browsing(
-                |pensive, window, cx| {
+                |tarkka, window, cx| {
                     let tooltip = components::mocks()
                         .into_iter()
                         .find(|mock| mock.subject == "tooltip");
                     if let Some(tooltip) = tooltip {
-                        pensive.open_mock(tooltip, true, window, cx);
+                        tarkka.open_mock(tooltip, true, window, cx);
                     }
                 },
                 window,

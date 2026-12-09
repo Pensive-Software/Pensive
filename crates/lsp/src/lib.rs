@@ -65,12 +65,12 @@ impl LanguageServerBackend for LanguageServers {
             .collect()
     }
 
-    /// Installing can wait minutes for a download or another Pensive's install, so it runs on a
+    /// Installing can wait minutes for a download or another Tarkka's install, so it runs on a
     /// thread of its own rather than holding one other work needs.
     fn start(&self, worktree: &Path, provider: &str) -> Starting {
         let Some(kind) = ServerKind::named(provider) else {
             return future::ready(Err(anyhow!(
-                "Pensive doesn't know a language server called {provider}"
+                "Tarkka doesn't know a language server called {provider}"
             )))
             .boxed();
         };

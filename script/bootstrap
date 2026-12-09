@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs everything needed to build Pensive on Debian or Ubuntu.
+# Installs everything needed to build Tarkka on Debian or Ubuntu.
 set -euo pipefail
 
 packages=(build-essential libfontconfig-dev libxkbcommon-x11-dev mesa-vulkan-drivers)

@@ -3,7 +3,7 @@ use std::ops::Range;
 use text::{InvalidOffset, TextSnapshot};
 
 /// Theme-independent roles shared by syntax and semantic providers.
-/// Source coordinates follow Pensive's UTF-8 byte contract.
+/// Source coordinates follow Tarkka's UTF-8 byte contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenRole {
     Keyword,

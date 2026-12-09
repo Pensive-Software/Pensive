@@ -1,4 +1,4 @@
-//! How Pensive starts `git`: the one it found, in a clean environment, with no terminal prompts
+//! How Tarkka starts `git`: the one it found, in a clean environment, with no terminal prompts
 //! and no console window. In a repository that isn't trusted, it runs nothing the repository's config
 //! names.
 

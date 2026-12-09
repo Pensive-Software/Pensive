@@ -9,7 +9,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let rc = format!("{RESOURCES}/pensive.rc");
+    let rc = format!("{RESOURCES}/tarkka.rc");
     match embed_resource::compile(rc, ParamsIncludeDirs([RESOURCES])) {
         CompilationResult::Ok => {}
         problem => panic!("couldn't embed the window icon: {problem}"),

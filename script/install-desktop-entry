@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Installs Pensive's desktop entry and icon for the current user on Linux.
+# Installs Tarkka's desktop entry and icon for the current user on Linux.
 # Wayland compositors find a window's icon through the desktop entry named after its app id,
-# so the file must stay `pensive.desktop` while `window_options` sets the app id to `pensive`.
+# so the file must stay `tarkka.desktop` while `window_options` sets the app id to `tarkka`.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 data_home=${XDG_DATA_HOME:-$HOME/.local/share}
 
-install -Dm644 crates/pensive/resources/linux/pensive.desktop "$data_home/applications/pensive.desktop"
-install -Dm644 assets/icon.svg "$data_home/icons/hicolor/scalable/apps/pensive.svg"
+install -Dm644 crates/tarkka/resources/linux/tarkka.desktop "$data_home/applications/tarkka.desktop"
+install -Dm644 assets/icon.svg "$data_home/icons/hicolor/scalable/apps/tarkka.svg"
 
-echo "Installed into $data_home. Windows opened from now on show the Pensive icon."
+echo "Installed into $data_home. Windows opened from now on show the Tarkka icon."

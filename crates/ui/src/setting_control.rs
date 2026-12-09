@@ -196,7 +196,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Row);
         cx.simulate_click(point(px(20.), px(10.)), Modifiers::none());
         assert!(cx.did_prompt_for_paths());
-        let folder = PathBuf::from("/caches/pensive");
+        let folder = PathBuf::from("/caches/tarkka");
         cx.simulate_path_prompt_response({
             let folder = folder.clone();
             move |_| Some(vec![folder])

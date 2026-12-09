@@ -394,13 +394,13 @@ fn hover(text: &str, offset: usize) -> Option<Hover> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{PENSIVE_ROOT, contract};
+    use crate::fixtures::{TARKKA_ROOT, contract};
 
     #[test]
     fn keeps_the_contract() {
         contract::language_server(
             &FakeLanguageServers,
-            Path::new(PENSIVE_ROOT),
+            Path::new(TARKKA_ROOT),
             FAKE_SERVER,
             Path::new("src/main.rs"),
             (SAMPLE, &SAMPLE.replace("Hi", "Hello")),

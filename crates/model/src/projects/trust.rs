@@ -1,8 +1,8 @@
-//! Which repositories Pensive may run code from, as `trusted.toml` in the config folder lists
+//! Which repositories Tarkka may run code from, as `trusted.toml` in the config folder lists
 //! them. Language servers start only in a trusted repository, since one like rust-analyzer runs
 //! the repository's build scripts and macros.
 //!
-//! A repository is trusted by the path of its root, and by a key Pensive keeps in its own Git
+//! A repository is trusted by the path of its root, and by a key Tarkka keeps in its own Git
 //! config when the user trusts it. Project settings follow a repository by its id, first commit or
 //! remote, but a fork or a copied folder can match those, so trust never does. A clone never
 //! copies Git config, so another repository put where a trusted one was has no key and is asked
@@ -21,21 +21,21 @@ use sha2::{Digest, Sha256};
 use super::{ProjectId, Projects, ProjectsEvent};
 use crate::{Failure, GitBackend, Repository};
 
-/// What Pensive may run from a repository, and whether it may change it.
+/// What Tarkka may run from a repository, and whether it may change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trust {
     /// The user trusts it, so its language servers start and Git runs as it's set up to.
     Trusted,
-    /// Pensive only reads it, and Git runs nothing its config names.
+    /// Tarkka only reads it, and Git runs nothing its config names.
     Restricted,
 }
 
 impl Trust {
-    /// Fails for a restricted repository, which Pensive doesn't change.
+    /// Fails for a restricted repository, which Tarkka doesn't change.
     pub fn allow_write(self) -> Result<()> {
         match self {
             Self::Trusted => Ok(()),
-            Self::Restricted => bail!("the repository isn't trusted, so Pensive only reads it"),
+            Self::Restricted => bail!("the repository isn't trusted, so Tarkka only reads it"),
         }
     }
 }
@@ -48,7 +48,7 @@ pub struct TrustedRepositories {
     roots: BTreeMap<PathBuf, Option<String>>,
 }
 
-/// An older Pensive reads `repositories` alone and trusts by path, as it did before keys.
+/// An older Tarkka reads `repositories` alone and trusts by path, as it did before keys.
 #[derive(Deserialize)]
 struct TrustedFile {
     #[serde(default)]
@@ -88,7 +88,7 @@ impl TrustedRepositories {
     pub fn to_text(&self) -> String {
         let quoted = |text: &str| toml::Value::String(text.to_string()).to_string();
         let mut text = String::from(
-            "# The repositories Pensive may run code from, by the path of each one's root.\n\
+            "# The repositories Tarkka may run code from, by the path of each one's root.\n\
              repositories = [\n",
         );
         for root in self.roots.keys() {
@@ -301,8 +301,8 @@ mod tests {
     use crate::{
         FileChange, FileKey, Source,
         fixtures::{
-            self, FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, PENSIVE,
-            PENSIVE_ROOT, RefusedWrite,
+            self, FAKE_SERVER, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, RefusedWrite, TARKKA,
+            TARKKA_ROOT,
         },
     };
 
@@ -328,21 +328,21 @@ mod tests {
 
     #[test]
     fn a_root_listed_before_keys_trusts_nothing() {
-        let old = TrustedRepositories::parse("repositories = [\"~/Projects/pensive\"]").unwrap();
+        let old = TrustedRepositories::parse("repositories = [\"~/Projects/tarkka\"]").unwrap();
         let mut projects = fixtures::projects();
         projects.insert_trusted(old.clone());
-        assert_eq!(projects.trusts(PENSIVE), Some(false));
+        assert_eq!(projects.trusts(TARKKA), Some(false));
         assert_eq!(TrustedRepositories::parse(&old.to_text()).unwrap(), old);
     }
 
     #[test]
-    fn an_older_pensive_still_finds_every_root() {
+    fn an_older_tarkka_still_finds_every_root() {
         let text = TrustedRepositories::new([("/code/a", "a key")]).to_text();
         let table: toml::Table = text.parse().unwrap();
         assert_eq!(table["repositories"], toml::Value::from(vec!["/code/a"]));
     }
 
-    /// The pensive sample opened on `git` with the fake server, and the sample Rust file open in
+    /// The tarkka sample opened on `git` with the fake server, and the sample Rust file open in
     /// its root.
     async fn open_sample(
         git: Arc<FakeGit>,
@@ -355,7 +355,7 @@ mod tests {
             projects.set_language_servers(Arc::new(FakeLanguageServers), cx);
             projects
         });
-        let open = projects.update(cx, |projects, cx| projects.open(PENSIVE_ROOT.into(), cx));
+        let open = projects.update(cx, |projects, cx| projects.open(TARKKA_ROOT.into(), cx));
         open.await.unwrap();
         let key = FileKey {
             source: Source::Uncommitted,
@@ -363,14 +363,14 @@ mod tests {
         };
         projects
             .update(cx, |projects, cx| {
-                projects.open_document(PENSIVE_ROOT.into(), key.clone(), cx)
+                projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
             })
             .await
             .unwrap();
         cx.run_until_parked();
         let document = projects.read_with(cx, |projects, _| {
             projects
-                .document(Path::new(PENSIVE_ROOT), &key)
+                .document(Path::new(TARKKA_ROOT), &key)
                 .unwrap()
                 .clone()
         });
@@ -387,10 +387,10 @@ mod tests {
             open_sample(Arc::default(), TrustedRepositories::default(), cx).await;
         assert_eq!(server(&document, cx), None);
         projects.read_with(cx, |projects, _| {
-            assert_eq!(projects.trusts(PENSIVE), Some(false))
+            assert_eq!(projects.trusts(TARKKA), Some(false))
         });
 
-        let trust = projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, true, cx));
+        let trust = projects.update(cx, |projects, cx| projects.set_trust(TARKKA, true, cx));
         trust.await.unwrap();
         cx.run_until_parked();
         assert_eq!(server(&document, cx).as_deref(), Some(FAKE_SERVER));
@@ -400,10 +400,10 @@ mod tests {
     async fn another_repository_where_a_trusted_one_was_isnt_trusted(cx: &mut TestAppContext) {
         // The sample was trusted, then deleted, and something else cloned in its place.
         let git = Arc::new(FakeGit::default());
-        git.replace(Path::new(PENSIVE_ROOT));
+        git.replace(Path::new(TARKKA_ROOT));
         let (projects, document) = open_sample(git, fixtures::trusted(), cx).await;
         projects.read_with(cx, |projects, _| {
-            assert_eq!(projects.trusts(PENSIVE), Some(false))
+            assert_eq!(projects.trusts(TARKKA), Some(false))
         });
         assert_eq!(server(&document, cx), None);
     }
@@ -414,30 +414,30 @@ mod tests {
         let (projects, document) = open_sample(git.clone(), fixtures::trusted(), cx).await;
         assert_eq!(server(&document, cx).as_deref(), Some(FAKE_SERVER));
 
-        git.replace(Path::new(PENSIVE_ROOT));
+        git.replace(Path::new(TARKKA_ROOT));
         projects.update(cx, |projects, cx| {
-            projects.refresh(PENSIVE, PENSIVE_ROOT.into(), cx)
+            projects.refresh(TARKKA, TARKKA_ROOT.into(), cx)
         });
         cx.run_until_parked();
         projects.read_with(cx, |projects, _| {
-            assert_eq!(projects.trusts(PENSIVE), Some(false))
+            assert_eq!(projects.trusts(TARKKA), Some(false))
         });
         assert_eq!(server(&document, cx), None);
-        let read_with = git.read_with(Path::new(PENSIVE_ROOT), None);
+        let read_with = git.read_with(Path::new(TARKKA_ROOT), None);
         assert_eq!(read_with, Some(Trust::Restricted));
     }
 
     #[gpui::test]
     async fn a_key_that_cant_be_kept_leaves_the_repository_restricted(cx: &mut TestAppContext) {
         let git = Arc::new(FakeGit::default());
-        git.replace(Path::new(PENSIVE_ROOT));
+        git.replace(Path::new(TARKKA_ROOT));
         git.refuse_writes(Some(RefusedWrite::TrustKey));
         let (projects, document) = open_sample(git, TrustedRepositories::default(), cx).await;
-        let trust = projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, true, cx));
+        let trust = projects.update(cx, |projects, cx| projects.set_trust(TARKKA, true, cx));
         assert!(trust.await.is_err());
         cx.run_until_parked();
         projects.read_with(cx, |projects, _| {
-            assert_eq!(projects.trusts(PENSIVE), Some(false));
+            assert_eq!(projects.trusts(TARKKA), Some(false));
             assert_eq!(
                 projects.trusted_repositories(),
                 Some(&TrustedRepositories::default())
@@ -450,9 +450,9 @@ mod tests {
     async fn a_repository_stays_trusted_after_a_restart(cx: &mut TestAppContext) {
         // Without a key yet, as a repository the user hasn't trusted has.
         let git = Arc::new(FakeGit::default());
-        git.replace(Path::new(PENSIVE_ROOT));
+        git.replace(Path::new(TARKKA_ROOT));
         let (projects, _) = open_sample(git.clone(), TrustedRepositories::default(), cx).await;
-        let trust = projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, true, cx));
+        let trust = projects.update(cx, |projects, cx| projects.set_trust(TARKKA, true, cx));
         trust.await.unwrap();
         let saved = projects.read_with(cx, |projects, _| {
             projects.trusted_repositories().unwrap().to_text()
@@ -461,7 +461,7 @@ mod tests {
         let restarted = TrustedRepositories::parse(&saved).unwrap();
         let (projects, document) = open_sample(git, restarted, cx).await;
         projects.read_with(cx, |projects, _| {
-            assert_eq!(projects.trusts(PENSIVE), Some(true))
+            assert_eq!(projects.trusts(TARKKA), Some(true))
         });
         assert_eq!(server(&document, cx).as_deref(), Some(FAKE_SERVER));
     }
@@ -471,7 +471,7 @@ mod tests {
         let (projects, document) = open_sample(Arc::default(), fixtures::trusted(), cx).await;
         assert_eq!(server(&document, cx).as_deref(), Some(FAKE_SERVER));
 
-        let trust = projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, false, cx));
+        let trust = projects.update(cx, |projects, cx| projects.set_trust(TARKKA, false, cx));
         trust.await.unwrap();
         cx.run_until_parked();
         assert_eq!(server(&document, cx), None);
@@ -480,30 +480,30 @@ mod tests {
 
     #[test]
     fn nothing_is_trusted_before_the_list_is_known() {
-        let pensive = fixtures::projects()
-            .project(PENSIVE)
+        let tarkka = fixtures::projects()
+            .project(TARKKA)
             .unwrap()
             .repository
             .clone();
         let mut projects = Projects::new(Arc::new(FakeGit::default()));
-        let project = projects.add(pensive, std::time::SystemTime::UNIX_EPOCH);
+        let project = projects.add(tarkka, std::time::SystemTime::UNIX_EPOCH);
         assert_eq!(projects.trusts(project), None);
-        assert_eq!(projects.trust(Path::new(PENSIVE_ROOT)), Trust::Restricted);
+        assert_eq!(projects.trust(Path::new(TARKKA_ROOT)), Trust::Restricted);
     }
 
     #[test]
     fn every_worktree_of_a_trusted_repository_is_trusted_and_nothing_else() {
         let mut projects = fixtures::projects();
         projects.insert_trusted(TrustedRepositories::new([(
-            PENSIVE_ROOT,
-            fixtures::trust_key(PENSIVE_ROOT),
+            TARKKA_ROOT,
+            fixtures::trust_key(TARKKA_ROOT),
         )]));
-        let pensive = projects.project(PENSIVE).unwrap().repository.clone();
+        let tarkka = projects.project(TARKKA).unwrap().repository.clone();
         assert!(
-            pensive.worktrees.len() > 1,
+            tarkka.worktrees.len() > 1,
             "the sample needs a linked worktree"
         );
-        for worktree in &pensive.worktrees {
+        for worktree in &tarkka.worktrees {
             assert_eq!(
                 projects.trust(&worktree.path),
                 Trust::Trusted,
@@ -512,15 +512,15 @@ mod tests {
             );
         }
         // A copy of it elsewhere, or a folder under it that isn't a worktree, isn't trusted.
-        let elsewhere = Path::new("/elsewhere/pensive");
+        let elsewhere = Path::new("/elsewhere/tarkka");
         assert_eq!(projects.trust(elsewhere), Trust::Restricted);
-        let folder = Path::new(PENSIVE_ROOT).join("crates");
+        let folder = Path::new(TARKKA_ROOT).join("crates");
         assert_eq!(projects.trust(&folder), Trust::Restricted);
     }
 
     #[gpui::test]
     async fn an_untrusted_repository_is_read_but_never_changed(cx: &mut TestAppContext) {
-        let root = PathBuf::from(PENSIVE_ROOT);
+        let root = PathBuf::from(TARKKA_ROOT);
         let projects = cx.new(|_| {
             let mut projects = Projects::new(Arc::new(FakeGit::default()));
             projects.insert_trusted(TrustedRepositories::default());
@@ -552,13 +552,13 @@ mod tests {
 
     #[gpui::test]
     async fn what_was_read_before_trust_is_read_again_with_it(cx: &mut TestAppContext) {
-        let root = PathBuf::from(PENSIVE_ROOT);
+        let root = PathBuf::from(TARKKA_ROOT);
         let git = Arc::new(FakeGit::default());
         // Before the list is read, nothing is trusted.
-        let pensive = git.repository(&root, Trust::Restricted).unwrap();
+        let tarkka = git.repository(&root, Trust::Restricted).unwrap();
         let projects = cx.new(|_| {
             let mut projects = Projects::new(git.clone());
-            projects.add(pensive, std::time::SystemTime::UNIX_EPOCH);
+            projects.add(tarkka, std::time::SystemTime::UNIX_EPOCH);
             projects
         });
         let read = projects.update(cx, |projects, cx| projects.read_changes(root.clone(), cx));
@@ -597,7 +597,7 @@ mod tests {
         });
         // The samples are trusted already.
         let set = |trusted, cx: &mut TestAppContext| {
-            projects.update(cx, |projects, cx| projects.set_trust(PENSIVE, trusted, cx))
+            projects.update(cx, |projects, cx| projects.set_trust(TARKKA, trusted, cx))
         };
         set(true, cx).await.unwrap();
         cx.run_until_parked();

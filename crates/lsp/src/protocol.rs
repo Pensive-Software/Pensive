@@ -1,4 +1,4 @@
-//! Converts between Pensive's values and the protocol's JSON. Positions are UTF-16, the one
+//! Converts between Tarkka's values and the protocol's JSON. Positions are UTF-16, the one
 //! encoding every server supports, and convert exactly against the snapshot they were for.
 
 use std::ops::Range;
@@ -13,7 +13,7 @@ pub(crate) fn initialize(id: u64, root_uri: &str, name: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
         // Servers exit on their own once this process is gone.
         "processId": std::process::id(),
-        "clientInfo": {"name": "Pensive"},
+        "clientInfo": {"name": "Tarkka"},
         "rootUri": root_uri,
         "workspaceFolders": [{"uri": root_uri, "name": name}],
         "capabilities": {

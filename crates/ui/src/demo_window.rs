@@ -5,7 +5,7 @@ use mock::Mock;
 use model::Projects;
 
 use crate::root::{
-    Pensive,
+    Tarkka,
     window::{first_window_bounds, window_options},
 };
 
@@ -25,12 +25,12 @@ pub fn open_demo_window(
     };
     cx.open_window(window_options(bounds), |window, cx| {
         cx.new(|cx| {
-            let mut pensive = Pensive::new(projects, None, window, cx);
+            let mut tarkka = Tarkka::new(projects, None, window, cx);
             if let Some((mock, component)) = mock {
-                pensive.view_mocks(window, cx);
-                pensive.open_mock(mock, component, window, cx);
+                tarkka.view_mocks(window, cx);
+                tarkka.open_mock(mock, component, window, cx);
             }
-            pensive
+            tarkka
         })
     })
     .expect("failed to open a window");

@@ -1,4 +1,4 @@
-//! Where Pensive's windows open, and the sizes they open and shrink to.
+//! Where Tarkka's windows open, and the sizes they open and shrink to.
 
 use std::path::PathBuf;
 
@@ -9,7 +9,7 @@ use gpui::{
 };
 use model::{ProjectId, Projects};
 
-use super::Pensive;
+use super::Tarkka;
 
 /// The share of a display's usable area that a windowed window takes.
 const WINDOWED_SHARE: f32 = 0.75;
@@ -26,14 +26,14 @@ const FALLBACK_SIZE: Size<Pixels> = size(px(1280.), px(800.));
 )]
 const MIN_SIZE: Size<Pixels> = size(px(720.), px(480.));
 
-/// Opens the app's first window, on what `opening` resolves to, as [`Pensive::launching`] does.
+/// Opens the app's first window, on what `opening` resolves to, as [`Tarkka::launching`] does.
 pub fn open_window(
     projects: Entity<Projects>,
     opening: Task<Option<(ProjectId, PathBuf)>>,
     cx: &mut App,
 ) {
     cx.open_window(window_options(first_window_bounds(cx)), |window, cx| {
-        cx.new(|cx| Pensive::launching(projects, opening, window, cx))
+        cx.new(|cx| Tarkka::launching(projects, opening, window, cx))
     })
     .expect("failed to open a window");
 }
@@ -76,18 +76,18 @@ fn windowed_bounds(display: Option<DisplayId>, cx: &App) -> Bounds<Pixels> {
     Bounds::centered(display.map(|display| display.id()), size, cx)
 }
 
-/// A Pensive window that opens at `bounds`.
+/// A Tarkka window that opens at `bounds`.
 pub(crate) fn window_options(bounds: WindowBounds) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(MIN_SIZE),
         titlebar: Some(TitlebarOptions {
-            title: Some("Pensive".into()),
+            title: Some("Tarkka".into()),
             appears_transparent: true,
             traffic_light_position: Some(TitleBar::TRAFFIC_LIGHTS),
         }),
         window_decorations: Some(WindowDecorations::Client),
-        app_id: Some("pensive".into()),
+        app_id: Some("tarkka".into()),
         icon: Some(assets::app_icon()),
         ..Default::default()
     }
@@ -105,14 +105,14 @@ fn open_with(
 ) {
     cx.open_window(window_options(bounds), |window, cx| {
         cx.new(|cx| {
-            let mut pensive = Pensive::new(projects, project, window, cx);
+            let mut tarkka = Tarkka::new(projects, project, window, cx);
             if let (Some(project), Some(worktree)) = (project, worktree) {
-                pensive.show_worktree(project, worktree, window, cx);
+                tarkka.show_worktree(project, worktree, window, cx);
             }
             if settings {
-                pensive.open_settings(window, cx);
+                tarkka.open_settings(window, cx);
             }
-            pensive
+            tarkka
         })
     })
     .expect("failed to open a window");

@@ -1,12 +1,12 @@
 # Agent guide
 
-Pensive is a review-first Git client written in Rust with GPUI.
+Tarkka is a review-first Git client written in Rust with GPUI.
 
 ## Read first
 
 - [docs/glossary.md](docs/glossary.md): what view, component, mock and other terms mean here
 - [docs/architecture.md](docs/architecture.md): the crates and the rules between them
-- [docs/design.md](docs/design.md): the feel Pensive aims for
+- [docs/design.md](docs/design.md): the feel Tarkka aims for
 - [CONTRIBUTING.md](CONTRIBUTING.md): setup, and the checks CI runs
 
 ## Checking your work

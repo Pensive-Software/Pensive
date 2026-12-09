@@ -51,7 +51,7 @@ use crate::{
 };
 
 actions!(
-    pensive,
+    tarkka,
     [
         OpenPalette,
         OpenActive,
@@ -94,7 +94,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, PartialEq)]
 struct RunControl;
 
-pub struct Pensive {
+pub struct Tarkka {
     projects: Entity<Projects>,
     screen: Screen,
     palette: Entity<PaletteView>,
@@ -128,7 +128,7 @@ const LAUNCH_SPINNER: Dp = dp(32.);
 /// How long the first window's content and spinner take to fade in.
 const FADE_IN: Duration = Duration::from_millis(150);
 
-impl Pensive {
+impl Tarkka {
     /// A window on `project`, or the landing screen when it's `None`.
     pub fn new(
         projects: Entity<Projects>,
@@ -136,12 +136,12 @@ impl Pensive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut pensive = Self::blank(projects, window, cx);
+        let mut tarkka = Self::blank(projects, window, cx);
         match project {
-            None => pensive.open_palette(None, window, cx),
-            Some(project) => pensive.show_project(project, window, cx),
+            None => tarkka.open_palette(None, window, cx),
+            Some(project) => tarkka.show_project(project, window, cx),
         }
-        pensive
+        tarkka
     }
 
     /// The first window, blank until `opening` resolves and then on the worktree it names, or on
@@ -152,9 +152,9 @@ impl Pensive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut pensive = Self::blank(projects, window, cx);
-        pensive.screen = Screen::Launching(Launch::Waiting);
-        window.focus(&pensive.focus_handle, cx);
+        let mut tarkka = Self::blank(projects, window, cx);
+        tarkka.screen = Screen::Launching(Launch::Waiting);
+        window.focus(&tarkka.focus_handle, cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SLOW_LAUNCH).await;
             this.update(cx, |this, cx| {
@@ -180,7 +180,7 @@ impl Pensive {
             .ok();
         })
         .detach();
-        pensive
+        tarkka
     }
 
     /// A window that shows nothing yet.
@@ -190,8 +190,8 @@ impl Pensive {
         cx.observe(&notices, |_, _, cx| cx.notify()).detach();
         let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
         // The list of trusted repositories can arrive after the project shows.
-        cx.observe_in(&projects, window, |pensive, _, window, cx| {
-            pensive.focus_trust_dialog(window, cx)
+        cx.observe_in(&projects, window, |tarkka, _, window, cx| {
+            tarkka.focus_trust_dialog(window, cx)
         })
         .detach();
         cx.subscribe(&projects, Self::made).detach();
@@ -236,8 +236,8 @@ impl Pensive {
                 });
                 let view = cx.new(|cx| SettingsView::new(project, cx));
                 let closed =
-                    cx.subscribe_in(&view, window, |pensive, _, event, window, cx| match event {
-                        SettingsEvent::Close => pensive.close_settings(window, cx),
+                    cx.subscribe_in(&view, window, |tarkka, _, event, window, cx| match event {
+                        SettingsEvent::Close => tarkka.close_settings(window, cx),
                     });
                 let gear = cx.subscribe_in(&view, window, Self::use_gear);
                 self.settings = Some(ShownSettings {
@@ -472,9 +472,11 @@ impl Pensive {
             .bg(scrim(self.scope(), cx))
             .key_context(TRUST_PROMPT)
             .track_focus(&self.trust_focus)
-            .on_action(cx.listener(|pensive, _: &NotNow, window, cx| {
-                pensive.answer_trust(false, window, cx)
-            }))
+            .on_action(
+                cx.listener(|tarkka, _: &NotNow, window, cx| {
+                    tarkka.answer_trust(false, window, cx)
+                }),
+            )
             .child(
                 TrustDialog::new("trust-dialog", path)
                     .not_now_keys(shortcut(&NotNow, cx))
@@ -924,7 +926,7 @@ impl Pensive {
                     .typeset(density.small)
                     .text_color(theme.colors.text_faint)
                     .children(shortcut(&OpenPalette, cx).map(|keys| {
-                        format!("{keys} brings this palette back from anywhere in Pensive")
+                        format!("{keys} brings this palette back from anywhere in Tarkka")
                     })),
             )
     }
@@ -940,7 +942,7 @@ fn fade_in<E: Styled + IntoElement + 'static>(element: E, id: &'static str) -> i
 /// The palette's height. A shorter window shrinks it.
 const PALETTE_HEIGHT: Dp = dp(480.);
 
-impl Render for Pensive {
+impl Render for Tarkka {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Settings and the theme follow this window's project.
         let scope = self.scope();
@@ -992,7 +994,7 @@ impl Render for Pensive {
             .map(|project| self.trust_dialog(project, cx));
         let theme = cx.theme();
         let root = div()
-            .id("pensive")
+            .id("tarkka")
             .relative()
             .flex()
             .flex_col()
@@ -1002,26 +1004,30 @@ impl Render for Pensive {
             .bg(theme.colors.surface_app)
             .text_color(theme.colors.text)
             .font_family(theme.fonts.ui.clone())
-            .on_action(cx.listener(|pensive, _: &OpenPalette, window, cx| {
-                pensive.open_palette(None, window, cx)
+            .on_action(cx.listener(|tarkka, _: &OpenPalette, window, cx| {
+                tarkka.open_palette(None, window, cx)
             }))
-            .on_action(cx.listener(|pensive, _: &OpenActive, window, cx| {
-                pensive.open_palette(Some(Tab::Active), window, cx)
-            }))
-            .on_action(cx.listener(|pensive, _: &ClosePalette, window, cx| {
-                pensive.close_palette(window, cx)
-            }))
-            .on_action(cx.listener(|pensive, _: &OpenSettings, window, cx| {
-                pensive.open_settings(window, cx)
+            .on_action(cx.listener(|tarkka, _: &OpenActive, window, cx| {
+                tarkka.open_palette(Some(Tab::Active), window, cx)
             }))
             .on_action(
-                cx.listener(|pensive, _: &OpenFolder, window, cx| pensive.open_folder(window, cx)),
+                cx.listener(|tarkka, _: &ClosePalette, window, cx| {
+                    tarkka.close_palette(window, cx)
+                }),
             )
-            .on_action(cx.listener(|pensive, _: &ShowStashes, window, cx| {
-                pensive.open_palette_scoped(Keyword::Stash, window, cx)
+            .on_action(
+                cx.listener(|tarkka, _: &OpenSettings, window, cx| {
+                    tarkka.open_settings(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|tarkka, _: &OpenFolder, window, cx| tarkka.open_folder(window, cx)),
+            )
+            .on_action(cx.listener(|tarkka, _: &ShowStashes, window, cx| {
+                tarkka.open_palette_scoped(Keyword::Stash, window, cx)
             }))
-            .on_action(cx.listener(|pensive, _: &SwitchBranch, window, cx| {
-                pensive.open_palette_scoped(Keyword::Branch, window, cx)
+            .on_action(cx.listener(|tarkka, _: &SwitchBranch, window, cx| {
+                tarkka.open_palette_scoped(Keyword::Branch, window, cx)
             }))
             .on_action(|_: &ZoomIn, _, cx| theme::step_zoom(1, cx))
             .on_action(|_: &ZoomOut, _, cx| theme::step_zoom(-1, cx))
@@ -1035,7 +1041,7 @@ impl Render for Pensive {
                         .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|pensive, _, window, cx| pensive.close_palette(window, cx)),
+                            cx.listener(|tarkka, _, window, cx| tarkka.close_palette(window, cx)),
                         )
                         .absolute()
                         .inset_0()
@@ -1058,13 +1064,13 @@ impl Render for Pensive {
     }
 }
 
-impl Focusable for Pensive {
+impl Focusable for Tarkka {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
-impl PopoverHost for Pensive {
+impl PopoverHost for Tarkka {
     type Key = ();
 
     fn popover(&mut self) -> &mut Popover<()> {

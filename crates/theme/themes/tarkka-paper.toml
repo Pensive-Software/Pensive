@@ -1,7 +1,7 @@
-# Pensive Paper: Pensive Light in sepia, with brown ink, earthier diff colors and a muted blue,
+# Tarkka Paper: Tarkka Light in sepia, with brown ink, earthier diff colors and a muted blue,
 # for less glare in a bright room.
 
-extends = "pensive-light"
+extends = "tarkka-light"
 
 [palette]
 gray_1 = "#f3e9d2"

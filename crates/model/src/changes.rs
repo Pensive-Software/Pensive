@@ -176,7 +176,7 @@ pub struct Stash {
 #[derive(Clone, Debug)]
 pub struct Base {
     pub branch: SharedString,
-    /// Whether the project named it, rather than Pensive guessing it.
+    /// Whether the project named it, rather than Tarkka guessing it.
     pub named: bool,
 }
 
@@ -260,7 +260,7 @@ impl Changes {
         self.conflicted_count() == 0 && !self.uncommitted.is_empty()
     }
 
-    /// Whether Pensive offers to stash: Git would, and no merge is in progress for Git's stash to
+    /// Whether Tarkka offers to stash: Git would, and no merge is in progress for Git's stash to
     /// drop.
     pub fn offers_stash(&self) -> bool {
         self.can_stash() && self.in_progress.is_none()

@@ -15,7 +15,7 @@ use crate::{
 /// palette entry, or the name of another role, which it then follows. A name can take an opacity:
 ///
 /// ```toml
-/// extends = "pensive-dark"
+/// extends = "tarkka-dark"
 ///
 /// [palette]
 /// gray_10 = "#9a9a9a"
@@ -34,7 +34,7 @@ use crate::{
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ThemeFile {
-    /// The theme this one changes. `pensive-dark` when it's left out.
+    /// The theme this one changes. `tarkka-dark` when it's left out.
     pub extends: Option<SharedString>,
     pub palette: BTreeMap<SharedString, Hsla>,
     pub colors: BTreeMap<SharedString, ColorValue>,

@@ -1,6 +1,6 @@
 ---
 name: record-demo
-description: Record a flow through Pensive in the T3 preview to a video, starting from a named mock.
+description: Record a flow through Tarkka in the T3 preview to a video, starting from a named mock.
 disable-model-invocation: true
 ---
 
@@ -20,7 +20,7 @@ If any step below fails: stop the recording if it started, close the tab if you 
 ## Opening the mock
 
 1. Pick a free port with `python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'`. Your own server on its own port means a `trunk serve` already on 8765, maybe from another worktree, can't be the one you record.
-2. From the repo root, start `trunk serve --config crates/pensive/Trunk.toml --port <port> --dist "$PWD/target/demos/web"` as a background command. The separate `--dist` keeps it from overwriting the files a `web-preview` server serves. Trunk reads a relative `--dist` from `crates/pensive`, so keep it absolute.
+2. From the repo root, start `trunk serve --config crates/tarkka/Trunk.toml --port <port> --dist "$PWD/target/demos/web"` as a background command. The separate `--dist` keeps it from overwriting the files a `web-preview` server serves. Trunk reads a relative `--dist` from `crates/tarkka`, so keep it absolute.
 3. Wait for it with `curl -sf --retry 290 --retry-connrefused --retry-delay 2 --retry-max-time 590 http://127.0.0.1:<port>/ >/dev/null`, and give the shell tool a `timeout` of 600000, since a cold build takes several minutes. Then read the server's output. Trunk keeps running after a failed build and serves the last good one, or nothing, so if curl failed or the output has a build error after its last `success` line, show the error and stop.
 4. Call `preview_open` with `target: {kind: "environment-port", port: <port>, path: "/?mock=<id>"}` and `reuseExistingTab: false`. Keep the `tabId` it returns and pass it to every preview call below, so you never record or close one of the user's tabs.
 5. Call `preview_resize` with `mode: "freeform"` and the size. The tab is the app's window, so its size is the window's.

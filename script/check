@@ -22,7 +22,7 @@ step fmt cargo fmt --check
 step clippy cargo clippy --all-targets --all-features -- -D warnings
 step no-features cargo clippy --workspace -- -D warnings
 step no-mocks cargo clippy -p ui -p components --all-targets -- -D warnings
-step web cargo clippy -p pensive --target wasm32-unknown-unknown --features demo -- -D warnings
+step web cargo clippy -p tarkka --target wasm32-unknown-unknown --features demo -- -D warnings
 step test cargo test --no-fail-fast
 
 # The `+` form expands an empty array to nothing, which macOS's bash 3.2 otherwise calls unbound.

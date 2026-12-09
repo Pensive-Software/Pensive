@@ -22,7 +22,7 @@ impl Global for Loaded {}
 /// How a file named a repository, strongest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Match {
-    /// The id Pensive keeps in the repository's Git config.
+    /// The id Tarkka keeps in the repository's Git config.
     Id,
     /// A clone of it, or the same repository moved before it had an id.
     FirstCommit,
@@ -217,7 +217,7 @@ mod tests {
     }
 
     fn file(name: &str, project: &str) -> TomlFile {
-        let text = format!("theme = \"pensive-paper\"\n\n[project]\n{project}\n");
+        let text = format!("theme = \"tarkka-paper\"\n\n[project]\n{project}\n");
         TomlFile::new(name, text)
     }
 
@@ -226,12 +226,12 @@ mod tests {
         let identity = Identity {
             id: Some("7f3a".into()),
             first_commits: vec!["826ac3b".into()],
-            remotes: vec!["github.com/pensive/pensive".into()],
+            remotes: vec!["github.com/tarkka/tarkka".into()],
         };
-        let moved = repository("/home/you/code/pensive", identity);
+        let moved = repository("/home/you/code/tarkka", identity);
         let texts = [
-            file("by-path", "path = \"/home/you/code/pensive\""),
-            file("by-remote", "remote = \"github.com/pensive/pensive\""),
+            file("by-path", "path = \"/home/you/code/tarkka\""),
+            file("by-remote", "remote = \"github.com/tarkka/tarkka\""),
             file("by-commit-b", "first_commit = \"826ac3b\""),
             file("by-commit-a", "first_commit = \"826ac3b\""),
         ];
@@ -263,26 +263,23 @@ mod tests {
         };
         let clone = repository("/home/you/clone", identity);
         let (id, text) = recorded(
-            "# Mine\ntheme = \"pensive-paper\"\n\n[project]\nid = \"7f3a\"\nremote = \"github.com/pensive/pensive\"\n",
+            "# Mine\ntheme = \"tarkka-paper\"\n\n[project]\nid = \"7f3a\"\nremote = \"github.com/tarkka/tarkka\"\n",
             &clone,
         );
         assert_eq!(id, "7f3a");
         let table: toml::Table = text.parse().unwrap();
         let project = table["project"].as_table().unwrap();
         assert_eq!(project["first_commit"].as_str(), Some("826ac3b"));
-        assert_eq!(
-            project["remote"].as_str(),
-            Some("github.com/pensive/pensive")
-        );
+        assert_eq!(project["remote"].as_str(), Some("github.com/tarkka/tarkka"));
         assert_eq!(project["path"].as_str(), Some("/home/you/clone"));
-        assert!(text.contains("# Mine\ntheme = \"pensive-paper\""), "{text}");
+        assert!(text.contains("# Mine\ntheme = \"tarkka-paper\""), "{text}");
     }
 
     #[test]
     fn a_new_file_takes_the_folders_name_unless_its_taken() {
-        let repository = repository("/home/you/code/pensive", Identity::default());
-        assert_eq!(free_name(&repository, &[]), "pensive");
-        let taken = [file("pensive", ""), file("pensive-2", "")];
-        assert_eq!(free_name(&repository, &taken), "pensive-3");
+        let repository = repository("/home/you/code/tarkka", Identity::default());
+        assert_eq!(free_name(&repository, &[]), "tarkka");
+        let taken = [file("tarkka", ""), file("tarkka-2", "")];
+        assert_eq!(free_name(&repository, &taken), "tarkka-3");
     }
 }
