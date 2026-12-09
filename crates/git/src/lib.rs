@@ -809,9 +809,10 @@ mod tests {
         assert!(error.to_string().contains("was stopped"), "{error:#}");
     }
 
-    /// Why the user's fetch, pull and push wait for a background fetch: each fetch checks the
-    /// remote-tracking branches it read at the start before it moves them, so the later of two
-    /// that overlap fails when the remote has something new.
+    /// Why the user's fetch, pull and push wait for a background fetch: when two fetches that
+    /// bring in the same new commit overlap, Git fails one. A hook that holds each fetch's ref
+    /// update for a second makes them overlap on any machine, where they'd otherwise miss each
+    /// other by a fraction of a second. The later one finds the ref changed under it.
     #[cfg(unix)]
     #[test]
     fn git_fails_one_of_two_fetches_that_overlap() {
@@ -841,35 +842,21 @@ mod tests {
         ];
         repo.run(&theirs);
         repo.run(&["-C", "../other", "push", "-q"]);
-        let slow = repo.dir.path().join("slow-upload-pack");
-        fs::write(&slow, "#!/bin/sh\nsleep 1\nexec git-upload-pack \"$@\"\n").unwrap();
-        fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
-        repo.run(&[
-            "config",
-            "remote.origin.uploadpack",
-            &slow.display().to_string(),
-        ]);
+        let hook = repo.path().join(".git/hooks/reference-transaction");
+        let script = "#!/bin/sh\ncat >/dev/null\ncase \"$1\" in prepar*) sleep 1 ;; esac\n";
+        fs::write(&hook, script).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
         let path = repo.path();
-        let started = std::time::Instant::now();
-        let fetch = || {
-            let fetched = cli.fetch(&path, Trust::Trusted, Prompts::Never);
-            (fetched, started.elapsed())
-        };
+        let fetch = || cli.fetch(&path, Trust::Trusted, Prompts::Never);
         let fetches = thread::scope(|scope| {
             let first = scope.spawn(fetch);
             let second = scope.spawn(fetch);
             [first.join().unwrap(), second.join().unwrap()]
         });
-        let failed = fetches.iter().filter(|(fetched, _)| fetched.is_err());
+        let failed = fetches.iter().filter(|fetched| fetched.is_err());
         let git = cli.finder.git().unwrap();
-        assert_eq!(
-            failed.count(),
-            1,
-            "Git {} at {}: {fetches:?}",
-            git.version,
-            git.path.display()
-        );
+        assert_eq!(failed.count(), 1, "Git {}: {fetches:?}", git.version);
     }
 
     #[test]
