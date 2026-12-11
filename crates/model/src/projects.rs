@@ -1,6 +1,7 @@
 //! The projects Tarkka knows about, with their worktrees and branches.
 
 mod changes;
+mod conflicts;
 mod create;
 mod documents;
 mod language_servers;
