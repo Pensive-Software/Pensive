@@ -53,9 +53,13 @@ impl Render for Frame {
 fn text_system() -> Arc<dyn PlatformTextSystem> {
     static TEXT_SYSTEM: OnceLock<Arc<dyn PlatformTextSystem>> = OnceLock::new();
     TEXT_SYSTEM
-        .get_or_init(|| gpui_platform::current_platform(true).text_system())
+        .get_or_init(|| gpui_platform::current_platform(TEXT_PLATFORM_HEADLESS).text_system())
         .clone()
 }
+
+/// A headless Windows platform has only a text system that lays text out but never draws a glyph,
+/// so Windows takes the text system from a windowed platform. It opens no window.
+const TEXT_PLATFORM_HEADLESS: bool = !cfg!(target_os = "windows");
 
 #[cfg(not(target_os = "windows"))]
 fn headless_renderer() -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> {
