@@ -63,7 +63,9 @@ fn outdents(text: &Rope, lines: RangeInclusive<usize>) -> Vec<Edit> {
         .collect()
 }
 
-/// A line's text, the byte it starts at, and how many bytes of indentation it starts with.
+/// A line's text, the byte it starts at, and how many spaces and tabs it starts with. Other
+/// whitespace, such as a no-break space, counts as text, so any offset inside the indentation is
+/// between characters.
 struct Line {
     start: usize,
     indent: usize,
@@ -75,7 +77,7 @@ impl Line {
         let (start, text) = movement::line(text, index);
         Self {
             start,
-            indent: text.len() - text.trim_start().len(),
+            indent: text.len() - text.trim_start_matches([' ', '\t']).len(),
             text,
         }
     }
@@ -306,6 +308,22 @@ mod tests {
         assert_eq!(toggled(commented, slashes), source);
         // A marker with no space after it comes off too.
         assert_eq!(toggled("//a\n  // b", slashes), "a\n  b");
+    }
+
+    #[test]
+    fn a_marker_never_lands_inside_a_wide_space() {
+        let slashes = Comment::Line("//");
+        // The second line starts with a no-break space, which is two bytes.
+        let source = " one();\n\u{a0}two();\n\u{3000}\u{3000}three();";
+        let commented = "//  one();\n// \u{a0}two();\n// \u{3000}\u{3000}three();";
+        assert_eq!(toggled(source, slashes), commented);
+        assert_eq!(toggled(commented, slashes), source);
+
+        let html = Comment::Block("<!--", "-->");
+        let source = "\u{a0}<p>\n  </p>\u{a0}";
+        let commented = "<!-- \u{a0}<p>\n  </p> -->\u{a0}";
+        assert_eq!(toggled(source, html), commented);
+        assert_eq!(toggled(commented, html), source);
     }
 
     #[test]
