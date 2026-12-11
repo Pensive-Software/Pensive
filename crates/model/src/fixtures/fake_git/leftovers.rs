@@ -76,8 +76,9 @@ impl Leftover {
             path: Path::new("~/code/harbor-wt").join(self.folder),
             branch: self.branch.map(Into::into),
             last_change: as_of() - Duration::from_secs(self.changed),
-            // `FakeGit` counts them when it reads the repository.
+            // `FakeGit` counts both when it reads the repository.
             uncommitted: 0,
+            commits_only_here: 0,
         }
     }
 

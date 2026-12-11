@@ -284,6 +284,11 @@ fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktr
     Ok(listed
         .into_iter()
         .map(|worktree| {
+            let detached = worktree.head.as_ref().filter(|_| worktree.branch.is_none());
+            // Counted as none when Git can't say, as a worktree's uncommitted files are.
+            let commits_only_here = detached
+                .and_then(|head| removal::commits_only_at(git, head).ok())
+                .unwrap_or(0);
             let committed = worktree
                 .head
                 .and_then(|head| commit_times.get(&head).copied());
@@ -297,6 +302,7 @@ fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktr
                 branch: worktree.branch.map(Into::into),
                 last_change: committed.max(changed).unwrap_or(SystemTime::UNIX_EPOCH),
                 uncommitted,
+                commits_only_here,
             }
         })
         .collect())
@@ -1451,6 +1457,8 @@ mod tests {
         repo.run(&["rm", "-q", "deleted_in_commit.rs"]);
         repo.commit_all("delete");
         repo.run(&["worktree", "add", "-q", "-b", "feat", "../linked"]);
+        // Named to be listed after `linked`, which the contract takes as the second worktree.
+        repo.run(&["worktree", "add", "-q", "--detach", "../probe"]);
         repo.run(&["init", "-q", "--bare", "../remote.git"]);
         repo.run(&["remote", "add", "origin", "../remote.git"]);
         repo.write("modified.rs", "a\nB\n");

@@ -123,8 +123,9 @@ pub trait GitBackend: Send + Sync + Debug {
     ) -> Result<PathBuf>;
 
     /// Deletes the linked worktree at `folder`, with the files in it, run from the worktree at
-    /// `worktree`. Git refuses one with uncommitted changes or untracked files unless `loss`
-    /// accepts losing them, and always refuses the main worktree.
+    /// `worktree`. One with uncommitted changes or untracked files is refused, and so is one on a
+    /// detached head with commits no branch or tag has, unless `loss` accepts losing them. The
+    /// main worktree is always refused.
     fn remove_worktree(
         &self,
         worktree: &Path,
@@ -374,6 +375,7 @@ mod tests {
             branch: None,
             last_change: std::time::SystemTime::UNIX_EPOCH,
             uncommitted: 0,
+            commits_only_here: 0,
         };
         let repository = Repository {
             root: "/code/app".into(),

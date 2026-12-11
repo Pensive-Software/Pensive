@@ -22,7 +22,7 @@ use Trust::{Restricted, Trusted};
 use super::states::{self, Outcome, State};
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
-/// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
+/// worktree. A worktree on a detached head is checked when there is one. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
 /// is one. Its repository needs a remote to push to. The checks write a file, change what's
 /// staged, stash, commit, push, create and switch branches, add worktrees beside the repository
@@ -1015,7 +1015,8 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
 /// it commits a file. A worktree with an uncommitted file is only removed when losing the file is
 /// accepted, and the main worktree never is. Removing a worktree leaves its branch, which a
 /// worktree keeps from being deleted. Without accepting a loss, a branch is deleted exactly when
-/// the base has every commit of it.
+/// the base has every commit of it. A commit made on a detached head is on no branch, so its
+/// worktree is only removed when losing the commit is accepted.
 fn a_worktree_and_a_branch_go_unless_work_would_be_lost(backend: &dyn GitBackend, worktree: &Path) {
     let repository = || backend.repository(worktree, Trusted).unwrap();
     let unmerged = || backend.unmerged(worktree, Trusted, None).unwrap();
@@ -1091,6 +1092,40 @@ fn a_worktree_and_a_branch_go_unless_work_would_be_lost(backend: &dyn GitBackend
         delete(started, Loss::Accept).unwrap();
     }
     assert!(!has_branch(started));
+
+    let detached = repository().worktrees.into_iter();
+    let Some(detached) = detached
+        .map(|it| (it.path, it.branch))
+        .find(|it| it.1.is_none())
+    else {
+        return;
+    };
+    let detached = detached.0;
+    let only_here = |path: &Path| {
+        let worktrees = repository().worktrees;
+        let listed = worktrees.iter().find(|it| it.path == path);
+        listed.map(|it| it.commits_only_here)
+    };
+    assert_eq!(only_here(&detached), Some(0));
+    backend.create_file(&detached, file).unwrap();
+    backend
+        .set_staged(&detached, Trusted, &[file.to_path_buf()], true)
+        .unwrap();
+    backend
+        .commit(&detached, Trusted, "Contract detached")
+        .unwrap();
+    assert_eq!(only_here(&detached), Some(1), "after a commit");
+    assert!(
+        remove(&detached, Loss::Refuse).is_err(),
+        "removed a detached worktree with a commit no branch has"
+    );
+    assert_eq!(
+        only_here(&detached),
+        Some(1),
+        "a refused removal changed it"
+    );
+    remove(&detached, Loss::Accept).unwrap();
+    assert_eq!(only_here(&detached), None, "a removed worktree is listed");
 }
 
 /// A merge goes ahead when the changes allow one. Aborting a merge left to finish leaves no

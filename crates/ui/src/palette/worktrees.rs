@@ -32,7 +32,8 @@ impl ListedWorktree<'_> {
     }
 
     /// Enter shows the worktree, as it does in every list. Its marks say what deleting it would
-    /// cost: its uncommitted files, what its upstream lacks, and whether the base has it all.
+    /// cost: its uncommitted files, the commits only its detached head has, what its upstream
+    /// lacks, and whether the base has it all.
     pub fn item(self, query: &Query, matches: Vec<Range<usize>>) -> Item {
         let (project, worktree) = (self.project.id, self.worktree);
         let main = worktree.path == self.project.repository.root;
@@ -74,6 +75,13 @@ impl ListedWorktree<'_> {
             TrailingText::new(format!("{} uncommitted", self.worktree.uncommitted))
                 .color(|colors| colors.diff_modified)
         });
+        let only_here = match self.worktree.commits_only_here {
+            0 => None,
+            1 => Some("1 commit only here".to_owned()),
+            commits => Some(format!("{commits} commits only here")),
+        };
+        let only_here = only_here
+            .map(|only_here| TrailingText::new(only_here).color(|colors| colors.diff_modified));
         let name = self.worktree.branch.as_ref();
         let mut branches = self.project.repository.branches.iter();
         let branch = name.and_then(|name| branches.find(|it| &it.name == name));
@@ -81,6 +89,7 @@ impl ListedWorktree<'_> {
         let merged = name.and_then(|name| merged_mark(query, self.project.id, name));
         uncommitted
             .into_iter()
+            .chain(only_here)
             .chain(upstream.into_iter().flatten())
             .chain(merged)
             .collect()

@@ -49,11 +49,8 @@ impl Deletion {
                     return None;
                 }
                 let name = worktree.branch.clone().unwrap_or("detached".into());
-                let loses = match worktree.uncommitted {
-                    0 => None,
-                    1 => Some("Discards 1 uncommitted file".into()),
-                    files => Some(format!("Discards {files} uncommitted files").into()),
-                };
+                let at_stake = worktree.at_stake();
+                let loses = at_stake.map(|at_stake| format!("Discards {at_stake}").into());
                 let folder = folder.clone();
                 (project, Target::Worktree { folder, name }, loses)
             }
@@ -158,6 +155,23 @@ mod tests {
         assert_eq!(
             loses(branch("hotfix/1.8.2")).as_deref(),
             Some("Deletes 3 commits that aren't in master")
+        );
+    }
+
+    #[test]
+    fn a_detached_worktree_asks_about_the_commits_no_branch_has() {
+        let git = fixtures::FakeGit::with_leftovers();
+        let detached = Path::new("~/code/harbor-wt/bisect-1.8");
+        let file = [std::path::PathBuf::from("found.md")];
+        model::GitBackend::create_file(&git, detached, &file[0]).unwrap();
+        model::GitBackend::set_staged(&git, detached, model::Trust::Trusted, &file, true).unwrap();
+        model::GitBackend::commit(&git, detached, model::Trust::Trusted, "Found it").unwrap();
+        model::GitBackend::create_file(&git, detached, Path::new("notes.md")).unwrap();
+        let projects = fixtures::trusting(std::sync::Arc::new(git));
+        let deletion = deletion(&projects, worktree("~/code/harbor-wt/bisect-1.8"));
+        assert_eq!(
+            deletion.expect("a trash").loses.as_deref(),
+            Some("Discards 1 uncommitted file and 1 commit no branch has")
         );
     }
 

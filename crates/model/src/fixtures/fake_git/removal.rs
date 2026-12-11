@@ -51,8 +51,15 @@ impl FakeGit {
                 folder.display()
             );
         }
+        let commits = state.map_or(0, |state| state.commits.len());
+        if repository.worktrees[index].branch.is_none() && commits > 0 && loss == Loss::Refuse {
+            bail!(
+                "'{}' has {commits} commits on a detached head that no branch has",
+                folder.display()
+            );
+        }
         let removed = repository.worktrees.remove(index);
-        let commits = states.remove(folder).map_or(0, |state| state.commits.len());
+        states.remove(folder);
         let Some(branch) = removed.branch else {
             return Ok(());
         };

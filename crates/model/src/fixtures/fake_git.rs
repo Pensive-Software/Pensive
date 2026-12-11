@@ -322,6 +322,7 @@ impl FakeGit {
                 branch: Some(branch),
                 last_change: when,
                 uncommitted: 0,
+                commits_only_here: 0,
             }],
             branches,
             remote_branches,
@@ -415,7 +416,8 @@ impl FakeGit {
 
 impl GitBackend for FakeGit {
     /// A checked-out branch compares with its upstream as its worktree's changes say, and each
-    /// worktree counts the uncommitted files its changes list.
+    /// worktree counts the uncommitted files its changes list. A detached head's commits are on
+    /// no branch.
     fn repository(&self, path: &Path, _trust: Trust) -> Result<Repository> {
         let mut repository = self.sample(path)?;
         let states = self.worktrees.lock().expect("not poisoned");
@@ -424,6 +426,9 @@ impl GitBackend for FakeGit {
                 continue;
             };
             worktree.uncommitted = state.changes(0).uncommitted.len();
+            if worktree.branch.is_none() {
+                worktree.commits_only_here = state.commits.len();
+            }
             let mut branches = repository.branches.iter_mut();
             let name = worktree.branch.as_ref();
             if let Some(branch) = branches.find(|it| Some(&it.name) == name) {
@@ -728,6 +733,7 @@ impl GitBackend for FakeGit {
             branch: Some(branch),
             last_change,
             uncommitted: 0,
+            commits_only_here: 0,
         });
         let upstream = repository.upstream_of(checkout);
         drop(repositories);

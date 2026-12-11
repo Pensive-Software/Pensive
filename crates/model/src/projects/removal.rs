@@ -83,7 +83,7 @@ impl Projects {
         let mut worktrees = repository.into_iter().flat_map(|it| &it.worktrees);
         let removed = worktrees.find(|worktree| worktree.path == folder);
         let branch = removed.and_then(|worktree| worktree.branch.clone());
-        let discarded = removed.map_or(0, |worktree| worktree.uncommitted);
+        let discarded = removed.and_then(|worktree| worktree.at_stake());
         let chosen = self.chosen_base(project);
         let (from, name, cached) = (from.to_path_buf(), folder_name(&folder), folder.clone());
         let operation = Operation::RemoveWorktree {
@@ -112,7 +112,7 @@ impl Projects {
                 });
                 this.then_read_repository(project, write, cx)
             },
-            move |removed| Some(removed.notice(&name, discarded)),
+            move |removed| Some(removed.notice(&name, discarded.as_deref())),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -201,9 +201,9 @@ impl Projects {
 }
 
 impl Removed {
-    /// What the toast says about the worktree in the folder named `folder`, which had
-    /// `discarded` uncommitted files.
-    fn notice(&self, folder: &str, discarded: usize) -> Notice {
+    /// What the toast says about the worktree in the folder named `folder`, with what went with
+    /// it as [`crate::Worktree::at_stake`] put it.
+    fn notice(&self, folder: &str, discarded: Option<&str>) -> Notice {
         let (title, said): (_, SharedString) = match self {
             Removed::NoBranch => ("Worktree deleted", folder.to_owned().into()),
             Removed::BranchDeleted(branch) => ("Worktree and branch deleted", branch.clone()),
@@ -221,13 +221,9 @@ impl Removed {
                 ("Worktree deleted", format!("Kept {branch}, {why}").into())
             }
         };
-        let discarded = match discarded {
-            0 => String::new(),
-            1 => "\nDiscarded 1 uncommitted file".to_owned(),
-            files => format!("\nDiscarded {files} uncommitted files"),
-        };
+        let discarded = discarded.map(|lost| format!("\nDiscarded {lost}"));
         Notice {
-            detail: Some(format!("{said}{discarded}").into()),
+            detail: Some(format!("{said}{}", discarded.unwrap_or_default()).into()),
             ..Notice::done(title, Origin::Git)
         }
     }
@@ -243,8 +239,8 @@ pub(crate) fn sample_notices() -> [Notice; 2] {
         commits: 4,
     };
     [
-        Removed::BranchDeleted("fix/tooltip-clip".into()).notice("tooltip-clip", 0),
-        kept.notice("settings-search", 3),
+        Removed::BranchDeleted("fix/tooltip-clip".into()).notice("tooltip-clip", None),
+        kept.notice("settings-search", Some("3 uncommitted files")),
     ]
 }
 
@@ -374,6 +370,31 @@ mod tests {
             said(cx),
             ("Worktree and branch deleted".into(), detail.into())
         );
+    }
+
+    /// Tarkka's sample has a worktree on a detached head, as `git bisect` leaves one.
+    #[gpui::test]
+    async fn a_detached_heads_commits_keep_its_worktree_until_losing_them_is_accepted(
+        cx: &mut TestAppContext,
+    ) {
+        let (root, detached) = (fixtures::TARKKA_ROOT, fixtures::TARKKA_DETACHED);
+        let git = FakeGit::default();
+        let committed = create_file(&git, detached);
+        git.set_staged(Path::new(detached), Trust::Trusted, &[committed], true)
+            .unwrap();
+        git.commit(Path::new(detached), Trust::Trusted, "Found it")
+            .unwrap();
+        let projects = harbor(git, cx);
+        let remove = |loss, cx: &mut TestAppContext| {
+            projects.update(cx, |projects, cx| {
+                let from = Path::new(root);
+                projects.remove_worktree(fixtures::TARKKA, from, detached.into(), loss, cx)
+            })
+        };
+        remove(Loss::Refuse, cx).await.unwrap_err();
+        remove(Loss::Accept, cx).await.unwrap();
+        let detail = "bisect-scroll\nDiscarded 1 commit no branch has";
+        assert_eq!(said(cx), ("Worktree deleted".into(), detail.into()));
     }
 
     #[gpui::test]

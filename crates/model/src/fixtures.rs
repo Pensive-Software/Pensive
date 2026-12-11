@@ -252,8 +252,9 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
         path: path.into(),
         branch: None,
         last_change: ago(changed),
-        // `FakeGit` counts them when it reads the repository.
+        // `FakeGit` counts both when it reads the repository.
         uncommitted: 0,
+        commits_only_here: 0,
     };
     let worktree = |path: &str, branch: &str, changed| Worktree {
         branch: Some(branch.to_string().into()),
