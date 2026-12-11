@@ -10,6 +10,22 @@ pub(super) fn harbor() -> WorktreeSamples {
         upstream: origin(2),
         uncommitted: vec![
             file(
+                "src/gui/layout.rs",
+                FileStatus::Conflicted,
+                (4, 0),
+                Staging::Unstaged,
+            )
+            .symbol(SymbolKind::Function, "row_height", (4, 0))
+            .lines(&[
+                (' ', "pub fn row_height(metrics: &Metrics) -> f32 {"),
+                ('+', "<<<<<<< HEAD"),
+                (' ', "    metrics.row_height as f32"),
+                ('+', "======="),
+                ('+', "    metrics.row_height"),
+                ('+', ">>>>>>> master"),
+                (' ', "}"),
+            ]),
+            file(
                 CONFLICTED_SAMPLE,
                 FileStatus::Conflicted,
                 (11, 0),

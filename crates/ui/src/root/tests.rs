@@ -550,7 +550,7 @@ fn abort_merge_in_the_palette_ends_the_merge(cx: &mut TestAppContext) {
             (changes.merging().is_some(), changes.conflicted_count())
         })
     };
-    assert_eq!(merging(cx), (true, 1));
+    assert_eq!(merging(cx), (true, 2));
     view.update_in(cx, |view, window, cx| {
         view.open_palette(Some(Tab::Commands), window, cx)
     });

@@ -28,6 +28,7 @@ use model::{Document, DocumentEvent, LinesStamp, Rope, SyntaxViewport};
 use settings::Scope;
 use theme::WindowTheme;
 
+pub use conflicts::{ConflictStep, ConflictsPassed, NextConflict, PreviousConflict};
 pub use definition::OpenDefinition;
 pub(crate) use keys::bind_keys;
 use keys::*;
@@ -62,7 +63,7 @@ pub struct Editor {
     revealed: Vec<Range<usize>>,
     /// Whether Git has the file as conflicted. Marker lines in any other file are text of its own.
     conflicted: bool,
-    /// The conflicts that show as their sides: a conflicted file's, outside Plain mode.
+    /// A conflicted file's conflicts, which show as their sides outside Plain mode.
     conflicts: Conflicts,
     rows: Vec<Row>,
     /// A syntax completion leaves it unchanged, so it only repaints the rows.
@@ -250,8 +251,8 @@ impl Editor {
     /// Rebuilds the rows from the document and tells the list which ones changed height.
     fn update_rows(&mut self, cx: &mut Context<Self>) {
         self.rows_from = self.lines_stamp(cx);
-        let shown = self.conflicted && self.mode != Mode::Plain && self.editable(cx);
-        self.conflicts.find(self.text(cx).filter(|_| shown));
+        let conflicted = self.conflicted && self.editable(cx);
+        self.conflicts.find(self.text(cx).filter(|_| conflicted));
         self.leave_markers(cx);
         let rows = match &self.document {
             Some(document) => {

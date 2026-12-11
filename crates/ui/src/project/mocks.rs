@@ -4,7 +4,7 @@
 use gpui::{AnyView, App, Context, Window};
 use mock::Mock;
 use model::{
-    FileChange, FileStatus, Notice, Notices, Projects, Restore,
+    FileChange, FileStatus, Notice, Notices, ProjectId, Projects, Restore,
     fixtures::{self, FailingRead, HARBOR, TARKKA},
     stash_conflicted,
 };
@@ -145,6 +145,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("project", "nothing_to_stash", |window, cx| {
             framed_on(
                 fixtures::clean_projects(),
+                TARKKA,
                 |view, _, cx| {
                     view.show_lasting(Control::Stash, Notice::hint("Nothing to stash"), cx)
                 },
@@ -255,6 +256,20 @@ pub(crate) fn mocks() -> Vec<Mock> {
         }),
         mock_window::mock("project", "renamed_and_conflicted", |window, cx| {
             mock_window::tarkka(Some(HARBOR), window, cx).into()
+        }),
+        // The last conflict in the file settled, so it can be marked resolved.
+        mock_window::mock("project", "no_conflicts_left", |window, cx| {
+            let setup = |view: &mut ProjectView, _: &mut Window, cx: &mut Context<ProjectView>| {
+                view.settle_when_open(false, cx)
+            };
+            framed_on(fixtures::projects(), HARBOR, setup, window, cx)
+        }),
+        // Marked resolved, which staged it. The same spot leads to the next conflicted file.
+        mock_window::mock("project", "marked_resolved", |window, cx| {
+            let setup = |view: &mut ProjectView, _: &mut Window, cx: &mut Context<ProjectView>| {
+                view.settle_when_open(true, cx)
+            };
+            framed_on(fixtures::projects(), HARBOR, setup, window, cx)
         }),
         mock_window::fixed("project", "some_staged_dense", |window, cx| {
             cx.set_global(DensityPreset::Dense.density());
@@ -387,7 +402,7 @@ fn framed(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    framed_on(fixtures::projects(), setup, window, cx)
+    framed_on(fixtures::projects(), TARKKA, setup, window, cx)
 }
 
 /// [`framed`] with tarkka's sample stashes, and its uncommitted files as `uncommitted` leaves
@@ -398,17 +413,19 @@ fn stashed(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    framed_on(fixtures::stashed_projects(uncommitted), setup, window, cx)
+    let projects = fixtures::stashed_projects(uncommitted);
+    framed_on(projects, TARKKA, setup, window, cx)
 }
 
-/// [`framed`] on `projects`, a variation on the samples.
+/// [`framed`] on `projects`, a variation on the samples, showing `project`.
 fn framed_on(
     projects: Projects,
+    project: ProjectId,
     setup: fn(&mut ProjectView, &mut Window, &mut Context<ProjectView>),
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    let tarkka = mock_window::tarkka_on(projects, Some(TARKKA), window, cx);
+    let tarkka = mock_window::tarkka_on(projects, Some(project), window, cx);
     let view = tarkka
         .read(cx)
         .project_view()
