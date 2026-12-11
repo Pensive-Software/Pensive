@@ -5,7 +5,7 @@
 //! from [`State::recipe`], so a cell that's wrong fails there. Where `Changes` has a rule for an
 //! action, the rule must agree with the cell, which is how a wrong rule fails too.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use super::fake_git::{FakeWorktree, SetAside};
 use crate::{
@@ -156,6 +156,16 @@ impl State {
         }
     }
 
+    /// The conflicted file's two sides as the index holds them, ours then theirs, in a state
+    /// that has one.
+    pub fn sides(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            ConflictsLeft => Some(("main\n", "side\n")),
+            StashPopConflicts => Some(("moved on\n", "popped\n")),
+            Clean | ConflictsResolved | Detached => None,
+        }
+    }
+
     /// The same state in FakeGit's terms: the worktree's files, index and HEAD, and its stashes,
     /// newest first, by message.
     pub(crate) fn seed(self) -> (FakeWorktree, Vec<(&'static str, Vec<SetAside>)>) {
@@ -184,12 +194,12 @@ impl State {
             from: "side".into(),
             message: "Merge branch 'side'".into(),
         }));
-        let conflicts = BTreeSet::from(["f.txt".into()]);
+        let theirs = |theirs: &str| BTreeMap::from([("f.txt".into(), text(theirs))]);
         match self {
             Clean | Detached => {}
             ConflictsLeft => {
                 worktree.disk.insert("f.txt".into(), text(CONFLICTED));
-                (worktree.in_progress, worktree.conflicts) = (merging, conflicts);
+                (worktree.in_progress, worktree.conflicts) = (merging, theirs("side\n"));
             }
             ConflictsResolved => {
                 worktree.disk.insert("f.txt".into(), text("both\n"));
@@ -200,7 +210,7 @@ impl State {
                 worktree.head.insert("f.txt".into(), text("moved on\n"));
                 worktree.index.insert("f.txt".into(), text("moved on\n"));
                 worktree.disk.insert("f.txt".into(), text(CONFLICTED));
-                worktree.conflicts = conflicts;
+                worktree.conflicts = theirs("popped\n");
                 let popped = ("f.txt".into(), Some(text("main\n")), Some(text("popped\n")));
                 stashes.insert(0, ("Conflicting", vec![popped]));
             }

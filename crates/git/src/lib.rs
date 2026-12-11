@@ -24,8 +24,9 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, Prompts,
-    RemoteBranch, Repository, Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
+    Branch, Changes, Checkout, ConflictSides, FileKey, FileVersions, GitBackend, Identity, Merged,
+    Prompts, RemoteBranch, Repository, Restore, Restored, TomlFile, Trust, Version, Worktree,
+    WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -146,6 +147,10 @@ impl GitBackend for GitCli {
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions> {
         changes::versions(&self.at(worktree, trust)?, key, renamed_from)
+    }
+
+    fn conflict_sides(&self, worktree: &Path, trust: Trust, path: &Path) -> Result<ConflictSides> {
+        conflicts::sides(&self.at(worktree, trust)?, path)
     }
 
     fn files(&self, worktree: &Path, trust: Trust) -> Result<WorktreeFiles> {

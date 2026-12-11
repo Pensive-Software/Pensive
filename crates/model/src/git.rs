@@ -51,6 +51,10 @@ pub trait GitBackend: Send + Sync + Debug {
         renamed_from: Option<&Path>,
     ) -> Result<FileVersions>;
 
+    /// Reads the two sides of the conflicted file at `path` as Git's index holds them. Fails when
+    /// the file isn't conflicted.
+    fn conflict_sides(&self, worktree: &Path, trust: Trust, path: &Path) -> Result<ConflictSides>;
+
     /// Lists every file in the worktree at `worktree`, and what `.gitignore` leaves out.
     fn files(&self, worktree: &Path, trust: Trust) -> Result<WorktreeFiles>;
 
@@ -159,6 +163,15 @@ pub enum Prompts {
     Allowed,
     /// For work the user didn't ask for, which fails instead.
     Never,
+}
+
+/// A conflicted file as each branch has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictSides {
+    /// The branch that was checked out. Missing when it deleted the file.
+    pub ours: Version,
+    /// The branch coming in. Missing when it deleted the file.
+    pub theirs: Version,
 }
 
 /// How a merge went.
