@@ -182,6 +182,18 @@ impl GitBackend for GitCli {
         commit::commit(&self.writing(worktree, trust)?, message)
     }
 
+    fn amend(&self, worktree: &Path, trust: Trust, message: &str) -> Result<String> {
+        commit::amend(&self.writing(worktree, trust)?, message)
+    }
+
+    fn undo_amend(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()> {
+        commit::undo_amend(&self.writing(worktree, trust)?, sha)
+    }
+
+    fn undo_commit(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        commit::undo(&self.writing(worktree, trust)?)
+    }
+
     fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool> {
         remote::fetch(&self.writing(worktree, trust)?.prompting(prompts))
     }

@@ -181,6 +181,7 @@ impl Projects {
     ) -> bool {
         if let Load::Ready(changes) = &mut read {
             self.hide_discarded(changes);
+            self.forget_stale_amend(worktree, changes);
         }
         self.worktrees
             .get_mut(worktree)

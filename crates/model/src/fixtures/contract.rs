@@ -42,6 +42,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     stashed_work_comes_back_as_it_was(backend, worktree);
     a_discarded_file_is_as_committed_until_its_stash_is_popped(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
+    the_newest_commit_is_amended_and_undone(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
     a_worktree_is_added_with_its_branch(backend, worktree);
@@ -600,6 +601,18 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
             backend.commit(worktree, Restricted, "Restricted"),
         ),
         (
+            "amending",
+            backend.amend(worktree, Restricted, "Restricted").map(drop),
+        ),
+        (
+            "undoing an amend",
+            backend.undo_amend(worktree, Restricted, "HEAD"),
+        ),
+        (
+            "undoing a commit",
+            backend.undo_commit(worktree, Restricted),
+        ),
+        (
             "fetching",
             backend
                 .fetch(worktree, Restricted, Prompts::Allowed)
@@ -896,6 +909,100 @@ fn committing_takes_what_is_staged(backend: &dyn GitBackend, worktree: &Path) {
     );
     assert_eq!(after.uncommitted.len(), before.uncommitted.len() - 1);
     assert_staged(&after.uncommitted, |_| false);
+}
+
+/// Amending replaces the branch's newest commit with one under the new message that also has
+/// what was staged, and says which commit it replaced. Undoing the amend puts that commit back
+/// with the same files staged again. Undoing the commit takes it off the branch and leaves its
+/// files staged, as they are on disk. Each is refused whenever the changes say the commit can't
+/// be rewritten, and an amend with an empty message is too. The commit is made again at the end.
+fn the_newest_commit_is_amended_and_undone(backend: &dyn GitBackend, worktree: &Path) {
+    let read = || backend.changes(worktree, Trusted, 0, None).unwrap();
+    let files = |changes: &Changes| -> Vec<_> {
+        let file = |file: &FileChange| {
+            let text = backend.read_file(worktree, &file.path).unwrap();
+            (file.path.clone(), file.status(), file.staging(), text)
+        };
+        changes.uncommitted.iter().map(file).collect()
+    };
+    let shas = |changes: &Changes| -> Vec<_> {
+        let commits = changes.commits.iter();
+        commits.map(|commit| commit.sha.clone()).collect()
+    };
+    let before = read();
+    let allowed = before.can_rewrite();
+    if !allowed {
+        let amended = backend.amend(worktree, Trusted, "Refused");
+        as_ruled(amended, allowed, "amending");
+        as_ruled(backend.undo_commit(worktree, Trusted), allowed, "undoing");
+        assert_eq!(files(&read()), files(&before));
+        assert_eq!(shas(&read()), shas(&before));
+        return;
+    }
+    let unstaged = |file: &&FileChange| file.staging() == Staging::Unstaged;
+    let more = before.uncommitted.iter().find(unstaged).cloned();
+    let more = [more.expect("a file is left unstaged")];
+    let (more, unstage) = (paths(&more, true), paths(&more, false));
+    backend.set_staged(worktree, Trusted, &more, true).unwrap();
+    let staged = read();
+    let newest = staged.commits[0].clone();
+    assert!(
+        backend.amend(worktree, Trusted, "\n").is_err(),
+        "amended with an empty message"
+    );
+
+    let message = "Amended by the contract\n\nIts new description.\n";
+    let replaced = backend.amend(worktree, Trusted, message).unwrap();
+    assert_eq!(replaced, newest.sha.as_ref());
+    let amended = read();
+    assert_eq!(shas(&amended)[1..], shas(&staged)[1..]);
+    let commit = &amended.commits[0];
+    assert_ne!(commit.sha, newest.sha);
+    assert_eq!(commit.title, "Amended by the contract");
+    assert_eq!(commit.description.as_deref(), Some("Its new description."));
+    assert!(!commit.pushed, "the upstream can't have the new commit");
+    let committed = |commit: &crate::Commit| -> Vec<_> {
+        commit.files.iter().map(|file| file.path.clone()).collect()
+    };
+    for path in committed(&newest).iter().chain(&more) {
+        assert!(committed(commit).contains(path), "{}", path.display());
+    }
+    assert!(
+        more.iter().all(|path| amended.file(path).is_none()),
+        "the amend left what was staged uncommitted"
+    );
+
+    backend.undo_amend(worktree, Trusted, &replaced).unwrap();
+    let undone = read();
+    assert_eq!(shas(&undone), shas(&staged));
+    assert_eq!(undone.commits[0].title, newest.title);
+    assert_eq!(files(&undone), files(&staged));
+
+    backend.undo_commit(worktree, Trusted).unwrap();
+    let off = read();
+    assert_eq!(shas(&off), shas(&staged)[1..]);
+    for path in committed(&newest) {
+        let staging = off.file(&path).map(FileChange::staging);
+        assert_eq!(staging, Some(Staging::Staged), "{}", path.display());
+    }
+    let on_disk = |changes: &Changes| -> Vec<_> {
+        let files = files(changes).into_iter();
+        files.map(|(path, _, _, text)| (path, text)).collect()
+    };
+    for file in on_disk(&staged) {
+        assert!(
+            on_disk(&off).contains(&file),
+            "{} changed",
+            file.0.display()
+        );
+    }
+    backend
+        .set_staged(worktree, Trusted, &unstage, false)
+        .unwrap();
+    backend
+        .commit(worktree, Trusted, "Commit from the contract again")
+        .unwrap();
+    assert_eq!(files(&read()), files(&before));
 }
 
 /// After a fetch and a push, the branch has an upstream with every commit. A pull then leaves

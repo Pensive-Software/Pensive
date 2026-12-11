@@ -1,6 +1,7 @@
 //! The open project: the rail of panels, the branch timeline in the Changes panel, and the
 //! selected file's diff beside them.
 
+mod amend;
 pub(crate) mod background_fetch;
 pub(crate) mod base_branch;
 mod changes_menu;
@@ -18,6 +19,7 @@ mod side_panel;
 mod stash;
 mod tree;
 mod tree_menu;
+mod undo_line;
 pub(crate) mod worktree_folder;
 
 use std::{
@@ -56,6 +58,8 @@ pub(crate) use mocks::mocks;
 
 actions!(project, [CopyPath, CommitStaged, FilterFiles]);
 
+#[cfg(feature = "mocks")]
+pub(crate) use amend::Rewrite;
 pub(crate) use discard::DiscardVerb;
 pub(crate) use stash::StashVerb;
 
@@ -760,6 +764,9 @@ impl ProjectView {
         if self.is_running(Control::Commit, cx) {
             return;
         }
+        if let Some(commit) = self.amending(cx) {
+            return self.amend_typed(&commit, window, cx);
+        }
         let changes = self.changes(cx);
         if !changes.can_commit() {
             let hint = match changes.conflicted_count() {
@@ -770,7 +777,7 @@ impl ProjectView {
         }
         let typed = self.message.read(cx).text().to_string();
         let message = match changes.merging() {
-            _ if !typed.trim().is_empty() => typed,
+            _ if !typed.trim().is_empty() => self.message_typed(typed),
             Some(merging) => merging.message.to_string(),
             None => {
                 window.focus(&self.message.focus_handle(cx), cx);

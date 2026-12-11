@@ -292,6 +292,12 @@ impl Changes {
         self.conflicted_count() == 0 && self.in_progress.is_none()
     }
 
+    /// Whether Git can amend the branch's newest commit or take it off: the branch has one of
+    /// its own, and nothing is conflicted or in progress.
+    pub fn can_rewrite(&self) -> bool {
+        self.can_switch() && !self.commits.is_empty()
+    }
+
     /// Whether Git can merge a branch in, or pull: nothing is conflicted or in progress.
     pub fn can_merge(&self) -> bool {
         self.can_switch()

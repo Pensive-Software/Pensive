@@ -88,6 +88,26 @@ pub(crate) fn commands(
             (
                 Listed::Tab,
                 command(
+                    IconName::GitCommitHorizontal,
+                    "Amend last commit…",
+                    None,
+                    "Git",
+                    Action::Amend,
+                ),
+            ),
+            (
+                Listed::Tab,
+                command(
+                    IconName::RotateCcw,
+                    "Undo last commit",
+                    None,
+                    "Git",
+                    Action::UndoCommit,
+                ),
+            ),
+            (
+                Listed::Tab,
+                command(
                     IconName::RefreshCw,
                     "Fetch",
                     None,
@@ -251,6 +271,7 @@ pub(crate) fn commands(
         Action::Narrow(Keyword::Branch) => allows(Changes::can_switch),
         Action::Narrow(Keyword::Merge) | Action::Sync(Control::Pull) => allows(Changes::can_merge),
         Action::Stash | Action::Discard(_) | Action::DiscardAll => allows(Changes::offers_stash),
+        Action::Amend | Action::UndoCommit => allows(Changes::can_rewrite),
         Action::Narrow(Keyword::Stash) => allows(Changes::can_apply_stash),
         _ => true,
     });
@@ -309,6 +330,8 @@ mod tests {
             "Stash changes",
             "Discard changes to palette.rs",
             "Discard all changes",
+            "Amend last commit…",
+            "Undo last commit",
         ];
         let settled = listed(&model::fixtures::changes());
         let merging = listed(&harbor());

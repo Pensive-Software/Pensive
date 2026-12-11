@@ -8,15 +8,16 @@ use components::{
     SegmentedControl, StatusRing, TimelineLine, TimelineNode, TimelineRow,
 };
 use gpui::{
-    AnyElement, App, Context, ListAlignment, ListState, Pixels, SharedString, Window, div, list,
-    prelude::*, px,
+    AnyElement, App, Context, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Window, div, list, prelude::*, px,
 };
-use model::{Changes, Commit, Discarded, FileKey, Load, Merging, Staging, short_sha};
+use model::{Amended, Changes, Commit, Discarded, FileKey, Load, Merging, Staging, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
 use super::{
     Control, FileLayout, ProjectView, Source,
+    amend::Rewrite,
     changes_menu::ChangesMenu,
     files::{FileRow, file_rows},
 };
@@ -51,6 +52,12 @@ pub(super) struct ChangesPanel {
     timeline: Timeline,
     /// The menu on an uncommitted file's row, or the More button's.
     pub(super) menu: Popover<ChangesMenu>,
+    /// The commit the commit box is amending, which only counts while it's the newest.
+    pub(super) amending: Option<SharedString>,
+    /// The warning about changing a pushed commit, while it waits for an answer.
+    pub(super) warning: Popover<Rewrite>,
+    /// The commit last undone, whose description the next commit takes if it keeps the title.
+    pub(super) undone: Option<Commit>,
     /// How the editor shows files while this panel is shown: their changes, until another mode
     /// is picked here.
     pub editor_mode: Mode,
@@ -74,6 +81,9 @@ impl ChangesPanel {
             folded: Vec::new(),
             timeline: Timeline::new(),
             menu: Popover::default(),
+            amending: None,
+            warning: Popover::default(),
+            undone: None,
             editor_mode: Mode::Changes,
         }
     }
@@ -129,6 +139,7 @@ impl ChangesPanel {
         changes: &Arc<Changes>,
         branch: Option<SharedString>,
         discarded: Vec<Discarded>,
+        amended: Option<Amended>,
         window: &Window,
         cx: &App,
     ) {
@@ -145,6 +156,7 @@ impl ChangesPanel {
             changes: changes.clone(),
             branch,
             discarded,
+            amended,
             layout: self.layout,
             uncommitted_open: self.uncommitted_open,
             earlier_expanded: self.earlier_expanded,
@@ -154,7 +166,7 @@ impl ChangesPanel {
         if self.timeline.inputs.as_ref() == Some(&inputs) {
             return;
         }
-        let items = self.timeline_items(changes, inputs.branch.as_deref(), &inputs.discarded);
+        let items = self.timeline_items(changes, &inputs);
         splice_keyed(&self.timeline.list, &self.timeline.items, &items);
         self.timeline.items = items;
         self.timeline.inputs = Some(inputs);
@@ -162,13 +174,10 @@ impl ChangesPanel {
 
     /// The work stashed on `branch`, the uncommitted work and its files, with a line where each
     /// of `discarded` was, then HEAD, the branch's commits newest first with origin where pushed
-    /// work starts, then the base's from before the branch, as the line fades out.
-    fn timeline_items(
-        &self,
-        changes: &Changes,
-        branch: Option<&str>,
-        discarded: &[Discarded],
-    ) -> Vec<Item> {
+    /// work starts and a line under one just amended, then the base's from before the branch, as
+    /// the line fades out.
+    fn timeline_items(&self, changes: &Changes, inputs: &TimelineInputs) -> Vec<Item> {
+        let (branch, discarded) = (inputs.branch.as_deref(), &inputs.discarded);
         let mut items = Vec::new();
         if let Some(branch) = branch
             && changes.stashes_on(branch).next().is_some()
@@ -201,6 +210,10 @@ impl ChangesPanel {
                 origin_shown = true;
             }
             self.commit_items(commit, Era::Branch, &mut items);
+            let amended = inputs.amended.as_ref();
+            if let Some(amended) = amended.filter(|amended| amended.commit == commit.sha) {
+                items.push(Item::Amended(amended.replaced.clone()));
+            }
         }
         let folded = !self.earlier_expanded;
         let more = changes.earlier.len() > EARLIER_FOLDED;
@@ -263,6 +276,8 @@ enum Item {
     UncommittedFile(FileRow),
     /// What the discard whose stash has this sha took away, and Undo.
     Discarded(SharedString),
+    /// The commit with this sha that the amend above replaced, and Undo.
+    Amended(SharedString),
     /// The marker where committed work starts.
     Head,
     /// The marker where pushed work starts.
@@ -338,6 +353,7 @@ struct TimelineInputs {
     /// The branch whose stashes show.
     branch: Option<SharedString>,
     discarded: Vec<Discarded>,
+    amended: Option<Amended>,
     layout: FileLayout,
     uncommitted_open: bool,
     earlier_expanded: bool,
@@ -351,6 +367,7 @@ impl PartialEq for TimelineInputs {
         Arc::ptr_eq(&self.changes, &other.changes)
             && self.branch == other.branch
             && self.discarded == other.discarded
+            && self.amended == other.amended
             && self.layout == other.layout
             && self.uncommitted_open == other.uncommitted_open
             && self.earlier_expanded == other.earlier_expanded
@@ -415,10 +432,11 @@ impl ProjectView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let branch = self.branch(cx);
-        let discarded = self.projects.read(cx).discarded(&self.worktree);
-        let discarded = discarded.cloned().collect();
+        let projects = self.projects.read(cx);
+        let discarded = projects.discarded(&self.worktree).cloned().collect();
+        let amended = projects.amended(&self.worktree).cloned();
         self.changes_panel
-            .update_timeline(changes, branch, discarded, window, cx);
+            .update_timeline(changes, branch, discarded, amended, window, cx);
         let colors = &cx.theme().colors;
         div()
             .flex()
@@ -448,6 +466,7 @@ impl ProjectView {
             )
             .child(self.commit_box(changes, cx))
             .children(self.changes_menu(cx))
+            .children(self.rewrite_warning(window, cx))
     }
 
     /// What shows in place of the timeline until the changes are read: a spinner, or why the
@@ -509,6 +528,9 @@ impl ProjectView {
             .into_any_element(),
             Item::Discarded(sha) => {
                 file_line(TimelineLine::Dashed, self.discarded_line(&sha, cx)).into_any_element()
+            }
+            Item::Amended(replaced) => {
+                file_line(TimelineLine::Solid, self.amended_line(&replaced, cx)).into_any_element()
             }
             Item::Head => marker("HEAD", TimelineLine::Dashed, cx).into_any_element(),
             Item::Origin => {
@@ -763,7 +785,10 @@ impl ProjectView {
         let colors = cx.theme().colors.clone();
         let density = cx.density().clone();
         let open = self.changes_panel.is_open(&commit.sha);
-        let hovered = self.changes_panel.hovered_commit.as_ref() == Some(&commit.sha);
+        let rewritable = self.rewritable(cx);
+        let newest = rewritable.is_some_and(|newest| newest.sha == commit.sha);
+        let menu_open = newest && self.commit_menu_open();
+        let hovered = menu_open || self.changes_panel.hovered_commit.as_ref() == Some(&commit.sha);
         let sha = commit.sha.clone();
         let title = div()
             .id(sha.clone())
@@ -773,6 +798,16 @@ impl ProjectView {
             .px_1()
             .rounded(density.radius_md)
             .hover(|title| title.bg(colors.surface_raised))
+            .when(menu_open, |title| title.bg(colors.surface_raised))
+            .when(newest, |title| {
+                title.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_commit_menu(event.position, window, cx)
+                    }),
+                )
+            })
             .on_click(cx.listener({
                 let sha = sha.clone();
                 move |this, _, _, cx| this.toggle_commit(sha.clone(), cx)
@@ -863,12 +898,20 @@ impl ProjectView {
 
     /// The message box and the Commit button, which stays on screen however long the list gets.
     fn commit_box(&self, changes: &Changes, cx: &mut Context<Self>) -> impl IntoElement {
+        let amending = self.amending(cx);
+        let amending_line = amending
+            .as_ref()
+            .map(|commit| self.amending_line(commit, cx));
         let colors = &cx.theme().colors;
         let density = cx.density();
         let staged = changes.staged_count();
         let committing = self.is_running(Control::Commit, cx);
         let label = match staged {
+            _ if committing && amending.is_some() => "Amending…".to_string(),
             _ if committing => "Committing…".to_string(),
+            0 if amending.is_some() => "Amend message".to_string(),
+            1 if amending.is_some() => "Amend with 1 file".to_string(),
+            staged if amending.is_some() => format!("Amend with {staged} files"),
             _ if changes.merging().is_some() => "Commit merge".to_string(),
             0 => "Nothing staged".to_string(),
             1 => "Commit 1 file".to_string(),
@@ -883,6 +926,7 @@ impl ProjectView {
             .p_2()
             .border_t_1()
             .border_color(colors.border_subtle)
+            .children(amending_line)
             .child(
                 div()
                     .h(density.row_height * 2. - dp(4.))
@@ -903,7 +947,12 @@ impl ProjectView {
                         self.result_button("commit", Control::Commit, label)
                             .style(ButtonStyle::Outline)
                             .when_some(shortcut(&super::CommitStaged, cx), Button::shortcut)
-                            .disabled(!changes.can_commit() && !committing && !shown)
+                            .disabled(
+                                !changes.can_commit()
+                                    && amending.is_none()
+                                    && !committing
+                                    && !shown,
+                            )
                             .busy(committing)
                             .on_click(|window: &mut Window, cx| {
                                 window.dispatch_action(Box::new(super::CommitStaged), cx)

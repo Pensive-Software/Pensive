@@ -659,6 +659,10 @@ impl Tarkka {
             PaletteEvent::Commit => {
                 self.close_palette_for(window, cx, ProjectView::focus_commit_message)
             }
+            PaletteEvent::Amend => self.close_palette_for(window, cx, ProjectView::start_amend),
+            PaletteEvent::UndoCommit => {
+                self.close_palette_for(window, cx, ProjectView::undo_last_commit)
+            }
             PaletteEvent::NewFile => {
                 self.close_palette(window, cx);
                 if let Some(view) = self.project_view() {

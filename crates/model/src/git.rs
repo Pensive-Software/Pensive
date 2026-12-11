@@ -84,6 +84,21 @@ pub trait GitBackend: Send + Sync + Debug {
     /// to resolve.
     fn commit(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()>;
 
+    /// Replaces the branch's newest commit with one that also takes what's staged, under
+    /// `message`, and returns the sha of the commit it replaced, for [`Self::undo_amend`]. Fails
+    /// with an empty message, when the branch has no commit of its own, and while a merge or a
+    /// conflict is left to finish.
+    fn amend(&self, worktree: &Path, trust: Trust, message: &str) -> Result<String>;
+
+    /// Puts back the commit at `sha` that an amend replaced, and leaves what the amend took
+    /// staged again.
+    fn undo_amend(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()>;
+
+    /// Takes the branch's newest commit off it and leaves that commit's changes staged, beside
+    /// whatever was staged already. Fails when the branch has no commit of its own, and while a
+    /// merge or a conflict is left to finish.
+    fn undo_commit(&self, worktree: &Path, trust: Trust) -> Result<()>;
+
     /// Downloads what the remotes have, so the changes can say how far behind the upstream is.
     /// Returns whether a remote branch moved.
     fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool>;

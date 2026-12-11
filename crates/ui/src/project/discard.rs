@@ -3,13 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
-use components::{Button, ButtonStyle, FadeText, Icon, IconName, ListRow};
-use gpui::{AnyElement, App, Context, ElementId, SharedString, div, prelude::*};
+use components::IconName;
+use gpui::{AnyElement, App, Context, SharedString, div, prelude::*};
 use model::{Discarded, FileChange, FileKey, Source};
-use theme::{ActiveTheme, IconSize, Typeset};
 
-use super::{Panel, ProjectView};
-use crate::view_callback;
+use super::{Panel, ProjectView, undo_line::UndoLine};
 
 /// What discarding a file's changes does to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,76 +149,32 @@ impl ProjectView {
     /// The line a discard leaves where its files were: what was discarded, and Undo. The discard
     /// doesn't end while the pointer is on it.
     pub(super) fn discarded_line(&self, sha: &SharedString, cx: &mut Context<Self>) -> AnyElement {
-        let projects = self.projects.read(cx);
-        let mut discarded = projects.discarded(&self.worktree);
-        let Some(discarded) = discarded.find(|discarded| discarded.sha == *sha) else {
+        let found = {
+            let mut discarded = self.projects.read(cx).discarded(&self.worktree);
+            let discarded = discarded.find(|discarded| discarded.sha == *sha);
+            discarded.map(|it| (DiscardVerb::deleting(it.deleted), files_named(it)))
+        };
+        let Some((verb, what)) = found else {
             return div().into_any_element();
         };
-        let verb = DiscardVerb::deleting(discarded.deleted);
-        let what = files_named(discarded);
-        let colors = &cx.theme().colors;
-        let density = cx.density();
-        let held = sha.clone();
-        let undone = sha.clone();
-        div()
-            .id(ElementId::Name(format!("discarded-{sha}").into()))
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(density.row_height)
-            .px_2()
-            .typeset(density.body)
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+        let (held, undone) = (sha.clone(), sha.clone());
+        let line = UndoLine {
+            kind: "discard",
+            id: sha.clone(),
+            icon: verb.icon(),
+            done: verb.done(),
+            what,
+            hold: move |this: &mut Self, hovered, cx: &mut Context<Self>| {
                 let worktree = this.worktree.clone();
                 this.projects.update(cx, |projects, cx| {
-                    projects.hold_discarded(&worktree, &held, *hovered, cx)
+                    projects.hold_discarded(&worktree, &held, hovered, cx)
                 });
-            }))
-            .child(
-                // As wide as a row's status ring, so the name lines up with the files'.
-                div().flex().flex_none().w(ListRow::step(density)).child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .w(density.row_height / 2.)
-                        .child(
-                            Icon::new(verb.icon())
-                                .size(IconSize::Small)
-                                .color(colors.text_faint),
-                        ),
-                ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(colors.text_faint)
-                            .child(verb.done()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(colors.text_muted)
-                            .child(FadeText::new(what)),
-                    ),
-            )
-            .child(
-                div().debug_selector(|| "undo-discard".into()).child(
-                    Button::new(ElementId::Name(format!("undo-{sha}").into()), "Undo")
-                        .style(ButtonStyle::Outline)
-                        .small()
-                        .on_click(view_callback(cx, move |this: &mut Self, _, cx| {
-                            this.undo_discard(undone.clone(), cx)
-                        })),
-                ),
-            )
-            .into_any_element()
+            },
+            undo: move |this: &mut Self, cx: &mut Context<Self>| {
+                this.undo_discard(undone.clone(), cx)
+            },
+        };
+        self.undo_line(line, cx)
     }
 }
 

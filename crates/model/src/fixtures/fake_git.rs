@@ -626,6 +626,23 @@ impl GitBackend for FakeGit {
         self.in_worktree(worktree, |state| state.commit(sha, message))
     }
 
+    fn amend(&self, worktree: &Path, trust: Trust, message: &str) -> Result<String> {
+        trust.allow_write()?;
+        let sha = self.new_sha("a3e4");
+        let replaced = self.in_worktree(worktree, |state| state.amend(sha, message))?;
+        Ok(replaced.to_string())
+    }
+
+    fn undo_amend(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()> {
+        trust.allow_write()?;
+        self.in_worktree(worktree, |state| state.undo_amend(sha))
+    }
+
+    fn undo_commit(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        trust.allow_write()?;
+        self.in_worktree(worktree, FakeWorktree::undo_commit)
+    }
+
     /// The samples' remotes have nothing new.
     fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool> {
         trust.allow_write()?;

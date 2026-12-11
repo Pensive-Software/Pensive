@@ -2,11 +2,9 @@
 //! without it, and the two answers.
 
 use gpui::{App, ElementId, SharedString, Window, div, prelude::*, relative};
-use theme::{ActiveTheme, Dp, IconSize, Shadow, Typeset, dp};
+use theme::{ActiveTheme, IconSize, Typeset};
 
-use crate::{Button, ButtonStyle, Callback, FadeText, Icon, IconName, callback, child_id};
-
-const WIDTH: Dp = dp(460.);
+use crate::{Button, ButtonStyle, Callback, Icon, IconName, callback, child_id, dialog::dialog};
 
 #[derive(IntoElement)]
 pub struct TrustDialog {
@@ -52,7 +50,6 @@ impl RenderOnce for TrustDialog {
         let theme = cx.theme();
         let colors = &theme.colors;
         let density = cx.density();
-        let tile = density.row_height + dp(6.);
         let item = |icon: IconName, label: &'static str| {
             div()
                 .flex()
@@ -106,103 +103,58 @@ impl RenderOnce for TrustDialog {
             None => trust,
         };
 
-        div()
-            .id(self.id)
-            .occlude()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .w(WIDTH)
-            .p_5()
-            .rounded(density.radius_lg)
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.surface_panel)
-            .shadow(Shadow::Large.layers(cx))
-            .font_family(theme.fonts.ui.clone())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(tile)
-                            .rounded(density.radius_md)
-                            .bg(colors.surface_raised)
-                            .child(
-                                Icon::new(IconName::FolderGit2)
-                                    .size(IconSize::XLarge)
-                                    .color(colors.text_strong),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .typeset(density.title)
-                                    .text_color(colors.text_strong)
-                                    .child("Trust this repository?"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(theme.fonts.code.clone())
-                                    .typeset(density.small)
-                                    .text_color(colors.text_faint)
-                                    .child(FadeText::new(self.path)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .typeset(density.small)
-                    .text_color(colors.text_muted)
-                    .child(
-                        "Language servers, Run commands and Git hooks can run code from the \
+        let trusted = |colors: &theme::ThemeColors| colors.text_strong;
+        let icon = IconName::FolderGit2;
+        dialog(
+            self.id,
+            icon,
+            trusted,
+            "Trust this repository?",
+            self.path,
+            cx,
+        )
+        .child(
+            div()
+                .typeset(density.small)
+                .text_color(colors.text_muted)
+                .child(
+                    "Language servers, Run commands and Git hooks can run code from the \
                          repository, such as build scripts and macros. Trust it if you know \
                          where it came from.",
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .rounded(density.radius_md)
-                    .border_1()
-                    .border_color(colors.border_subtle)
-                    .typeset(density.small)
-                    .text_color(colors.text_muted)
-                    .child(list(
-                        "Waits for trust",
-                        &[
-                            (IconName::Minus, "Types, problems and go to definition"),
-                            (IconName::Minus, "Run configurations"),
-                            (IconName::Minus, "Committing, staging and syncing"),
-                        ],
-                    ))
-                    .child(div().w(theme::HAIRLINE).bg(colors.border_subtle))
-                    .child(list(
-                        "Works now",
-                        &[
-                            (IconName::Check, "Reading changes"),
-                            (IconName::Check, "Syntax colors"),
-                        ],
-                    )),
-            )
-            .child(
-                div().flex().justify_end().gap_2().child(not_now).child(
-                    div()
-                        .debug_selector(|| "trust-repository".into())
-                        .child(trust),
                 ),
-            )
+        )
+        .child(
+            div()
+                .flex()
+                .rounded(density.radius_md)
+                .border_1()
+                .border_color(colors.border_subtle)
+                .typeset(density.small)
+                .text_color(colors.text_muted)
+                .child(list(
+                    "Waits for trust",
+                    &[
+                        (IconName::Minus, "Types, problems and go to definition"),
+                        (IconName::Minus, "Run configurations"),
+                        (IconName::Minus, "Committing, staging and syncing"),
+                    ],
+                ))
+                .child(div().w(theme::HAIRLINE).bg(colors.border_subtle))
+                .child(list(
+                    "Works now",
+                    &[
+                        (IconName::Check, "Reading changes"),
+                        (IconName::Check, "Syntax colors"),
+                    ],
+                )),
+        )
+        .child(
+            div().flex().justify_end().gap_2().child(not_now).child(
+                div()
+                    .debug_selector(|| "trust-repository".into())
+                    .child(trust),
+            ),
+        )
     }
 }
 
