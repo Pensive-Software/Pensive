@@ -648,7 +648,7 @@ impl Tarkka {
                 self.in_worktree_shown(project, window, cx, |view, _, cx| view.merge(branch, cx))
             }
             PaletteEvent::AbortMerge => {
-                self.close_palette_for(window, cx, |view, _, cx| view.abort_merge(cx))
+                self.close_palette_for(window, cx, |view, _, cx| view.abort(cx))
             }
             PaletteEvent::Commit => {
                 self.close_palette_for(window, cx, ProjectView::focus_commit_message)
