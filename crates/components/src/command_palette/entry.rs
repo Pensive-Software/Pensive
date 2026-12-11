@@ -63,6 +63,7 @@ pub struct PaletteEntry {
     matches: Vec<Range<usize>>,
     detail: Option<SharedString>,
     description: Option<SharedString>,
+    description_color: ColorRole,
     trailing: Vec<TrailingText>,
     when: Option<SharedString>,
     kbd: Option<SharedString>,
@@ -80,6 +81,7 @@ impl PaletteEntry {
             matches: Vec::new(),
             detail: None,
             description: None,
+            description_color: |colors| colors.text_faint,
             trailing: Vec::new(),
             when: None,
             kbd: None,
@@ -126,6 +128,12 @@ impl PaletteEntry {
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
+    }
+
+    /// A second line in the removed red, saying what choosing the row discards.
+    pub fn loses(mut self, lost: impl Into<SharedString>) -> Self {
+        self.description_color = |colors| colors.diff_removed;
+        self.description(lost)
     }
 
     pub fn trailing(mut self, text: TrailingText) -> Self {
@@ -272,7 +280,7 @@ impl PaletteEntry {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .typeset(density.small)
-                            .text_color(colors.text_faint)
+                            .text_color((self.description_color)(colors))
                             .child(description)
                     })),
             )

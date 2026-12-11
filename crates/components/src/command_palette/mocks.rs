@@ -7,7 +7,7 @@ use mock::Mock;
 use theme::DensityPreset;
 
 use super::{CommandPalette, KeyHint, PaletteChip, PaletteEntry, PaletteSection, TrailingText};
-use crate::{IconName, SegmentedControl, Select, Toggle};
+use crate::{Button, ButtonStyle, IconButton, IconName, SegmentedControl, Select, Toggle};
 
 const TABS: [&str; 3] = ["All", "Active", "Commands"];
 const ALL: Option<usize> = Some(0);
@@ -30,6 +30,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
         calm("commands", || framed(commands())),
         calm("find_settings", || framed(find_settings())),
         calm("trailing", || framed(trailing())),
+        calm("asking", || framed(asking())),
         dense("project_dense", |_, cx| in_dense(cx, || framed(project()))),
         dense("settings_dense", |_, cx| {
             in_dense(cx, || framed(settings()))
@@ -434,7 +435,7 @@ fn commands() -> CommandPalette {
                 command(IconName::ArrowDownToLine, "Pull"),
                 command(IconName::ArrowUpFromLine, "Push"),
                 command(IconName::Archive, "Stash changes"),
-                command(IconName::FolderGit2, "New worktree…"),
+                command(IconName::FolderGit2, "Worktrees…"),
             ],
         ))
         .section(PaletteSection::new(
@@ -475,6 +476,48 @@ fn find_settings() -> CommandPalette {
                 .detail("Search every setting")],
         ))
         .selected(0)
+}
+
+/// A row whose trash shows while it's selected, and one asking before it discards work: its
+/// second line says what goes, and its button is the answer.
+fn asking() -> CommandPalette {
+    let worktree = |branch: &str| {
+        PaletteEntry::new(branch.to_string())
+            .icon(IconName::FolderGit2)
+            .code()
+    };
+    let merged = TrailingText::new("Merged")
+        .icon(IconName::Check)
+        .color(|colors| colors.diff_added);
+    CommandPalette::new()
+        .chip(PaletteChip::new("worktree:").removable())
+        .placeholder("Branch name")
+        .tabs(TABS, None)
+        .section(
+            PaletteSection::new(
+                "Worktrees in harbor",
+                [
+                    worktree("fix/tooltip-clip")
+                        .detail("~/code/harbor-wt/tooltip-clip")
+                        .hover_control(IconButton::new("delete", IconName::Trash2))
+                        .trailing(merged)
+                        .when("5h"),
+                    worktree("agent/settings-search")
+                        .loses("Discards 3 uncommitted files")
+                        .control(
+                            Button::new("confirm", "Delete")
+                                .style(ButtonStyle::Danger)
+                                .small(),
+                        )
+                        .hints([
+                            KeyHint::new("Enter", "Delete"),
+                            KeyHint::new("Esc", "Cancel"),
+                        ]),
+                ],
+            )
+            .aside("Compared with master"),
+        )
+        .selected(1)
 }
 
 /// What a scope can put before the time. Only the gray time is the default.

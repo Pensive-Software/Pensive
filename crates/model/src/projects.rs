@@ -6,6 +6,7 @@ mod documents;
 mod language_servers;
 mod operations;
 mod recent;
+mod removal;
 mod trust;
 mod writes;
 
@@ -22,12 +23,14 @@ pub use documents::Opened;
 use futures::future::Shared;
 use gpui::{Context, EventEmitter, SharedString, Task};
 pub use operations::{Finished, GitWork, Operation};
+#[cfg(any(test, feature = "fixtures"))]
+pub(crate) use removal::sample_notices as leftover_notices;
 pub use trust::{Trust, TrustedRepositories};
 pub use writes::stash_conflicted;
 
 use crate::{
     Backend, Changes, Claims, Failure, FileKey, GitBackend, Load, Notice, Notices, Origin,
-    PROJECT_FILE, ProjectFile, RecentProject, Repository, RunConfig, TomlFile, Version,
+    PROJECT_FILE, ProjectFile, RecentProject, Repository, RunConfig, TomlFile, Unmerged, Version,
     WorktreeFiles, clock, generation::Generation, queue::Queue,
 };
 
@@ -63,6 +66,8 @@ pub struct Worktree {
     pub branch: Option<SharedString>,
     /// The later of the branch's newest commit and the newest uncommitted change.
     pub last_change: SystemTime,
+    /// How many files have uncommitted changes, untracked ones too.
+    pub uncommitted: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -161,6 +166,8 @@ struct ProjectState {
     fetched: Option<SystemTime>,
     /// The last background fetch, which says whether a remote branch moved, at once once done.
     fetching: Option<Shared<Task<bool>>>,
+    /// The commits the base lacks of each branch. None until read.
+    unmerged: Option<Arc<Unmerged>>,
 }
 
 /// What Tarkka has read and opened in one worktree.
@@ -326,6 +333,7 @@ impl Projects {
                     },
                     cx,
                 );
+                this.reread_unmerged(project, cx);
                 cx.notify();
             })
         })
@@ -636,6 +644,7 @@ mod tests {
                 path: "~/code/old".into(),
                 branch: Some("main".into()),
                 last_change: opened,
+                uncommitted: 0,
             }],
             ..Repository::default()
         };

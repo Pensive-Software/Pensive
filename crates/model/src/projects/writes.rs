@@ -375,7 +375,7 @@ impl Projects {
     /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
     /// made, then reads the changes again whether or not Git accepted it. A failure is reported as
     /// `failure` says and returned.
-    fn write<T: Send + 'static>(
+    pub(super) fn write<T: Send + 'static>(
         &mut self,
         worktree: &Path,
         failure: Failure,

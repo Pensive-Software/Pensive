@@ -13,9 +13,9 @@ use gpui::SharedString;
 
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
-    FileVersions, GitBackend, InProgress, LanguageServerBackend, Merged, Prompts, RecentBackend,
-    RecentProject, Restore, Restored, SessionFile, Source, Staging, Started, TokenRole, TomlFile,
-    Tracking, Trust, Version, WorktreeFiles,
+    FileVersions, GitBackend, InProgress, LanguageServerBackend, Loss, Merged, Prompts,
+    RecentBackend, RecentProject, Restore, Restored, SessionFile, Source, Staging, Started,
+    TokenRole, TomlFile, Tracking, Trust, Version, WorktreeFiles,
 };
 use Trust::{Restricted, Trusted};
 
@@ -25,8 +25,8 @@ use super::states::{self, Outcome, State};
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
 /// branch's commits must rename a file and delete one. An uncommitted rename is checked when there
 /// is one. Its repository needs a remote to push to. The checks write a file, change what's
-/// staged, stash, commit, push, create and switch branches, add worktrees beside the repository,
-/// and merge, aborting a merge left to finish.
+/// staged, stash, commit, push, create and switch branches, add worktrees beside the repository
+/// and remove them, delete branches, and merge, aborting a merge left to finish.
 pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     lists_the_main_worktree_first(backend, worktree);
     every_worktree_reads_the_project_id(backend, worktree);
@@ -44,6 +44,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
     a_worktree_is_added_with_its_branch(backend, worktree);
+    a_worktree_and_a_branch_go_unless_work_would_be_lost(backend, worktree);
     a_merge_left_to_finish_is_aborted_and_a_merge_of_nothing_new_is_done(backend, worktree);
     a_clone_and_a_new_repository_open_where_they_were_made(backend, worktree);
     // Last, as the files they write stay.
@@ -625,6 +626,14 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
                 .map(drop),
         ),
         (
+            "removing a worktree",
+            backend.remove_worktree(worktree, Restricted, &root.join("restricted"), Loss::Accept),
+        ),
+        (
+            "deleting a branch",
+            backend.delete_branch(worktree, Restricted, "restricted", None, Loss::Accept),
+        ),
+        (
             "stashing",
             backend.stash(worktree, Restricted, "Restricted"),
         ),
@@ -1000,6 +1009,88 @@ fn a_worktree_is_added_with_its_branch(backend: &dyn GitBackend, worktree: &Path
     let free = free.find(|branch| repository.checked_out(&branch.name).is_none());
     let free = free.expect("a branch is free");
     add(&Checkout::Existing(free.name.clone())).unwrap();
+}
+
+/// A worktree added here on a new branch lacks the commits this branch lacks, and one more once
+/// it commits a file. A worktree with an uncommitted file is only removed when losing the file is
+/// accepted, and the main worktree never is. Removing a worktree leaves its branch, which a
+/// worktree keeps from being deleted. Without accepting a loss, a branch is deleted exactly when
+/// the base has every commit of it.
+fn a_worktree_and_a_branch_go_unless_work_would_be_lost(backend: &dyn GitBackend, worktree: &Path) {
+    let repository = || backend.repository(worktree, Trusted).unwrap();
+    let unmerged = || backend.unmerged(worktree, Trusted, None).unwrap();
+    let lacked = |branch: &str| unmerged().commits.get(branch).copied().unwrap_or(0);
+    let has_base = unmerged().base.is_some();
+    let here = repository().worktrees[0].branch.clone();
+    let started_with = lacked(&here.expect("the worktree is on a branch"));
+    let add = |branch: &str| {
+        let folder = repository().worktree_folder(branch, None);
+        let checkout = Checkout::New(branch.to_owned().into());
+        let added = backend.add_worktree(worktree, Trusted, &folder, &checkout);
+        added.unwrap()
+    };
+    let uncommitted = |path: &Path| {
+        let worktrees = repository().worktrees;
+        let listed = worktrees.iter().find(|it| it.path == path);
+        listed.map(|it| it.uncommitted)
+    };
+    let has_branch = |branch: &str| repository().branches.iter().any(|it| it.name == branch);
+    let remove = |folder: &Path, loss| backend.remove_worktree(worktree, Trusted, folder, loss);
+    let delete = |branch: &str, loss| backend.delete_branch(worktree, Trusted, branch, None, loss);
+    let file = Path::new("contract_removed.txt");
+
+    let kept = "contract/kept";
+    let added = add(kept);
+    assert_eq!(lacked(kept), started_with, "{kept} started here");
+    assert_eq!(uncommitted(&added), Some(0));
+    backend.create_file(&added, file).unwrap();
+    assert_eq!(uncommitted(&added), Some(1));
+    assert!(
+        remove(&added, Loss::Refuse).is_err(),
+        "removed a worktree with an uncommitted file"
+    );
+    assert_eq!(uncommitted(&added), Some(1), "a refused removal changed it");
+    backend
+        .set_staged(&added, Trusted, &[file.to_path_buf()], true)
+        .unwrap();
+    backend.commit(&added, Trusted, "Contract kept").unwrap();
+    let with_commit = started_with + usize::from(has_base);
+    assert_eq!(lacked(kept), with_commit, "after a commit");
+    assert!(
+        remove(&repository().root, Loss::Accept).is_err(),
+        "removed the main worktree"
+    );
+    assert!(
+        delete(kept, Loss::Accept).is_err(),
+        "deleted a branch that a worktree has checked out"
+    );
+    remove(&added, Loss::Refuse).unwrap();
+    assert_eq!(uncommitted(&added), None, "a removed worktree is listed");
+    assert!(has_branch(kept), "removing a worktree deleted its branch");
+    assert_eq!(lacked(kept), with_commit, "after its worktree went");
+    assert!(
+        delete(kept, Loss::Refuse).is_err(),
+        "deleted a branch with a commit the base lacks"
+    );
+    assert!(has_branch(kept), "a refused delete took the branch");
+    delete(kept, Loss::Accept).unwrap();
+    assert!(!has_branch(kept));
+
+    let started = "contract/started";
+    let added = add(started);
+    backend.create_file(&added, file).unwrap();
+    remove(&added, Loss::Accept).unwrap();
+    assert_eq!(uncommitted(&added), None, "a removed worktree is listed");
+    let nothing_lost = has_base && started_with == 0;
+    assert_eq!(
+        delete(started, Loss::Refuse).is_ok(),
+        nothing_lost,
+        "the base lacks {started_with} of {started}'s commits"
+    );
+    if !nothing_lost {
+        delete(started, Loss::Accept).unwrap();
+    }
+    assert!(!has_branch(started));
 }
 
 /// A merge goes ahead when the changes allow one. Aborting a merge left to finish leaves no

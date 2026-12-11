@@ -6,6 +6,7 @@ mod making;
 mod mock_mode;
 #[cfg(feature = "mocks")]
 mod mocks;
+mod removal;
 mod screen;
 #[cfg(test)]
 mod tests;
@@ -191,6 +192,7 @@ impl Tarkka {
         let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
         // The list of trusted repositories can arrive after the project shows.
         cx.observe_in(&projects, window, |tarkka, _, window, cx| {
+            tarkka.leave_deleted_worktree(window, cx);
             tarkka.focus_trust_dialog(window, cx)
         })
         .detach();
@@ -667,6 +669,9 @@ impl Tarkka {
                 let sha = sha.clone();
                 self.close_palette_for(window, cx, |view, _, cx| view.use_stash(verb, sha, cx))
             }
+            PaletteEvent::Delete(ref deletion, loss) => {
+                self.delete(deletion.clone(), loss, window, cx)
+            }
             PaletteEvent::Dismiss => self.close_palette(window, cx),
         }
     }
@@ -722,12 +727,8 @@ impl Tarkka {
             self.ask_trust(window, cx);
             return;
         }
-        let from = match self.shown_worktree(cx) {
-            Some((shown, worktree)) if shown == project => worktree.to_path_buf(),
-            _ => match projects.project(project) {
-                Some(project) => project.repository.root.clone(),
-                None => return,
-            },
+        let Some(from) = self.worktree_for_git(project, cx) else {
+            return;
         };
         let added = self.projects.update(cx, |projects, cx| {
             projects.add_worktree(project, &from, folder, checkout, cx)

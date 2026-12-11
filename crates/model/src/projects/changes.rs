@@ -56,6 +56,7 @@ impl Projects {
             return;
         }
         *chosen = base;
+        self.reread_unmerged(project, cx);
         let worktrees = self.project(project).into_iter().flat_map(|project| {
             let worktrees = project.repository.worktrees.iter();
             worktrees.map(|worktree| worktree.path.clone())
