@@ -1072,6 +1072,27 @@ mod tests {
         (editor, cx)
     }
 
+    /// [`conflicted_editor`] with the file's two sides read, so it shows three panes.
+    async fn three_panes_editor(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Editor>, &mut VisualTestContext) {
+        let source = Source::Uncommitted;
+        let (editor, git, cx) = editor_in(HARBOR_ROOT, source, CONFLICTED_SAMPLE, cx).await;
+        let projects = cx.new(|_| fixtures::trusting(git));
+        let (root, path) = (Path::new(HARBOR_ROOT), Path::new(CONFLICTED_SAMPLE));
+        let read = projects.update(cx, |projects, cx| {
+            projects.open_conflict_sides(root, path, cx)
+        });
+        let sides = read.await.unwrap();
+        editor.update(cx, |editor, cx| {
+            editor.set_conflicted(true, cx);
+            editor.set_conflict_sides(sides, cx);
+        });
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.shows_panes()));
+        (editor, cx)
+    }
+
     fn side_labels(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> usize {
         editor.read_with(cx, |editor, _| {
             let label = |row: &&Row| matches!(row, Row::SideLabel { .. });
@@ -1122,22 +1143,9 @@ mod tests {
     ) {
         use pane_view::{Landing, SLIDE};
 
-        let source = Source::Uncommitted;
-        let (editor, git, cx) = editor_in(HARBOR_ROOT, source, CONFLICTED_SAMPLE, cx).await;
-        let projects = cx.new(|_| fixtures::trusting(git));
-        let (root, path) = (Path::new(HARBOR_ROOT), Path::new(CONFLICTED_SAMPLE));
-        let read = projects.update(cx, |projects, cx| {
-            projects.open_conflict_sides(root, path, cx)
-        });
-        let sides = read.await.unwrap();
-        editor.update(cx, |editor, cx| {
-            editor.set_conflicted(true, cx);
-            editor.set_conflict_sides(sides, cx);
-        });
-        cx.run_until_parked();
+        let (editor, cx) = three_panes_editor(cx).await;
         let sliding =
             |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.sliding());
-        assert!(editor.read_with(cx, |editor, _| editor.shows_panes()));
         assert_eq!(sliding(cx), None);
 
         // The first answer leaves the file as it is, and its lines land in the band.
@@ -1202,6 +1210,48 @@ mod tests {
         assert_eq!(text(&editor, cx), conflicted);
         assert_eq!(side_labels(&editor, cx), 4);
         editor.update_in(cx, |editor, window, _| {
+            assert!(editor.focus_handle.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    async fn find_in_the_three_panes_reaches_a_conflict_once_it_settles_into_the_result(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, cx) = three_panes_editor(cx).await;
+        let conflicted = text(&editor, cx);
+        let selected = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.selection.range.clone())
+        };
+        let count = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, cx| {
+                let find = editor.find.as_ref().unwrap();
+                editor.find_count(find, cx).unwrap()
+            })
+        };
+        cx.simulate_keystrokes(&secondary("f"));
+        // Both sides say scale_factor, but only the side panes show them.
+        cx.simulate_input("scale_factor");
+        assert_eq!(count(cx), "No matches");
+
+        editor.update(cx, |editor, cx| {
+            editor.answer(0, ConflictSide::Ours, Answer::Accepted, cx);
+            editor.answer(0, ConflictSide::Theirs, Answer::Dismissed, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(count(cx), "1 match");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(count(cx), "1 of 1");
+        let settled = text(&editor, cx);
+        let ours = settled.find("scale_factor").unwrap();
+        assert_eq!(selected(cx), ours..ours + "scale_factor".len());
+
+        // Escape closes the field and leaves the other conflict in the panes.
+        cx.simulate_keystrokes("escape");
+        assert_ne!(settled, conflicted);
+        assert!(editor.read_with(cx, |editor, _| editor.shows_panes()));
+        editor.update_in(cx, |editor, window, _| {
+            assert!(editor.find.is_none());
             assert!(editor.focus_handle.is_focused(window));
         });
     }
