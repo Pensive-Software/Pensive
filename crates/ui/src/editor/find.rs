@@ -159,7 +159,12 @@ impl Editor {
         };
         let query = find.input.read(cx).text().clone();
         let text = self.text(cx);
-        let found = text.map(|text| matches(text, &query));
+        let found = text.map(|text| {
+            let mut found = matches(text, &query);
+            // A match in a conflict's line that doesn't show has nothing to select.
+            found.retain(|found| !self.reaches_marker(found, cx));
+            found
+        });
         let end = text.map_or(0, Rope::len_bytes);
         if let Some(find) = &mut self.find {
             find.matches = found.unwrap_or_default();

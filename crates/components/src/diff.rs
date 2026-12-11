@@ -3,7 +3,7 @@
 #[cfg(feature = "mocks")]
 use std::ops::Range;
 
-use gpui::{AnyElement, App, Hsla, Window, div, prelude::*};
+use gpui::{AnyElement, App, Div, Hsla, Window, div, prelude::*};
 use theme::{ActiveTheme, ThemeColors, dp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,14 +11,17 @@ pub enum LineKind {
     Context,
     Added,
     Removed,
+    /// On one side of a conflict.
+    Conflict,
 }
 
 impl LineKind {
-    /// The meaning hue of an added or removed line.
+    /// The meaning hue of every line but an unchanged one.
     pub fn hue(self, colors: &ThemeColors) -> Option<Hsla> {
         match self {
             LineKind::Added => Some(colors.diff_added),
             LineKind::Removed => Some(colors.diff_removed),
+            LineKind::Conflict => Some(colors.diff_modified),
             LineKind::Context => None,
         }
     }
@@ -28,7 +31,7 @@ impl LineKind {
         match self {
             LineKind::Added => Some(colors.diff_added_line),
             LineKind::Removed => Some(colors.diff_removed_line),
-            LineKind::Context => None,
+            LineKind::Context | LineKind::Conflict => None,
         }
     }
 
@@ -37,13 +40,26 @@ impl LineKind {
         match self {
             LineKind::Added => Some(colors.diff_added_word),
             LineKind::Removed => Some(colors.diff_removed_word),
-            LineKind::Context => None,
+            LineKind::Context | LineKind::Conflict => None,
         }
     }
 }
 
-/// One line of a diff around content the caller draws: its new-file number, an edge bar, and a
-/// faint fill when it's added or removed. It's one code line tall.
+/// The column a row's line number goes in.
+pub(crate) fn number_column() -> Div {
+    div().flex_none().w(dp(44.)).pr_2().text_right()
+}
+
+/// The bar between a row's number and its content, in the hue of what the row means.
+pub(crate) fn edge_bar(hue: Option<Hsla>) -> Div {
+    div()
+        .flex_none()
+        .w(dp(2.))
+        .when_some(hue, |bar, hue| bar.bg(hue))
+}
+
+/// One line of a diff around content the caller draws: its new-file number, an edge bar in the
+/// hue of its kind, and a faint fill when it's added or removed. It's one code line tall.
 #[derive(IntoElement)]
 pub struct DiffRow {
     kind: LineKind,
@@ -70,24 +86,11 @@ impl RenderOnce for DiffRow {
             .w_full()
             .h(cx.density().code.line_height)
             .child(
-                div()
-                    .flex_none()
-                    .w(dp(44.))
-                    .pr_2()
-                    .text_right()
-                    .text_color(if self.kind == LineKind::Added {
-                        colors.diff_added
-                    } else {
-                        colors.diff_line_number
-                    })
+                number_column()
+                    .text_color(hue.unwrap_or(colors.diff_line_number))
                     .children(self.number.map(|number| number.to_string())),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w(dp(2.))
-                    .when_some(hue, |bar, hue| bar.bg(hue)),
-            )
+            .child(edge_bar(hue))
             .child(
                 div()
                     .flex_1()
@@ -103,7 +106,12 @@ impl RenderOnce for DiffRow {
 /// A row of plain text with one range of changed words, for the gallery.
 #[cfg(feature = "mocks")]
 #[derive(IntoElement)]
-struct Sample(LineKind, Option<usize>, &'static str, Option<Range<usize>>);
+pub(crate) struct Sample(
+    pub(crate) LineKind,
+    pub(crate) Option<usize>,
+    pub(crate) &'static str,
+    pub(crate) Option<Range<usize>>,
+);
 
 #[cfg(feature = "mocks")]
 impl RenderOnce for Sample {

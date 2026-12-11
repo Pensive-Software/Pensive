@@ -43,6 +43,10 @@ pub const SYNTAX_SAMPLE: &str = "review/Greeting.java";
 /// the timeline.
 pub const LANGUAGE_SAMPLE: &str = "review/greeting.rs";
 pub const HARBOR: ProjectId = ProjectId(1);
+/// Where the sample harbor repository is. It's partway through a merge, with a conflicted file.
+pub const HARBOR_ROOT: &str = "~/code/harbor";
+/// The file in [`HARBOR_ROOT`] that two conflicts are left in.
+pub const CONFLICTED_SAMPLE: &str = "src/gui/scale.rs";
 pub const LANTERN: ProjectId = ProjectId(2);
 pub const GLYPH_UI: ProjectId = ProjectId(3);
 pub const DOTFILES: ProjectId = ProjectId(4);
@@ -326,9 +330,9 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
             2 * MINUTE,
         ),
         repository(
-            "~/code/harbor",
+            HARBOR_ROOT,
             vec![
-                worktree("~/code/harbor", "morgan/ui-scaling", 26 * MINUTE),
+                worktree(HARBOR_ROOT, "morgan/ui-scaling", 26 * MINUTE),
                 worktree(
                     "~/code/harbor-wt/settings-search",
                     "agent/settings-search",

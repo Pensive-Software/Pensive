@@ -24,6 +24,8 @@ pub enum IconName {
     ChevronRight,
     ChevronUp,
     ChevronsDownUp,
+    ChevronsLeft,
+    ChevronsRight,
     ChevronsUpDown,
     CircleHelpFilled,
     CircleX,

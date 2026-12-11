@@ -2,7 +2,7 @@
 //! merging master, so it has the statuses tarkka's samples don't.
 
 use super::{Build, SampleCommit, WorktreeSamples, base, file, origin};
-use crate::{FileStatus, Staging, SymbolKind};
+use crate::{FileStatus, Staging, SymbolKind, fixtures::CONFLICTED_SAMPLE};
 
 pub(super) fn harbor() -> WorktreeSamples {
     WorktreeSamples {
@@ -10,12 +10,13 @@ pub(super) fn harbor() -> WorktreeSamples {
         upstream: origin(2),
         uncommitted: vec![
             file(
-                "src/gui/scale.rs",
+                CONFLICTED_SAMPLE,
                 FileStatus::Conflicted,
-                (4, 0),
+                (11, 0),
                 Staging::Unstaged,
             )
             .symbol(SymbolKind::Function, "ui_scale", (4, 0))
+            .symbol(SymbolKind::Function, "font_size", (5, 0))
             .lines(&[
                 (
                     ' ',
@@ -25,6 +26,18 @@ pub(super) fn harbor() -> WorktreeSamples {
                 (' ', "    window.scale_factor() * settings.ui_scale"),
                 ('+', "======="),
                 ('+', "    window.scale_factor().max(settings.min_scale)"),
+                ('+', ">>>>>>> master"),
+                (' ', "}"),
+                (' ', ""),
+                ('+', "pub const MIN_FONT: f32 = 9.0;"),
+                ('+', ""),
+                (' ', "pub fn font_size(base: f32, scale: f32) -> f32 {"),
+                (' ', "    let size = base * scale;"),
+                ('+', "<<<<<<< HEAD"),
+                (' ', "    size.round()"),
+                ('+', "======="),
+                ('+', "    let size = size.max(MIN_FONT);"),
+                ('+', "    size.round()"),
                 ('+', ">>>>>>> master"),
                 (' ', "}"),
             ]),

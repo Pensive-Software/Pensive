@@ -1,11 +1,13 @@
 //! Stateless building blocks that render from props and the theme.
 
 mod activity;
+mod answer_buttons;
 mod breadcrumb;
 mod button;
 mod button_group;
 mod card;
 mod command_palette;
+mod conflict_row;
 mod context_menu;
 mod diff;
 mod diff_stat;
@@ -55,6 +57,7 @@ use std::{rc::Rc, sync::Arc};
 use gpui::{App, ElementId, SharedString, StatefulInteractiveElement, Window};
 
 pub use activity::Activity;
+pub use answer_buttons::{Answer, AnswerButtons};
 pub use breadcrumb::Breadcrumb;
 pub use button::{Button, ButtonStyle};
 pub use button_group::ButtonGroup;
@@ -62,6 +65,7 @@ pub use card::Card;
 pub use command_palette::{
     CommandPalette, KeyHint, Leading, PaletteChip, PaletteEntry, PaletteSection, TrailingText,
 };
+pub use conflict_row::{ConflictEdge, SideLabel};
 pub use context_menu::ContextMenu;
 pub use diff::{DiffRow, LineKind};
 pub use diff_stat::DiffStat;
@@ -169,6 +173,8 @@ pub fn mocks() -> Vec<mock::Mock> {
         timeline_row::mocks(),
         title_bar::mocks(),
         diff::mocks(),
+        conflict_row::mocks(),
+        answer_buttons::mocks(),
         fade_text::mocks(),
         rail::mocks(),
         resize_handle::mocks(),

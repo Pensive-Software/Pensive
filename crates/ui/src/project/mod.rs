@@ -536,7 +536,8 @@ impl ProjectView {
             .detach();
     }
 
-    /// Puts the selected file's document in the editor, once it's open.
+    /// Puts the selected file's document in the editor, once it's open, and says whether its
+    /// conflicts are there to settle.
     fn show_selected(&mut self, cx: &mut Context<Self>) {
         let document = self.selected.as_ref().and_then(|key| {
             self.projects
@@ -544,8 +545,12 @@ impl ProjectView {
                 .document(&self.worktree, key)
                 .cloned()
         });
-        self.editor
-            .update(cx, |editor, cx| editor.set_document(document, cx));
+        let selected = self.selected.as_ref().and_then(|key| self.file(key, cx));
+        let conflicted = selected.is_some_and(|file| file.is_conflicted());
+        self.editor.update(cx, |editor, cx| {
+            editor.set_document(document, cx);
+            editor.set_conflicted(conflicted, cx);
+        });
     }
 
     /// Stages all of the file at `path`, or unstages it once it's fully staged.
