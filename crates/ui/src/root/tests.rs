@@ -753,7 +753,7 @@ fn the_mock_browser_opens_a_mock_and_puts_the_app_back(cx: &mut TestAppContext) 
     browser.update(cx, |browser, cx| browser.select_subject("project", cx));
     // The last project mock is the Dense one, which changes the density for the whole app.
     // Right stops at the last mock, however many there are.
-    cx.simulate_keystrokes(&["right"; 40].join(" "));
+    cx.simulate_keystrokes(&["right"; 80].join(" "));
     cx.simulate_keystrokes("enter");
     assert_eq!(mocks(cx), Some(true));
     assert_ne!(row_height(cx), calm);

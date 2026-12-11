@@ -1,21 +1,15 @@
-//! Discarding uncommitted files from the Changes panel: the menu on a file's row, the line that
-//! offers Undo where the row was, and where the selection goes.
+//! Discarding uncommitted files from the Changes panel: the line that offers Undo where they
+//! were, and where the selection goes.
 
 use std::path::{Path, PathBuf};
 
-use components::{Button, ButtonStyle, ContextMenu, FadeText, Icon, IconName, ListRow};
-use gpui::{
-    AnyElement, App, ClipboardItem, Context, ElementId, Pixels, Point, SharedString, Window, div,
-    prelude::*,
-};
+use components::{Button, ButtonStyle, FadeText, Icon, IconName, ListRow};
+use gpui::{AnyElement, App, Context, ElementId, SharedString, div, prelude::*};
 use model::{Discarded, FileChange, FileKey, Source};
 use theme::{ActiveTheme, IconSize, Typeset};
 
 use super::{Panel, ProjectView};
-use crate::{
-    popover::{self, Popover, PopoverHost},
-    view_callback, view_callback_with,
-};
+use crate::view_callback;
 
 /// What discarding a file's changes does to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +36,7 @@ impl DiscardVerb {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Discard => "Discard changes",
             Self::Delete => "Delete file",
@@ -65,108 +59,7 @@ impl DiscardVerb {
     }
 }
 
-/// The Changes panel's menu, open on an uncommitted file's row.
-pub(crate) struct FileMenu {
-    /// Where it was opened, in the window.
-    position: Point<Pixels>,
-    pub path: PathBuf,
-    /// What discarding the file does, unless Git won't set it aside now, as in a merge.
-    discard: Option<DiscardVerb>,
-}
-
-#[derive(Clone, Copy)]
-enum Item {
-    Discard,
-    CopyPath,
-}
-
-impl FileMenu {
-    fn items(&self) -> Vec<(IconName, &'static str, Item)> {
-        let discard = self
-            .discard
-            .map(|verb| (verb.icon(), verb.name(), Item::Discard));
-        let copy = (IconName::Copy, "Copy path", Item::CopyPath);
-        discard.into_iter().chain([copy]).collect()
-    }
-}
-
-impl PopoverHost<FileMenu> for ProjectView {
-    fn popover(&mut self) -> &mut Popover<FileMenu> {
-        &mut self.changes_panel.menu
-    }
-}
-
 impl ProjectView {
-    /// Opens the menu at `position` on the row of the uncommitted file at `path`, in place of
-    /// the path that shows while the pointer rests there.
-    pub(super) fn open_file_menu(
-        &mut self,
-        path: PathBuf,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let changes = self.changes(cx);
-        let Some(file) = changes.file(&path) else {
-            return;
-        };
-        let discard = changes.offers_stash().then(|| DiscardVerb::of(file));
-        self.tooltip = None;
-        self.tooltip_delay = None;
-        let menu = FileMenu {
-            position,
-            path,
-            discard,
-        };
-        self.open_popover(menu, window, cx);
-    }
-
-    /// Whether the menu is open on the file at `path`, whose row stays filled meanwhile.
-    pub(super) fn file_menu_on(&self, path: &Path) -> bool {
-        let menu = self.changes_panel.menu.key();
-        menu.is_some_and(|menu| menu.path == path)
-    }
-
-    pub(super) fn pick_file_menu(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((item, path)) = self.changes_panel.menu.key().and_then(|menu| {
-            let item = menu.items().get(index).map(|(_, _, item)| *item)?;
-            Some((item, menu.path.clone()))
-        }) else {
-            return;
-        };
-        PopoverHost::<FileMenu>::close_popover(self, window, cx);
-        match item {
-            Item::Discard => self.discard(vec![path], cx),
-            Item::CopyPath => {
-                let path = path.display().to_string();
-                cx.write_to_clipboard(ClipboardItem::new_string(path));
-            }
-        }
-    }
-
-    /// The menu at the place it was opened, drawn above every pane.
-    pub(super) fn file_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let (menu, opened) = self.changes_panel.menu.shown()?;
-        let items = menu
-            .items()
-            .into_iter()
-            .map(|(icon, label, _)| (icon, label));
-        let menu = ContextMenu::new(items)
-            .position(menu.position)
-            .opened(opened)
-            .on_pick(view_callback_with(cx, Self::pick_file_menu))
-            .on_close(popover::dismiss::<FileMenu, _>(cx));
-        let menu = div()
-            .on_action(popover::close_on_escape::<FileMenu, _>(cx))
-            .child(menu);
-        Some(menu.into_any_element())
-    }
-
     /// Discards the uncommitted changes to the files at `paths`, and shows the Changes panel
     /// with its files unfolded, where the line that offers Undo takes their place. The file
     /// after them is shown when one of them was.
@@ -329,21 +222,6 @@ impl ProjectView {
             )
             .into_any_element()
     }
-
-    /// Opens the menu on the row of the uncommitted file at `path` with `highlighted` filled, as
-    /// if it had been right-clicked at `position` in the window.
-    #[cfg(feature = "mocks")]
-    pub fn show_file_menu(
-        &mut self,
-        path: &str,
-        position: Point<Pixels>,
-        highlighted: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_file_menu(path.into(), position, window, cx);
-        self.changes_panel.menu.highlight(highlighted);
-    }
 }
 
 fn uncommitted(path: &Path) -> FileKey {
@@ -366,67 +244,14 @@ fn files_named(discarded: &Discarded) -> SharedString {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
-    use model::{
-        Projects,
-        fixtures::{self, FakeGit},
-    };
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use model::fixtures;
 
     use super::*;
-    use crate::test_support::click;
+    use crate::test_support::{click, project_window};
 
     const PALETTE: &str = "crates/components/src/palette.rs";
     const ROW: &str = "crates/components/src/palette/row.rs";
-
-    /// A window on the view of the sample worktree at `root`, which may be changed.
-    async fn window_on(
-        root: PathBuf,
-        cx: &mut TestAppContext,
-    ) -> (
-        Entity<ProjectView>,
-        Entity<Projects>,
-        &mut VisualTestContext,
-    ) {
-        crate::test_support::init(cx);
-        let projects = cx.new(|_| fixtures::trusting(Arc::new(FakeGit::default())));
-        let open = projects.update(cx, |projects, cx| projects.open(root.clone(), cx));
-        let project = open.await.unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            ProjectView::new(projects.clone(), project, root, window, cx)
-        });
-        cx.run_until_parked();
-        (view, projects, cx)
-    }
-
-    /// Right-clicks down the Changes panel until a row opens the menu, and returns the path of
-    /// the file it's on.
-    fn right_click_a_file(view: &Entity<ProjectView>, cx: &mut VisualTestContext) -> PathBuf {
-        let rem = cx.update(|window, _| window.rem_size());
-        let at = |y: f32| point(theme::dp(150.).to_pixels(rem), theme::dp(y).to_pixels(rem));
-        (0..100)
-            .find_map(|step| {
-                let position = at(step as f32 * 8.);
-                cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
-                cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
-                cx.run_until_parked();
-                view.read_with(cx, |view, _| {
-                    view.changes_panel.menu.key().map(|menu| menu.path.clone())
-                })
-            })
-            .expect("no row opened the menu")
-    }
-
-    fn labels(view: &Entity<ProjectView>, cx: &mut VisualTestContext) -> Vec<&'static str> {
-        view.read_with(cx, |view, _| {
-            let menu = view.changes_panel.menu.key().expect("the menu is open");
-            menu.items()
-                .into_iter()
-                .map(|(_, label, _)| label)
-                .collect()
-        })
-    }
 
     fn selected(view: &Entity<ProjectView>, cx: &mut VisualTestContext) -> Option<PathBuf> {
         view.read_with(cx, |view, _| {
@@ -441,18 +266,11 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_right_clicked_file_is_discarded_and_undo_brings_it_back(cx: &mut TestAppContext) {
-        let (view, projects, cx) = window_on(fixtures::TARKKA_ROOT.into(), cx).await;
-        assert_eq!(right_click_a_file(&view, cx), Path::new(PALETTE));
-        assert_eq!(labels(&view, cx), ["Discard changes", "Copy path"]);
-        assert_eq!(selected(&view, cx).as_deref(), Some(Path::new(PALETTE)));
-
-        view.update_in(cx, |view, window, cx| view.pick_file_menu(0, window, cx));
+    async fn undo_brings_a_discarded_file_back_and_shows_it(cx: &mut TestAppContext) {
+        let (view, projects, cx) = project_window(fixtures::TARKKA_ROOT.into(), cx).await;
+        view.update(cx, |view, cx| view.discard(vec![PALETTE.into()], cx));
         cx.run_until_parked();
         assert!(!is_uncommitted(PALETTE, &view, cx));
-        view.read_with(cx, |view, _| {
-            assert!(view.changes_panel.menu.key().is_none())
-        });
         // The file under it takes its place in the editor.
         assert_eq!(selected(&view, cx).as_deref(), Some(Path::new(ROW)));
         let discarded = projects.read_with(cx, |projects, _| {
@@ -473,7 +291,7 @@ mod tests {
     async fn the_file_under_a_discarded_one_is_shown_or_else_the_one_above(
         cx: &mut TestAppContext,
     ) {
-        let (view, _, cx) = window_on(fixtures::TARKKA_ROOT.into(), cx).await;
+        let (view, _, cx) = project_window(fixtures::TARKKA_ROOT.into(), cx).await;
         let files: Vec<_> = view.read_with(cx, |view, cx| {
             let files = view.changes(cx).uncommitted.clone();
             files.into_iter().map(|file| file.path).collect()
@@ -498,7 +316,7 @@ mod tests {
 
     #[gpui::test]
     async fn discarding_a_file_that_isnt_shown_leaves_the_selection(cx: &mut TestAppContext) {
-        let (view, _, cx) = window_on(fixtures::TARKKA_ROOT.into(), cx).await;
+        let (view, _, cx) = project_window(fixtures::TARKKA_ROOT.into(), cx).await;
         view.update(cx, |view, cx| view.discard(vec![ROW.into()], cx));
         cx.run_until_parked();
         assert!(!is_uncommitted(ROW, &view, cx));
@@ -506,25 +324,8 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_file_no_commit_has_is_offered_for_deletion(cx: &mut TestAppContext) {
-        let (view, _, cx) = window_on(fixtures::TARKKA_ROOT.into(), cx).await;
-        view.update_in(cx, |view, window, cx| {
-            view.open_file_menu(ROW.into(), Point::default(), window, cx)
-        });
-        assert_eq!(labels(&view, cx), ["Delete file", "Copy path"]);
-    }
-
-    /// Harbor's sample is partway through a merge, where Git's stash would end the merge.
-    #[gpui::test]
-    async fn a_merge_left_to_finish_offers_no_discard(cx: &mut TestAppContext) {
-        let (view, _, cx) = window_on("~/code/harbor".into(), cx).await;
-        right_click_a_file(&view, cx);
-        assert_eq!(labels(&view, cx), ["Copy path"]);
-    }
-
-    #[gpui::test]
     async fn discarding_everything_leaves_one_line_and_nothing_selected(cx: &mut TestAppContext) {
-        let (view, projects, cx) = window_on(fixtures::TARKKA_ROOT.into(), cx).await;
+        let (view, projects, cx) = project_window(fixtures::TARKKA_ROOT.into(), cx).await;
         view.update(cx, |view, cx| view.discard_all(cx));
         cx.run_until_parked();
         view.read_with(cx, |view, cx| {

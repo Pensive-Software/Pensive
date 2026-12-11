@@ -185,7 +185,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 |view, window, cx| {
                     let at = at(window, 150., 142.);
                     let path = "crates/components/src/palette.rs";
-                    view.show_file_menu(path, at, Some(0), window, cx)
+                    view.show_changes_menu(Some(path), at, Some(0), window, cx)
                 },
                 window,
                 cx,
@@ -196,7 +196,17 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 |view, window, cx| {
                     let at = at(window, 150., 172.);
                     let path = "crates/components/src/palette/row.rs";
-                    view.show_file_menu(path, at, None, window, cx)
+                    view.show_changes_menu(Some(path), at, None, window, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "more_menu", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    let at = at(window, 232., 110.);
+                    view.show_changes_menu(None, at, Some(1), window, cx)
                 },
                 window,
                 cx,

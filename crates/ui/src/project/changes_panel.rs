@@ -17,7 +17,7 @@ use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
 use super::{
     Control, FileLayout, ProjectView, Source,
-    discard::FileMenu,
+    changes_menu::ChangesMenu,
     files::{FileRow, file_rows},
 };
 use crate::{
@@ -49,8 +49,8 @@ pub(super) struct ChangesPanel {
     /// Files whose symbols are hidden in the symbol layout.
     folded: Vec<FileKey>,
     timeline: Timeline,
-    /// The menu on an uncommitted file's row.
-    pub(super) menu: Popover<FileMenu>,
+    /// The menu on an uncommitted file's row, or the More button's.
+    pub(super) menu: Popover<ChangesMenu>,
     /// How the editor shows files while this panel is shown: their changes, until another mode
     /// is picked here.
     pub editor_mode: Mode,
@@ -447,7 +447,7 @@ impl ProjectView {
                     }),
             )
             .child(self.commit_box(changes, cx))
-            .children(self.file_menu(cx))
+            .children(self.changes_menu(cx))
     }
 
     /// What shows in place of the timeline until the changes are read: a spinner, or why the
@@ -489,7 +489,7 @@ impl ProjectView {
             )
             .child(
                 (self.changes_panel.timeline.scroll)
-                    .wheel_layer_then(cx, popover::close_on_scroll::<FileMenu, _>(cx)),
+                    .wheel_layer_then(cx, popover::close_on_scroll::<ChangesMenu, _>(cx)),
             )
     }
 
@@ -723,7 +723,7 @@ impl ProjectView {
                         )
                     }),
             )
-            .children(self.stash_button(changes.offers_stash(), cx))
+            .children(self.more_button(changes.offers_stash(), cx))
             .child(
                 SegmentedControl::icons(
                     "file-layout",

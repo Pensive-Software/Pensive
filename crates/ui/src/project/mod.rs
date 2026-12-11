@@ -3,6 +3,7 @@
 
 pub(crate) mod background_fetch;
 pub(crate) mod base_branch;
+mod changes_menu;
 mod changes_panel;
 mod discard;
 mod file_tree;
