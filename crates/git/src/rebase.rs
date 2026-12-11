@@ -12,8 +12,7 @@ use crate::{command::Runner, conflicts, merge::message};
 /// commit that stopped still has a conflict.
 pub(crate) fn go_on(cli: &Runner<'_>) -> Result<Merged> {
     let conflicted = conflicts::any(cli)?;
-    // Git would open an editor on the message, which stays as the commit had it.
-    match cli.git(&["-c", "core.editor=true", "rebase", "--continue"]) {
+    match cli.git(&["rebase", "--continue"]) {
         Ok(_) => Ok(Merged::Done),
         Err(_) if rebasing(cli).is_some() && conflicts::stopped_on(cli, conflicted)? => {
             Ok(Merged::Conflicted)

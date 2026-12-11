@@ -1681,6 +1681,33 @@ mod tests {
     }
 
     #[test]
+    fn continuing_a_rebase_opens_no_editor_even_when_the_shell_names_one() {
+        // Git takes the editor from the environment Tarkka started in, so the rebase runs in a
+        // copy of this test binary started with an editor that fails.
+        let name = "tests::continuing_a_rebase_under_the_shells_editor";
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--ignored", "--test-threads=1"])
+            .env("GIT_EDITOR", "false")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert!(out.contains("test result: ok. 1 passed"), "{out}");
+    }
+
+    #[test]
+    #[ignore = "run by continuing_a_rebase_opens_no_editor_even_when_the_shell_names_one"]
+    fn continuing_a_rebase_under_the_shells_editor() {
+        let (cli, repo) = (GitCli::from_env(), diverged(true));
+        let path = repo.path();
+        let pulled = cli.pull_with(&path, Trust::Trusted, Reconcile::Rebase);
+        assert_eq!(pulled.unwrap(), Merged::Conflicted);
+        repo.write("file", "both\n");
+        repo.set_staged(&["file".into()], true).unwrap();
+        let went_on = cli.continue_rebase(&path, Trust::Trusted);
+        assert_eq!(went_on.unwrap(), Merged::Done);
+    }
+
+    #[test]
     fn a_failed_clone_leaves_no_folders_behind() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nowhere.git");
