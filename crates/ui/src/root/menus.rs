@@ -18,10 +18,8 @@ impl Tarkka {
         if !self.palette_open() {
             return;
         }
-        let shown = self.shown_worktree(cx);
-        let shown = shown.map(|(project, worktree)| (project, worktree.to_path_buf()));
         self.palette
-            .update(cx, |palette, cx| palette.open_menu(shown, menu, cx));
+            .update(cx, |palette, cx| palette.open_menu(menu, cx));
     }
 
     /// The part of the title bar the palette is open under, while it's open as a menu.

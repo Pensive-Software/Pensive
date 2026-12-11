@@ -23,6 +23,8 @@ pub enum Keyword {
     Clone,
     /// A new repository, named by what's typed after it.
     New,
+    /// The line of the editor's file whose number is typed after it.
+    Line,
 }
 
 struct Definition {
@@ -44,6 +46,7 @@ impl Keyword {
         Keyword::Stash,
         Keyword::Clone,
         Keyword::New,
+        Keyword::Line,
     ];
 
     fn definition(&self) -> Definition {
@@ -89,6 +92,11 @@ impl Keyword {
             Keyword::New => Definition {
                 prefix: "new:",
                 placeholder: "Name the repository",
+                keeps_query: false,
+            },
+            Keyword::Line => Definition {
+                prefix: "line:",
+                placeholder: "Line number",
                 keeps_query: false,
             },
         }

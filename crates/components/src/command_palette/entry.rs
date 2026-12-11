@@ -62,6 +62,7 @@ pub struct PaletteEntry {
     code: bool,
     matches: Vec<Range<usize>>,
     detail: Option<SharedString>,
+    code_detail: bool,
     description: Option<SharedString>,
     description_color: ColorRole,
     trailing: Vec<TrailingText>,
@@ -80,6 +81,7 @@ impl PaletteEntry {
             code: false,
             matches: Vec::new(),
             detail: None,
+            code_detail: false,
             description: None,
             description_color: |colors| colors.text_faint,
             trailing: Vec::new(),
@@ -122,6 +124,12 @@ impl PaletteEntry {
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
         self
+    }
+
+    /// The detail in the code font, for text out of a file, such as the line a row goes to.
+    pub fn code_detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.code_detail = true;
+        self.detail(detail)
     }
 
     /// A second line, for information worth the extra height.
@@ -268,6 +276,7 @@ impl PaletteEntry {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
+                                    .font_family(font(self.code_detail))
                                     .typeset(density.small)
                                     .line_height(density.body.line_height)
                                     .text_color(colors.text_faint)

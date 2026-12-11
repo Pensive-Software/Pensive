@@ -62,6 +62,7 @@ actions!(
         OpenFolder,
         SwitchBranch,
         ShowStashes,
+        GoToLine,
         ZoomIn,
         ZoomOut,
         ResetZoom,
@@ -84,6 +85,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-,", OpenSettings, None, cx),
         key_binding("secondary-o", OpenFolder, None, cx),
         key_binding("secondary-b", SwitchBranch, None, cx),
+        key_binding("ctrl-g", GoToLine, None, cx),
         key_binding("secondary-=", ZoomIn, None, cx),
         key_binding("secondary--", ZoomOut, None, cx),
         key_binding("secondary-0", ResetZoom, None, cx),
@@ -330,8 +332,11 @@ impl Tarkka {
         let tab = tab.unwrap_or_else(|| OPEN_ON.get(window, cx));
         let shown = self.shown_worktree(cx);
         let shown = shown.map(|(project, worktree)| (project, worktree.to_path_buf()));
-        self.palette
-            .update(cx, |palette, cx| palette.reset(shown, tab, overlay, cx));
+        let editor = self.project_view();
+        let editor = editor.map(|view| view.read(cx).editor().downgrade());
+        self.palette.update(cx, |palette, cx| {
+            palette.reset(shown, editor, tab, overlay, cx)
+        });
         window.focus(&self.palette.focus_handle(cx), cx);
         cx.notify();
     }
@@ -661,6 +666,11 @@ impl Tarkka {
                 if let Some(view) = self.project_view() {
                     view.update(cx, |view, cx| view.new_file(window, cx));
                 }
+            }
+            PaletteEvent::GoToLine(line) => {
+                self.close_palette_for(window, cx, |view, window, cx| {
+                    view.go_to_line(line, window, cx)
+                })
             }
             PaletteEvent::Sync(control) => {
                 self.close_palette_for(window, cx, |view, _, cx| view.sync(control, cx))
@@ -1033,6 +1043,9 @@ impl Render for Tarkka {
             }))
             .on_action(cx.listener(|tarkka, _: &SwitchBranch, window, cx| {
                 tarkka.open_palette_scoped(Keyword::Branch, window, cx)
+            }))
+            .on_action(cx.listener(|tarkka, _: &GoToLine, window, cx| {
+                tarkka.open_palette_scoped(Keyword::Line, window, cx)
             }))
             .on_action(|_: &ZoomIn, _, cx| theme::step_zoom(1, cx))
             .on_action(|_: &ZoomOut, _, cx| theme::step_zoom(-1, cx))

@@ -228,6 +228,7 @@ mod tests {
         Query {
             projects,
             shown: Some((HARBOR, Path::new(ROOT))),
+            file: None,
             worktree_parent: None,
             desktop: Box::leak(Box::default()),
             tab: Tab::All,
