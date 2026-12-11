@@ -121,7 +121,7 @@ fn source_ranges(document: &Document, side: DocumentSide, rows: &[Row]) -> Vec<R
                 };
                 (*line, bytes)
             }
-            (DocumentSide::New, Row::Line { line, .. }) => {
+            (DocumentSide::New, Row::Line { line, .. } | Row::Sided { line, .. }) => {
                 let text = document.text();
                 if *line >= text.len_lines() {
                     continue;
