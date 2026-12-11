@@ -456,7 +456,7 @@ impl Render for Editor {
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
         let editor = div().id("editor").track_focus(&self.focus_handle);
-        text_editing::attach(editor, CONTEXT, cx)
+        let editor = text_editing::attach(editor, CONTEXT, cx)
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::select_up))
@@ -467,11 +467,15 @@ impl Render for Editor {
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::indent))
+            .on_action(cx.listener(Self::outdent))
+            .on_action(cx.listener(Self::toggle_comment))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::next_conflict))
             .on_action(cx.listener(Self::previous_conflict))
+            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::close_find))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -531,6 +535,13 @@ impl Render for Editor {
                 )
                 .absolute()
                 .inset_0(),
-            )
+            );
+        // The find field sits beside the editor, so the editor's keys don't reach what's typed
+        // in it.
+        div()
+            .relative()
+            .size_full()
+            .child(editor)
+            .children(self.find_field(cx))
     }
 }

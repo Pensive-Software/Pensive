@@ -42,6 +42,20 @@ pub(crate) fn mocks() -> Vec<Mock> {
             editor(Mode::Plain, Source::Uncommitted, window, cx)
         })
         .size(760., 290.),
+        // The find field over the code, with the first match from the cursor selected.
+        Mock::new("editor", "find", |window, cx| {
+            finding("preview", window, cx)
+        })
+        .size(760., 390.),
+        Mock::new("editor", "find_no_matches", |window, cx| {
+            finding("previews", window, cx)
+        })
+        .size(760., 390.),
+        Mock::new("editor", "find_dense", |window, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            finding("preview", window, cx)
+        })
+        .size(760., 390.),
         // Inferred types and parameter names, an error and a warning, from a language server.
         Mock::new("editor", "language_server", |window, cx| {
             language(Mode::File, None, window, cx)
@@ -56,21 +70,21 @@ pub(crate) fn mocks() -> Vec<Mock> {
         Mock::new("editor", "language_hover", |window, cx| {
             language(
                 Mode::File,
-                Some(Pointer::Rests("shorten(&greeting)")),
+                Some(Then::Rests("shorten(&greeting)")),
                 window,
                 cx,
             )
         })
         .size(760., 620.),
         Mock::new("editor", "language_problem_hover", |window, cx| {
-            language(Mode::File, Some(Pointer::Rests("nme)")), window, cx)
+            language(Mode::File, Some(Then::Rests("nme)")), window, cx)
         })
         .size(760., 620.),
         // Ctrl held with the pointer on a call, which a click goes to the definition of.
         Mock::new("editor", "language_link", |window, cx| {
             language(
                 Mode::File,
-                Some(Pointer::HoldsCtrl("shorten(&greeting)")),
+                Some(Then::HoldsCtrl("shorten(&greeting)")),
                 window,
                 cx,
             )
@@ -205,41 +219,58 @@ fn panes(answers: &'static [(ConflictSide, Answer)], window: &mut Window, cx: &m
     )
 }
 
-/// Where the pointer is, on the first occurrence of some text.
-#[derive(Clone, Copy)]
-enum Pointer {
-    Rests(&'static str),
-    HoldsCtrl(&'static str),
+/// The syntax sample's changes, with the find field open on `query`.
+fn finding(query: &'static str, window: &mut Window, cx: &mut App) -> AnyView {
+    open(
+        TARKKA_ROOT,
+        SYNTAX_SAMPLE,
+        Mode::Changes,
+        Source::Uncommitted,
+        move |editor, _, window, cx| Then::Finds(query).happen(editor, window, cx),
+        window,
+        cx,
+    )
 }
 
-/// The Rust sample, analyzed by the fake language server, with the pointer on it when there's
-/// a `pointer`.
-fn language(mode: Mode, pointer: Option<Pointer>, window: &mut Window, cx: &mut App) -> AnyView {
-    let point = move |editor: &mut Editor,
-                      _: &Entity<Projects>,
-                      window: &mut Window,
-                      cx: &mut Context<Editor>| {
-        let (Some(pointer), Some(text)) = (pointer, editor.text(cx)) else {
-            return;
+/// What happens once the sample is open: the pointer rests on the first occurrence of some
+/// text, or holds Ctrl there, or the find field opens on a query.
+#[derive(Clone, Copy)]
+enum Then {
+    Rests(&'static str),
+    HoldsCtrl(&'static str),
+    Finds(&'static str),
+}
+
+impl Then {
+    fn happen(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        let offset = |on: &str, cx: &App| {
+            let text = editor.text(cx).expect("the sample is open").to_string();
+            text.find(on).expect("the sample has the text")
         };
-        let (Pointer::Rests(on) | Pointer::HoldsCtrl(on)) = pointer;
-        let offset = text.to_string().find(on).expect("the sample has the text");
-        match pointer {
-            Pointer::Rests(_) => {
+        match self {
+            Then::Rests(on) => {
                 // About where the text is, past the line numbers.
                 let x = dp(300.).to_pixels(window.rem_size());
-                editor.hover(offset, x, cx);
+                editor.hover(offset(on, cx), x, cx);
             }
-            Pointer::HoldsCtrl(_) => editor.show_link(offset, cx),
+            Then::HoldsCtrl(on) => editor.show_link(offset(on, cx), cx),
+            Then::Finds(query) => editor.find_text(query, window, cx),
         }
-    };
-    let source = Source::Uncommitted;
+    }
+}
+
+/// The Rust sample, analyzed by the fake language server, and what happens `then`.
+fn language(mode: Mode, then: Option<Then>, window: &mut Window, cx: &mut App) -> AnyView {
     open(
         TARKKA_ROOT,
         LANGUAGE_SAMPLE,
         mode,
-        source,
-        point,
+        Source::Uncommitted,
+        move |editor, _, window, cx| {
+            if let Some(then) = then {
+                then.happen(editor, window, cx);
+            }
+        },
         window,
         cx,
     )
