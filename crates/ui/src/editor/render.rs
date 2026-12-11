@@ -386,6 +386,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::indent))
             .on_action(cx.listener(Self::outdent))
+            .on_action(cx.listener(Self::toggle_comment))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::save))
