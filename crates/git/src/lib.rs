@@ -447,6 +447,14 @@ mod tests {
         }
 
         /// The object `rev` names.
+        /// Whether Git counts `branch` as merged into the branch checked out.
+        fn merged(&self, branch: &str) -> bool {
+            let mut merged = self.command();
+            merged.args(["branch", "--merged", "HEAD"]);
+            let merged = String::from_utf8(merged.output().unwrap().stdout).unwrap();
+            merged.lines().any(|line| line.trim() == branch)
+        }
+
         fn rev_parse(&self, rev: &str) -> String {
             let sha = GitCli::from_env()
                 .at(&self.path(), Trust::Trusted)
@@ -1422,6 +1430,39 @@ mod tests {
         repo.run(&["mv", "renamed.rs", "moved.rs"]);
         repo.write("moved.rs", "four\nfive\nsix\nseven\n");
         model::fixtures::contract::git(&GitCli::from_env(), &repo.path());
+    }
+
+    /// A merge that Git committed itself, as a merge made in Tarkka is, on a branch with a commit
+    /// of its own. Amending it must keep both of its parents.
+    #[test]
+    fn keeps_the_contract_for_a_merge_commit() {
+        let repo = Repo::new();
+        repo.write("file", "base\n");
+        repo.commit_all("base");
+        repo.run(&["switch", "-q", "-c", "other"]);
+        repo.write("other", "theirs\n");
+        repo.commit_all("theirs");
+        repo.run(&["switch", "-q", "-c", "feat", "main"]);
+        repo.write("mine", "mine\n");
+        repo.commit_all("mine");
+        repo.run(&["merge", "-q", "--no-ff", "--no-edit", "other"]);
+        let parents = |repo: &Repo| {
+            let mut listed = repo.command();
+            listed.args(["rev-list", "--parents", "-n1", "HEAD"]);
+            let listed = String::from_utf8(listed.output().unwrap().stdout).unwrap();
+            listed.split_whitespace().count() - 1
+        };
+        assert_eq!(parents(&repo), 2);
+        let git = GitCli::from_env();
+        let base = git.changes(&repo.path(), Trust::Trusted, 0, Some("main"));
+        assert!(base.unwrap().commits[0].merge);
+
+        model::fixtures::contract::merge_commit(&git, &repo.path());
+        assert_eq!(parents(&repo), 2, "amending dropped a parent");
+        assert!(
+            repo.merged("other"),
+            "the other branch no longer counts as merged"
+        );
     }
 
     #[test]

@@ -139,9 +139,10 @@ impl ProjectView {
     }
 
     /// Takes the newest commit off the branch, after a warning when it's pushed. Its changes
-    /// stay staged.
+    /// stay staged. A merge stays, since committing its changes again wouldn't make a merge.
     pub(crate) fn undo_last_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.rewritable(cx) {
+        let undoable = self.changes(cx).can_undo_commit();
+        match self.rewritable(cx).filter(|_| undoable) {
             Some(commit) if commit.pushed => self.open_popover(Rewrite::Undo, window, cx),
             Some(commit) => self.undo_commit_now(commit, cx),
             None => {}

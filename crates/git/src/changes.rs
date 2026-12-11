@@ -109,6 +109,7 @@ fn log(
         .into_iter()
         .map(|logged| Commit {
             pushed: pushed(&logged.sha),
+            merge: logged.merge,
             sha: logged.sha.into(),
             title: logged.title.into(),
             description: logged.description.map(Into::into),

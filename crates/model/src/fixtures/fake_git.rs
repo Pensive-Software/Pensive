@@ -1010,6 +1010,23 @@ mod tests {
         contract::git(&FakeGit::default(), Path::new(HARBOR_ROOT));
     }
 
+    /// Harbor's merge, committed once its conflicted file is staged.
+    #[test]
+    fn keeps_the_contract_for_a_merge_commit() {
+        let (git, harbor) = (FakeGit::default(), Path::new(HARBOR_ROOT));
+        let changes = git.changes(harbor, Trust::Trusted, 0, None).unwrap();
+        let conflicted = changes
+            .uncommitted
+            .iter()
+            .filter(|file| file.is_conflicted());
+        let conflicted: Vec<_> = conflicted.map(|file| file.path.clone()).collect();
+        git.set_staged(harbor, Trust::Trusted, &conflicted, true)
+            .unwrap();
+        git.commit(harbor, Trust::Trusted, "Merge the other branch")
+            .unwrap();
+        contract::merge_commit(&git, harbor);
+    }
+
     #[test]
     fn keeps_the_table_of_states() {
         contract::states(&mut |state, check| {

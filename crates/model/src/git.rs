@@ -95,8 +95,9 @@ pub trait GitBackend: Send + Sync + Debug {
     fn undo_amend(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()>;
 
     /// Takes the branch's newest commit off it and leaves that commit's changes staged, beside
-    /// whatever was staged already. Fails when the branch has no commit of its own, and while a
-    /// merge or a conflict is left to finish.
+    /// whatever was staged already. Fails when the branch has no commit of its own, while a
+    /// merge or a conflict is left to finish, and when that commit is a merge, whose changes
+    /// would commit again as an ordinary commit.
     fn undo_commit(&self, worktree: &Path, trust: Trust) -> Result<()>;
 
     /// Downloads what the remotes have, so the changes can say how far behind the upstream is.

@@ -28,7 +28,10 @@ enum MenuOn {
     /// The More button, for every uncommitted file.
     Uncommitted,
     /// The row of the branch's newest commit.
-    NewestCommit,
+    NewestCommit {
+        /// Whether it can be undone, which a merge can't.
+        undo: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -56,10 +59,12 @@ impl ChangesMenu {
                     (discard, "Discard all changes", Item::DiscardAll),
                 ]
             }
-            MenuOn::NewestCommit => vec![
-                (IconName::GitCommitHorizontal, "Amend commit…", Item::Amend),
-                (IconName::RotateCcw, "Undo commit", Item::UndoCommit),
-            ],
+            MenuOn::NewestCommit { undo } => {
+                let amend = IconName::GitCommitHorizontal;
+                let amend = (amend, "Amend commit…", Item::Amend);
+                let undo = undo.then_some((IconName::RotateCcw, "Undo commit", Item::UndoCommit));
+                [amend].into_iter().chain(undo).collect()
+            }
         }
     }
 
@@ -67,7 +72,7 @@ impl ChangesMenu {
     fn file(&self) -> Option<&Path> {
         match &self.on {
             MenuOn::File { path, .. } => Some(path),
-            MenuOn::Uncommitted | MenuOn::NewestCommit => None,
+            MenuOn::Uncommitted | MenuOn::NewestCommit { .. } => None,
         }
     }
 }
@@ -121,7 +126,8 @@ impl ProjectView {
         cx: &mut Context<Self>,
     ) {
         if self.rewritable(cx).is_some() {
-            let on = MenuOn::NewestCommit;
+            let undo = self.changes(cx).can_undo_commit();
+            let on = MenuOn::NewestCommit { undo };
             self.open_popover(ChangesMenu { position, on }, window, cx);
         }
     }
@@ -129,7 +135,7 @@ impl ProjectView {
     /// Whether the menu is open on the newest commit, whose row stays filled meanwhile.
     pub(super) fn commit_menu_open(&self) -> bool {
         let menu = self.changes_panel.menu.key();
-        menu.is_some_and(|menu| matches!(menu.on, MenuOn::NewestCommit))
+        menu.is_some_and(|menu| matches!(menu.on, MenuOn::NewestCommit { .. }))
     }
 
     /// Whether the menu is open on the file at `path`, whose row stays filled meanwhile.
@@ -342,6 +348,43 @@ mod tests {
             view.pick_changes_menu(0, window, cx)
         });
         assert!(view.read_with(cx, |view, cx| view.amending(cx).is_some()));
+    }
+
+    /// Harbor's merge, committed once its conflicted file is staged, is a merge commit. Undoing
+    /// it and committing again would make an ordinary commit.
+    #[gpui::test]
+    async fn a_merge_commit_offers_amend_but_not_undo(cx: &mut TestAppContext) {
+        let (view, projects, cx) = project_window("~/code/harbor".into(), cx).await;
+        let harbor = Path::new("~/code/harbor");
+        let conflicted = uncommitted(&view, cx).into_iter().find(|path| {
+            view.read_with(cx, |view, cx| {
+                let changes = view.changes(cx);
+                changes.file(path).is_some_and(|file| file.is_conflicted())
+            })
+        });
+        let conflicted = conflicted.expect("the sample has no conflict");
+        projects.update(cx, |projects, cx| {
+            projects.set_staged(harbor, &conflicted, true, cx)
+        });
+        let commit = projects.update(cx, |projects, cx| {
+            projects.commit(harbor, "Merge the other branch".into(), cx)
+        });
+        commit.await.unwrap();
+        cx.run_until_parked();
+        let merge = view.read_with(cx, |view, cx| view.changes(cx).commits[0].clone());
+        assert!(merge.merge);
+
+        view.update_in(cx, |view, window, cx| {
+            view.open_commit_menu(Point::default(), window, cx)
+        });
+        assert_eq!(labels(&view, cx), ["Amend commit…"]);
+        view.update_in(cx, |view, window, cx| {
+            PopoverHost::<ChangesMenu>::close_popover(view, window, cx);
+            view.undo_last_commit(window, cx)
+        });
+        cx.run_until_parked();
+        let newest = view.read_with(cx, |view, cx| view.changes(cx).commits[0].sha.clone());
+        assert_eq!(newest, merge.sha, "it undid the merge");
     }
 
     #[gpui::test]

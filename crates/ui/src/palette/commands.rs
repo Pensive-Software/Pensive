@@ -271,7 +271,8 @@ pub(crate) fn commands(
         Action::Narrow(Keyword::Branch) => allows(Changes::can_switch),
         Action::Narrow(Keyword::Merge) | Action::Sync(Control::Pull) => allows(Changes::can_merge),
         Action::Stash | Action::Discard(_) | Action::DiscardAll => allows(Changes::offers_stash),
-        Action::Amend | Action::UndoCommit => allows(Changes::can_rewrite),
+        Action::Amend => allows(Changes::can_rewrite),
+        Action::UndoCommit => allows(Changes::can_undo_commit),
         Action::Narrow(Keyword::Stash) => allows(Changes::can_apply_stash),
         _ => true,
     });

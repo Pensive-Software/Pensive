@@ -1,6 +1,6 @@
 //! Records what's staged as a new commit or in the newest one, and takes the newest one back off.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::command::Runner;
 
@@ -26,8 +26,13 @@ pub(crate) fn undo_amend(cli: &Runner<'_>, sha: &str) -> Result<()> {
     cli.git(&["reset", "--soft", "-q", sha]).map(drop)
 }
 
-/// Takes the newest commit off the branch and leaves its changes staged.
+/// Takes the newest commit off the branch and leaves its changes staged. A merge is refused,
+/// since Git would go back to its first parent and leave what it merged staged, which commits
+/// again as an ordinary commit that no longer joins the two branches.
 pub(crate) fn undo(cli: &Runner<'_>) -> Result<()> {
+    if cli.git(&["rev-parse", "-q", "--verify", "HEAD^2"]).is_ok() {
+        bail!("the newest commit is a merge, which committing again wouldn't make");
+    }
     match cli.git(&["rev-parse", "-q", "--verify", "HEAD^"]) {
         Ok(_) => cli.git(&["reset", "--soft", "-q", "HEAD^"]).map(drop),
         // A repository's first commit has none before it, so the branch goes back to having none.

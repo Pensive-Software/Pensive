@@ -246,7 +246,8 @@ impl FakeWorktree {
         let Some(parent) = self.parent_tree() else {
             bail!("a merge or a conflict is left to finish, or there's no commit to amend");
         };
-        let amended = self.record(&parent, sha, message)?;
+        let mut amended = self.record(&parent, sha, message)?;
+        amended.commit.merge = self.commits[0].commit.merge;
         let replaced = std::mem::replace(&mut self.commits[0], amended);
         let sha = replaced.commit.sha.clone();
         let head = std::mem::replace(&mut self.head, self.index.clone());
@@ -274,6 +275,9 @@ impl FakeWorktree {
         let Some(parent) = self.parent_tree() else {
             bail!("a merge or a conflict is left to finish, or there's no commit to undo");
         };
+        if self.commits[0].commit.merge {
+            bail!("the newest commit is a merge, which committing again wouldn't make");
+        }
         self.commits.remove(0);
         self.head = parent;
         self.replaced = None;
@@ -325,6 +329,7 @@ impl FakeWorktree {
             description: (!description.is_empty())
                 .then(|| SharedString::from(description.to_owned())),
             pushed: false,
+            merge: self.in_progress.is_some(),
             files: files.into(),
         };
         Ok(Recorded { commit, versions })

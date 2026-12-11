@@ -939,6 +939,7 @@ fn the_newest_commit_is_amended_and_undone(backend: &dyn GitBackend, worktree: &
         assert_eq!(shas(&read()), shas(&before));
         return;
     }
+    assert!(before.can_undo_commit(), "the newest commit is a merge");
     let unstaged = |file: &&FileChange| file.staging() == Staging::Unstaged;
     let more = before.uncommitted.iter().find(unstaged).cloned();
     let more = [more.expect("a file is left unstaged")];
@@ -1003,6 +1004,29 @@ fn the_newest_commit_is_amended_and_undone(backend: &dyn GitBackend, worktree: &
         .commit(worktree, Trusted, "Commit from the contract again")
         .unwrap();
     assert_eq!(files(&read()), files(&before));
+}
+
+/// Checks `backend` on a worktree whose branch's newest commit is a merge, with nothing left to
+/// finish. The changes say it's one and that it can't be undone, and undoing it is refused and
+/// leaves it, since its changes would commit again as an ordinary commit. Amending it keeps it
+/// a merge.
+pub fn merge_commit(backend: &dyn GitBackend, worktree: &Path) {
+    let read = || backend.changes(worktree, Trusted, 0, None).unwrap();
+    let before = read();
+    assert!(before.commits[0].merge, "the newest commit isn't a merge");
+    assert!(before.can_rewrite() && !before.can_undo_commit());
+    assert!(
+        backend.undo_commit(worktree, Trusted).is_err(),
+        "undid a merge"
+    );
+    assert_eq!(read().commits[0].sha, before.commits[0].sha);
+
+    backend.amend(worktree, Trusted, "Merged, amended").unwrap();
+    let amended = read();
+    assert_eq!(amended.commits[0].title, "Merged, amended");
+    assert!(amended.commits[0].merge, "amending left an ordinary commit");
+    assert_eq!(amended.commits.len(), before.commits.len());
+    assert!(backend.undo_commit(worktree, Trusted).is_err());
 }
 
 /// After a fetch and a push, the branch has an upstream with every commit. A pull then leaves
