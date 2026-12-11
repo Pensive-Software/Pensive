@@ -542,6 +542,8 @@ impl ProjectView {
         if key.source == Source::Uncommitted {
             self.files_panel.follow(&key.path, self.scope(), cx);
         }
+        self.entering_conflicts
+            .take_if(|(entering, _)| *entering != key);
         self.selected = Some(key);
         self.selected_symbol = symbol;
         self.resolving = None;
