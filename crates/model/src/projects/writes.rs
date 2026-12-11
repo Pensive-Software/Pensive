@@ -375,7 +375,7 @@ impl Projects {
     /// Runs `work` on `worktree` after every write before it, so a push sees the commit just
     /// made, then reads the changes again whether or not Git accepted it. A failure is reported as
     /// `failure` says and returned.
-    fn write<T: Send + 'static>(
+    pub(super) fn write<T: Send + 'static>(
         &mut self,
         worktree: &Path,
         failure: Failure,
@@ -434,12 +434,13 @@ pub fn stash_conflicted(restore: Restore) -> Notice {
 }
 
 /// The names of the first two `files`, and how many more there are.
-fn stash_message(files: &[FileChange]) -> String {
-    let names: Vec<_> = files.iter().take(2).map(FileChange::name).collect();
-    let names = names.join(", ");
-    match files.len() {
-        0..=2 => names,
-        count => format!("{names} and {} more", count - 2),
+pub(super) fn stash_message<'a>(files: impl IntoIterator<Item = &'a FileChange>) -> String {
+    let names: Vec<_> = files.into_iter().map(FileChange::name).collect();
+    match &names[..] {
+        [first, second, more @ ..] if !more.is_empty() => {
+            format!("{first}, {second} and {} more", more.len())
+        }
+        names => names.join(", "),
     }
 }
 

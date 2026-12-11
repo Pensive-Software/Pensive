@@ -392,6 +392,32 @@ impl FakeGit {
         format!("{prefix}{made:036x}").into()
     }
 
+    /// Lists `files` set aside in `worktree` as its repository's newest stash, and returns its
+    /// sha.
+    fn keep_stash(
+        &self,
+        worktree: &Path,
+        message: &str,
+        files: Vec<SetAside>,
+    ) -> Result<SharedString> {
+        let repository = self.sample(worktree)?;
+        let branch = repository.worktrees.iter().find(|it| it.path == worktree);
+        let stash = Stash {
+            sha: self.new_sha("57a5"),
+            branch: branch.and_then(|it| it.branch.clone()),
+            message: message.to_owned().into(),
+            made: crate::clock::now(),
+        };
+        let sha = stash.sha.clone();
+        self.stashes
+            .lock()
+            .expect("not poisoned")
+            .entry(repository.root)
+            .or_default()
+            .insert(0, MadeStash { stash, files });
+        Ok(sha)
+    }
+
     /// Refuses as Git does, saying why it's `refused`, unless the worktree's changes say it
     /// `allows` this.
     fn refuse_unless(
@@ -736,22 +762,8 @@ impl GitBackend for FakeGit {
             Changes::can_stash,
             "there are no changes to stash, or a conflict is left to resolve",
         )?;
-        let repository = self.sample(worktree)?;
         let files = self.in_worktree(worktree, |state| Ok(state.set_aside()))?;
-        let branch = repository.worktrees.iter().find(|it| it.path == worktree);
-        let stash = Stash {
-            sha: self.new_sha("57a5"),
-            branch: branch.and_then(|it| it.branch.clone()),
-            message: message.to_owned().into(),
-            made: crate::clock::now(),
-        };
-        self.stashes
-            .lock()
-            .expect("not poisoned")
-            .entry(repository.root)
-            .or_default()
-            .insert(0, MadeStash { stash, files });
-        Ok(())
+        self.keep_stash(worktree, message, files).map(drop)
     }
 
     /// Never conflicts, and refuses when a file it brings back is uncommitted.
@@ -792,6 +804,33 @@ impl GitBackend for FakeGit {
             bail!("there's no stash {sha}");
         }
         Ok(())
+    }
+
+    fn discard(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        paths: &[PathBuf],
+        message: &str,
+    ) -> Result<String> {
+        trust.allow_write()?;
+        self.refuse_write(RefusedWrite::Stash, worktree)?;
+        self.refuse_unless(
+            worktree,
+            Changes::can_stash,
+            "there are no changes to stash, or a conflict is left to resolve",
+        )?;
+        let files = self.in_worktree(worktree, |state| {
+            if state.deletion_is_staged(paths) {
+                bail!("a staged deletion did not match any files");
+            }
+            Ok(state.set_aside_at(paths))
+        })?;
+        if files.is_empty() {
+            bail!("there are no changes to stash");
+        }
+        let sha = self.keep_stash(worktree, message, files)?;
+        Ok(sha.to_string())
     }
 
     /// A clone of a sample, named by one of its worktrees' paths, is on that worktree's branch.

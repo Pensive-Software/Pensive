@@ -119,6 +119,20 @@ pub fn stashed_projects(uncommitted: fn(&mut Vec<FileChange>)) -> Projects {
     projects
 }
 
+/// The same projects, with what `discarded` picks of tarkka's uncommitted files just discarded.
+pub fn discarded_projects(discarded: fn(&FileChange) -> bool) -> Projects {
+    let mut projects = projects();
+    let root = PathBuf::from(TARKKA_ROOT);
+    let files = &projects
+        .changes(&root)
+        .expect("the samples are read")
+        .uncommitted;
+    let paths: Vec<_> = files.iter().filter(|file| discarded(file)).collect();
+    let paths: Vec<_> = paths.into_iter().map(|file| file.path.clone()).collect();
+    projects.show_discarded(&root, &paths);
+    projects
+}
+
 /// The same projects with tarkka's detached worktree read. It has the main worktree's changes,
 /// partway through merging master when `merging` is set.
 pub fn detached_projects(merging: bool) -> Projects {

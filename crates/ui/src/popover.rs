@@ -70,22 +70,21 @@ impl<K> Popover<K> {
     }
 }
 
-/// A view that shows a popover. Its own focus is where the focus goes when the popover closes
-/// and whatever had it before is gone.
-pub(crate) trait PopoverHost: Focusable + Sized + 'static {
-    type Key;
-
-    fn popover(&mut self) -> &mut Popover<Self::Key>;
+/// A view that shows a popover open on a `K`, and implements this once for each kind it shows.
+/// Its own focus is where the focus goes when the popover closes and whatever had it before is
+/// gone.
+pub(crate) trait PopoverHost<K: 'static>: Focusable + Sized + 'static {
+    fn popover(&mut self) -> &mut Popover<K>;
 
     /// Opens the popover on `key` and focuses it, in place of any already open.
-    fn open_popover(&mut self, key: Self::Key, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_popover(&mut self, key: K, window: &mut Window, cx: &mut Context<Self>) {
         let previous = match self.popover().open.take() {
             Some(open) => open.previous,
             None => window.focused(cx).map(|focus| focus.downgrade()),
         };
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let blurred = cx.on_blur(&focus, window, Self::close_popover);
+        let blurred = cx.on_blur(&focus, window, <Self as PopoverHost<K>>::close_popover);
         self.popover().open = Some(Open {
             key,
             focus,
@@ -111,22 +110,24 @@ pub(crate) trait PopoverHost: Focusable + Sized + 'static {
 }
 
 /// Closes the popover on Escape, for any element the popover is drawn inside.
-pub(crate) fn close_on_escape<V: PopoverHost>(
+pub(crate) fn close_on_escape<K: 'static, V: PopoverHost<K>>(
     cx: &Context<V>,
 ) -> impl Fn(&ClosePopover, &mut Window, &mut App) + 'static {
     cx.listener(|view: &mut V, _: &ClosePopover, window, cx| view.close_popover(window, cx))
 }
 
 /// Closes the popover, for a click outside it or a row picked.
-pub(crate) fn dismiss<V: PopoverHost>(cx: &Context<V>) -> impl Fn(&mut Window, &mut App) + 'static {
-    view_callback(cx, V::close_popover)
+pub(crate) fn dismiss<K: 'static, V: PopoverHost<K>>(
+    cx: &Context<V>,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    view_callback(cx, <V as PopoverHost<K>>::close_popover)
 }
 
 /// Closes the popover when what it's anchored to scrolls, for the scroll container's wheel.
-pub(crate) fn close_on_scroll<V: PopoverHost>(
+pub(crate) fn close_on_scroll<K: 'static, V: PopoverHost<K>>(
     cx: &Context<V>,
 ) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
-    let close = dismiss(cx);
+    let close = dismiss::<K, V>(cx);
     move |_, window, cx| close(window, cx)
 }
 
@@ -162,9 +163,7 @@ mod tests {
         }
     }
 
-    impl PopoverHost for Host {
-        type Key = ();
-
+    impl PopoverHost<()> for Host {
         fn popover(&mut self) -> &mut Popover<()> {
             &mut self.popover
         }

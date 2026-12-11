@@ -26,7 +26,7 @@ pub(crate) struct SettingMenus {
 }
 
 impl SettingMenus {
-    pub fn new<V: PopoverHost<Key = &'static str>>(
+    pub fn new<V: PopoverHost<&'static str>>(
         popover: &Popover<&'static str>,
         cx: &Context<V>,
     ) -> Self {

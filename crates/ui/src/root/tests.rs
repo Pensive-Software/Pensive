@@ -1027,7 +1027,7 @@ fn a_conflict_hides_what_git_would_refuse(cx: &mut TestAppContext) {
     assert_eq!(shown(conflicted, cx), [false; 3]);
 }
 
-fn menu_open<V: PopoverHost>(view: &Entity<V>, cx: &mut VisualTestContext) -> bool {
+fn menu_open<K: 'static, V: PopoverHost<K>>(view: &Entity<V>, cx: &mut VisualTestContext) -> bool {
     view.update(cx, |view, _| view.popover().key().is_some())
 }
 

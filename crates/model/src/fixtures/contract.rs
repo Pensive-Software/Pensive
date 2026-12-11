@@ -40,6 +40,7 @@ pub fn git(backend: &dyn GitBackend, worktree: &Path) {
     staging_shows_in_the_changes(backend, worktree);
     files_are_what_is_on_disk(backend, worktree);
     stashed_work_comes_back_as_it_was(backend, worktree);
+    a_discarded_file_is_as_committed_until_its_stash_is_popped(backend, worktree);
     committing_takes_what_is_staged(backend, worktree);
     the_upstream_has_every_commit_after_a_push(backend, worktree);
     a_new_branch_is_checked_out_and_switched_back_from(backend, worktree);
@@ -638,6 +639,12 @@ fn a_restricted_repository_is_only_read(backend: &dyn GitBackend, worktree: &Pat
             "dropping a stash",
             backend.drop_stash(worktree, Restricted, "HEAD"),
         ),
+        (
+            "discarding",
+            backend
+                .discard(worktree, Restricted, &all, "Restricted")
+                .map(drop),
+        ),
     ];
     for (call, result) in refused {
         assert!(
@@ -745,6 +752,83 @@ fn stashed_work_comes_back_as_it_was(backend: &dyn GitBackend, worktree: &Path) 
     let after = read();
     assert_eq!(files(&after), files(&before));
     assert_eq!(after.stashes, before.stashes, "popping kept the stash");
+}
+
+/// Discarding each uncommitted file in turn takes that file alone out of the uncommitted list,
+/// leaves it on disk as committed, which is not at all for a file no commit has, and lists a
+/// stash that pops it back as it was, staged or not. A rename is discarded with the path it came
+/// from. A staged deletion is refused until it's unstaged, as is the path a rename came from.
+/// Discarding a file with no change is refused, and so is discarding while a conflict is left to
+/// resolve.
+fn a_discarded_file_is_as_committed_until_its_stash_is_popped(
+    backend: &dyn GitBackend,
+    worktree: &Path,
+) {
+    let read = || backend.changes(worktree, Trusted, 0, None).unwrap();
+    let files = |changes: &Changes| -> Vec<_> {
+        let file = |file: &FileChange| {
+            let text = backend.read_file(worktree, &file.path).unwrap();
+            (file.path.clone(), file.status(), file.staging(), text)
+        };
+        changes.uncommitted.iter().map(file).collect()
+    };
+    let before = read();
+    let unchanged = backend.discard(worktree, Trusted, &["no/such/file".into()], "Nothing");
+    assert!(unchanged.is_err(), "discarded a file with no change");
+    for file in &before.uncommitted {
+        let key = FileKey {
+            source: Source::Uncommitted,
+            path: file.path.clone(),
+        };
+        let renamed_from = file.renamed_from.as_deref();
+        let versions = backend.versions(worktree, Trusted, &key, renamed_from);
+        let committed = match renamed_from {
+            Some(_) => Version::Missing,
+            None => versions.unwrap().old,
+        };
+        let pathspecs: Vec<_> = (file.renamed_from.iter().cloned())
+            .chain([file.path.clone()])
+            .collect();
+        let discard =
+            || backend.discard(worktree, Trusted, &pathspecs, "Discarded by the contract");
+        let deleted = (file.index == Some(FileStatus::Deleted)).then(|| file.path.clone());
+        let staged_deletion: Vec<_> = file.renamed_from.iter().cloned().chain(deleted).collect();
+        if before.can_stash() && !staged_deletion.is_empty() {
+            assert!(discard().is_err(), "set aside a staged deletion");
+            assert_eq!(files(&read()), files(&before));
+            assert_eq!(read().stashes, before.stashes);
+            backend
+                .set_staged(worktree, Trusted, &staged_deletion, false)
+                .unwrap();
+        }
+        let discarded = discard();
+        let sha = discarded.as_ref().ok().cloned();
+        if !as_ruled(discarded, before.can_stash(), "discarding") {
+            assert_eq!(files(&read()), files(&before));
+            return;
+        }
+        let sha = sha.expect("it went ahead");
+        let after = read();
+        let others = |changes: &Changes| -> Vec<_> {
+            let mut files = files(changes);
+            files.retain(|(path, ..)| !pathspecs.contains(path));
+            files
+        };
+        assert_eq!(files(&after), others(&before), "{}", file.path.display());
+        let on_disk = backend.read_file(worktree, &file.path).unwrap();
+        assert_eq!(on_disk, committed, "{}", file.path.display());
+        assert_eq!(after.stashes[0].sha, sha);
+        assert_eq!(after.stashes[0].message, "Discarded by the contract");
+
+        let pop = backend.restore_stash(worktree, Trusted, &sha, Restore::Pop);
+        assert_eq!(pop.unwrap(), Restored::Clean);
+        backend
+            .set_staged(worktree, Trusted, &staged_deletion, true)
+            .unwrap();
+        let after = read();
+        assert_eq!(files(&after), files(&before), "{}", file.path.display());
+        assert_eq!(after.stashes, before.stashes, "popping kept the stash");
+    }
 }
 
 /// A commit takes the staged file and leaves the others uncommitted. It's refused with an empty

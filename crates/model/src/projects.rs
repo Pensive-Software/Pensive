@@ -2,6 +2,7 @@
 
 mod changes;
 mod create;
+mod discard;
 mod documents;
 mod language_servers;
 mod operations;
@@ -18,6 +19,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use changes::ChangesRead;
+pub use discard::{Discarded, UNDO_DISCARD_FOR};
 pub use documents::Opened;
 use futures::future::Shared;
 use gpui::{Context, EventEmitter, SharedString, Task};
@@ -175,6 +177,8 @@ struct WorktreeState {
     /// Files that have been shown. They stay open, so edits that aren't saved survive switching
     /// files, and one being opened makes a second request wait for it.
     documents: HashMap<FileKey, Load<Opened>>,
+    /// Discards that can still be undone, oldest first.
+    discarded: Vec<discard::Pending>,
 }
 
 /// Every known project, cached so that reading it never runs Git.

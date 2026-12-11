@@ -14,11 +14,7 @@ pub(crate) fn set_staged(cli: &Runner<'_>, paths: &[PathBuf], staged: bool) -> R
     if paths.is_empty() {
         return Ok(());
     }
-    let mut input = Vec::new();
-    for path in paths {
-        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
-        input.push(0);
-    }
+    let input = nul_separated(paths);
     let command: &[&str] = if staged {
         &["add", "--all"]
     } else {
@@ -29,4 +25,15 @@ pub(crate) fn set_staged(cli: &Runner<'_>, paths: &[PathBuf], staged: bool) -> R
     cli.git_with_input(&args, Some(&input)).map(drop)
 }
 
-const PATHS_FROM_STDIN: &[&str] = &["--pathspec-from-file=-", "--pathspec-file-nul"];
+/// Takes the pathspecs from [`nul_separated`] on standard input. They're only literal after
+/// `--literal-pathspecs`, which goes before the command.
+pub(crate) const PATHS_FROM_STDIN: &[&str] = &["--pathspec-from-file=-", "--pathspec-file-nul"];
+
+pub(crate) fn nul_separated(paths: &[PathBuf]) -> Vec<u8> {
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        input.push(0);
+    }
+    input
+}

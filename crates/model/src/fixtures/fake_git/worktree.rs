@@ -280,8 +280,28 @@ impl FakeWorktree {
     pub fn set_aside(&mut self) -> Vec<SetAside> {
         self.in_progress = None;
         let changed = self.changed_paths();
-        let mut set_aside = Vec::with_capacity(changed.len());
-        for path in changed {
+        self.leave_as_committed(changed)
+    }
+
+    /// [`Self::set_aside`] for the changed files among `paths` alone, which leaves a merge in
+    /// progress as it is.
+    pub fn set_aside_at(&mut self, paths: &[PathBuf]) -> Vec<SetAside> {
+        let mut changed = self.changed_paths();
+        changed.retain(|path| paths.contains(path));
+        self.leave_as_committed(changed)
+    }
+
+    /// Whether one of `paths` is a committed file the index no longer has.
+    pub fn deletion_is_staged(&self, paths: &[PathBuf]) -> bool {
+        let staged =
+            |path: &&PathBuf| self.head.contains_key(*path) && !self.index.contains_key(*path);
+        paths.iter().any(|path| staged(&path))
+    }
+
+    /// Leaves each file at `paths` as HEAD has it, and returns what the index and the disk had.
+    fn leave_as_committed(&mut self, paths: BTreeSet<PathBuf>) -> Vec<SetAside> {
+        let mut set_aside = Vec::with_capacity(paths.len());
+        for path in paths {
             let committed = self.head.get(&path).cloned();
             let index = set(&mut self.index, &path, committed.clone());
             let disk = set(&mut self.disk, &path, committed);

@@ -186,13 +186,8 @@ impl<T: Scrollable> SmoothScroll<T> {
     }
 
     /// A layer that takes the wheel before the element under it, for an element that scrolls
-    /// itself, such as a list. Put it after that element, in a parent it fills.
-    pub fn wheel_layer<V: 'static>(&self, cx: &Context<V>) -> impl IntoElement + use<T, V> {
-        self.wheel_layer_then(cx, |_, _, _| {})
-    }
-
-    /// [`SmoothScroll::wheel_layer`] that hands each wheel event over it to `then` as well, as
-    /// the element would have.
+    /// itself, such as a list. Put it after that element, in a parent it fills. It hands each
+    /// wheel event over it to `then` as well, as the element would have.
     pub fn wheel_layer_then<V, F>(
         &self,
         cx: &Context<V>,
@@ -328,7 +323,7 @@ mod tests {
                     })
                     .size_full(),
                 )
-                .child(self.scroll.wheel_layer(cx))
+                .child(self.scroll.wheel_layer_then(cx, |_, _, _| {}))
         }
     }
 
