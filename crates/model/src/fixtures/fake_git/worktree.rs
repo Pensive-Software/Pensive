@@ -34,6 +34,9 @@ pub(crate) struct FakeWorktree {
     /// Files with a conflict left to resolve, until they're staged or unstaged, each as the
     /// branch coming in has it. HEAD has ours.
     pub conflicts: Tree,
+    /// The files as the branch had them before the rebase left to finish, which aborting it
+    /// brings back.
+    pub before_rebase: Option<Tree>,
     /// Folders `.gitignore` leaves out whole.
     pub ignored_folders: Vec<PathBuf>,
     /// Line counts and symbols for files whose versions are the ones they describe.
@@ -262,8 +265,44 @@ impl FakeWorktree {
         };
         self.commits.insert(0, Recorded { commit, versions });
         self.head = self.index.clone();
-        self.in_progress = None;
+        self.end_merge();
         Ok(())
+    }
+
+    /// Ends a merge left to finish, as a commit or a stash does. A rebase stays.
+    fn end_merge(&mut self) {
+        if matches!(self.in_progress, Some(InProgress::Merge(_))) {
+            self.in_progress = None;
+        }
+    }
+
+    /// Commits the stopped commit as the index has it, and ends the rebase: the samples' only
+    /// stop on one commit.
+    pub fn continue_rebase(&mut self) {
+        self.head = self.index.clone();
+        self.before_rebase = None;
+        self.in_progress = None;
+    }
+
+    /// Puts every file back as the branch had it before the rebase, and ends it.
+    pub fn abort_rebase(&mut self) {
+        let before = self.before_rebase.take().unwrap_or_default();
+        for path in self
+            .head
+            .keys()
+            .chain(self.index.keys())
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            set(&mut self.disk, &path, before.get(&path).cloned());
+        }
+        for (path, version) in &before {
+            self.disk.insert(path.clone(), version.clone());
+        }
+        self.index = before.clone();
+        self.head = before;
+        self.conflicts.clear();
+        self.in_progress = None;
     }
 
     /// Puts each conflicted file back as HEAD has it, and ends the merge.
@@ -279,7 +318,7 @@ impl FakeWorktree {
     /// Every changed file, untracked ones too, with what the index and the disk had, leaving each
     /// as HEAD has it, and no merge in progress, as Git's stash leaves it.
     pub fn set_aside(&mut self) -> Vec<SetAside> {
-        self.in_progress = None;
+        self.end_merge();
         let changed = self.changed_paths();
         let mut set_aside = Vec::with_capacity(changed.len());
         for path in changed {

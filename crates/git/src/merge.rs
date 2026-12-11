@@ -5,7 +5,7 @@ use std::fs;
 use anyhow::Result;
 use model::{InProgress, Merged, Merging, short_sha};
 
-use crate::{command::Runner, conflicts};
+use crate::{command::Runner, conflicts, rebase};
 
 /// Merges `branch` into the worktree's branch with Git's message. Stopping on conflicts leaves
 /// the merge to finish. Any other failure, such as a hook refusing the commit or a merge already
@@ -27,7 +27,8 @@ pub(crate) fn abort(cli: &Runner<'_>) -> Result<()> {
 
 /// What Git stopped partway through in the worktree, if anything.
 pub(crate) fn in_progress(cli: &Runner<'_>) -> Option<InProgress> {
-    merging(cli).map(InProgress::Merge)
+    let merging = merging(cli).map(InProgress::Merge);
+    merging.or_else(|| rebase::rebasing(cli).map(InProgress::Rebase))
 }
 
 /// The merge left to finish in the worktree, if any, named as Git's message for it names it.
@@ -37,18 +38,23 @@ fn merging(cli: &Runner<'_>) -> Option<Merging> {
             .ok()?,
     );
     let path = text(&cli.git(&["rev-parse", "--git-path", "MERGE_MSG"]).ok()?);
-    let written = fs::read_to_string(cli.dir().join(path)).unwrap_or_default();
-    let message: Vec<&str> = written
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .collect();
-    let message = message.join("\n").trim().to_owned();
+    let message = message(&fs::read_to_string(cli.dir().join(path)).unwrap_or_default());
     let from = message.lines().next().and_then(merged_from);
     let from = from.map_or_else(|| short_sha(&head).to_owned(), str::to_owned);
     Some(Merging {
         from: from.into(),
         message: message.into(),
     })
+}
+
+/// The message in a file Git `wrote` it to for a commit left to make, without the comment lines
+/// Git adds, such as the ones that list the conflicted files.
+pub(crate) fn message(wrote: &str) -> String {
+    let message: Vec<&str> = wrote
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    message.join("\n").trim().to_owned()
 }
 
 /// What Git's own title for a merge names, such as `origin/main` in "Merge remote-tracking branch

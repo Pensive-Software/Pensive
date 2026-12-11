@@ -1,8 +1,9 @@
 //! Brings in the upstream's new commits and sends it the branch's own.
 
 use anyhow::{Result, bail};
+use model::{Merged, Reconcile};
 
-use crate::command::Runner;
+use crate::{command::Runner, conflicts, merge};
 
 /// Downloads what the remotes have that this repository doesn't, without changing any branch,
 /// and returns whether a remote branch moved.
@@ -21,6 +22,26 @@ pub(crate) fn fetch(cli: &Runner<'_>) -> Result<bool> {
 pub(crate) fn pull(cli: &Runner<'_>) -> Result<()> {
     cli.git(&["pull", "--quiet", "--ff-only", "--no-rebase"])
         .map(drop)
+}
+
+/// Brings in an upstream the branch has diverged from, as `how` says and whatever `pull.rebase`
+/// says. Stopping on conflicts leaves the merge or the rebase to finish. Any other failure is
+/// Git's error.
+pub(crate) fn pull_with(cli: &Runner<'_>, how: Reconcile) -> Result<Merged> {
+    let how = match how {
+        Reconcile::Merge => &["--no-rebase", "--no-edit"][..],
+        Reconcile::Rebase => &["--rebase"],
+    };
+    let conflicted = conflicts::any(cli)?;
+    // The apply backend keeps a stopped rebase where `rebase::rebasing` doesn't look.
+    let pull = ["-c", "rebase.backend=merge", "pull", "--quiet"];
+    match cli.git(&[&pull[..], how].concat()) {
+        Ok(_) => Ok(Merged::Done),
+        Err(_) if merge::in_progress(cli).is_some() && conflicts::stopped_on(cli, conflicted)? => {
+            Ok(Merged::Conflicted)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Sends the branch's commits to its upstream. A branch with none yet gets one of the same name

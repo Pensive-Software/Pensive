@@ -22,8 +22,9 @@ use super::changes;
 use super::states::State;
 use crate::{
     Base, Branch, Changes, Checkout, ConflictSides, FileKey, FileSource, FileVersions, FixtureGap,
-    GitBackend, Loss, Merged, Prompts, RemoteBranch, Repository, Restore, Restored, Source, Stash,
-    TomlFile, Tracking, Trust, Unmerged, Upstream, Version, Worktree, WorktreeFiles, clock,
+    GitBackend, Loss, Merged, Prompts, Reconcile, RemoteBranch, Repository, Restore, Restored,
+    Source, Stash, TomlFile, Tracking, Trust, Unmerged, Upstream, Version, Worktree, WorktreeFiles,
+    clock,
 };
 use worktree::git_order;
 pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
@@ -360,7 +361,11 @@ impl FakeGit {
         let when = SystemTime::UNIX_EPOCH;
         git.make(&root, "main".into(), when, branches, Vec::new())
             .expect("nothing is at the path");
-        if state == State::Detached {
+        // Git detaches HEAD for as long as a rebase runs.
+        if matches!(
+            state,
+            State::Detached | State::RebaseStopped | State::RebaseResolved
+        ) {
             let mut repositories = git.repositories.lock().expect("not poisoned");
             let made = repositories.last_mut().expect("the repository was made");
             made.worktrees[0].branch = None;
@@ -649,6 +654,50 @@ impl GitBackend for FakeGit {
                 bail!("the branch has no upstream to pull from");
             };
             upstream.behind = 0;
+            Ok(())
+        })
+    }
+
+    /// The samples' upstreams never conflict with their branches.
+    fn pull_with(&self, worktree: &Path, trust: Trust, how: Reconcile) -> Result<Merged> {
+        trust.allow_write()?;
+        self.reach_remote(RemoteCall::Pull);
+        let (allows, refused): (fn(&Changes) -> bool, _) = match how {
+            Reconcile::Merge => (
+                Changes::can_merge,
+                "a merge or a conflict is left to finish",
+            ),
+            Reconcile::Rebase => (
+                Changes::can_rebase,
+                "cannot pull with rebase: You have unstaged changes.",
+            ),
+        };
+        self.refuse_unless(worktree, allows, refused)?;
+        self.in_worktree(worktree, |state| {
+            let Some(upstream) = &mut state.upstream else {
+                bail!("the branch has no upstream to pull from");
+            };
+            upstream.behind = 0;
+            Ok(Merged::Done)
+        })
+    }
+
+    fn continue_rebase(&self, worktree: &Path, trust: Trust) -> Result<Merged> {
+        trust.allow_write()?;
+        let refused = "no rebase to continue, or a conflict is left to resolve";
+        self.refuse_unless(worktree, Changes::can_continue_rebase, refused)?;
+        self.in_worktree(worktree, |state| {
+            state.continue_rebase();
+            Ok(Merged::Done)
+        })
+    }
+
+    fn abort_rebase(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        trust.allow_write()?;
+        let refused = "no rebase in progress";
+        self.refuse_unless(worktree, Changes::can_abort_rebase, refused)?;
+        self.in_worktree(worktree, |state| {
+            state.abort_rebase();
             Ok(())
         })
     }
