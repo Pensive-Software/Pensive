@@ -7,7 +7,7 @@ use gpui::{
 };
 use mock::Mock;
 use model::{
-    ConflictSide, FileKey, Source,
+    ConflictSide, FileKey, Projects, Source,
     fixtures::{
         self, CONFLICTED_SAMPLE, FakeLanguageServers, HARBOR_ROOT, LANGUAGE_SAMPLE, SYNTAX_SAMPLE,
         TARKKA_ROOT,
@@ -104,6 +104,36 @@ pub(crate) fn mocks() -> Vec<Mock> {
             conflicted(ANSWERS, window, cx)
         })
         .size(712., 440.),
+        // The same file wide enough for three panes: ours, the result and theirs.
+        Mock::new("editor", "panes", |window, cx| panes(&[], window, cx)).size(940., 480.),
+        Mock::new("editor", "panes_dense", |window, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            panes(&[], window, cx)
+        })
+        .size(940., 400.),
+        // Too slim for three panes, so the conflicts show inline though the sides are read.
+        Mock::new("editor", "panes_too_narrow", |window, cx| {
+            panes(&[], window, cx)
+        })
+        .size(712., 440.),
+        // Theirs clicked in, which shows in the result while ours waits for its answer.
+        Mock::new("editor", "panes_theirs_accepted", |window, cx| {
+            panes(&[(ConflictSide::Theirs, Answer::Accepted)], window, cx)
+        })
+        .size(940., 480.),
+        Mock::new("editor", "panes_ours_dismissed", |window, cx| {
+            panes(&[(ConflictSide::Ours, Answer::Dismissed)], window, cx)
+        })
+        .size(940., 480.),
+        // Then ours clicked in too, so the first conflict is both sides, theirs first.
+        Mock::new("editor", "panes_settled", |window, cx| {
+            const ANSWERS: &[(ConflictSide, Answer)] = &[
+                (ConflictSide::Theirs, Answer::Accepted),
+                (ConflictSide::Ours, Answer::Accepted),
+            ];
+            panes(ANSWERS, window, cx)
+        })
+        .size(940., 480.),
     ]
 }
 
@@ -113,7 +143,7 @@ fn editor(mode: Mode, source: Source, window: &mut Window, cx: &mut App) -> AnyV
         SYNTAX_SAMPLE,
         mode,
         source,
-        |_, _, _| {},
+        |_, _, _, _| {},
         window,
         cx,
     )
@@ -125,19 +155,49 @@ fn conflicted(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    let answer = move |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| {
-        editor.set_conflicted(true, cx);
-        for &(side, answer) in answers {
-            editor.answer(0, side, answer, cx);
-        }
-    };
-    let source = Source::Uncommitted;
     open(
         HARBOR_ROOT,
         CONFLICTED_SAMPLE,
         Mode::File,
-        source,
-        answer,
+        Source::Uncommitted,
+        move |editor, _, _, cx| {
+            editor.set_conflicted(true, cx);
+            for &(side, answer) in answers {
+                editor.answer(0, side, answer, cx);
+            }
+        },
+        window,
+        cx,
+    )
+}
+
+/// [`conflicted`] with the file's two sides read, so it opens in three panes.
+fn panes(answers: &'static [(ConflictSide, Answer)], window: &mut Window, cx: &mut App) -> AnyView {
+    open(
+        HARBOR_ROOT,
+        CONFLICTED_SAMPLE,
+        Mode::File,
+        Source::Uncommitted,
+        move |editor, projects, _, cx| {
+            editor.set_conflicted(true, cx);
+            let (root, path) = (Path::new(HARBOR_ROOT), Path::new(CONFLICTED_SAMPLE));
+            let read = projects.update(cx, |projects, cx| {
+                projects.open_conflict_sides(root, path, cx)
+            });
+            // The read finishes only while the projects are still there.
+            let projects = projects.clone();
+            cx.spawn(async move |editor, cx| {
+                let sides = read.await.expect("the sample is conflicted");
+                drop(projects);
+                editor.update(cx, |editor, cx| {
+                    editor.set_conflict_sides(sides, cx);
+                    for &(side, answer) in answers {
+                        editor.answer(0, side, answer, cx);
+                    }
+                })
+            })
+            .detach();
+        },
         window,
         cx,
     )
@@ -153,7 +213,10 @@ enum Pointer {
 /// The Rust sample, analyzed by the fake language server, with the pointer on it when there's
 /// a `pointer`.
 fn language(mode: Mode, pointer: Option<Pointer>, window: &mut Window, cx: &mut App) -> AnyView {
-    let point = move |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+    let point = move |editor: &mut Editor,
+                      _: &Entity<Projects>,
+                      window: &mut Window,
+                      cx: &mut Context<Editor>| {
         let (Some(pointer), Some(text)) = (pointer, editor.text(cx)) else {
             return;
         };
@@ -187,7 +250,7 @@ fn open(
     path: &str,
     mode: Mode,
     source: Source,
-    then: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+    then: impl FnOnce(&mut Editor, &Entity<Projects>, &mut Window, &mut Context<Editor>) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
@@ -212,7 +275,7 @@ fn open(
                     let document = projects.read(cx).document(Path::new(root), &key).cloned();
                     editor.set_mode(mode, cx);
                     editor.set_document(document, cx);
-                    then(editor, window, cx);
+                    then(editor, &projects, window, cx);
                 })
                 .ok();
         })

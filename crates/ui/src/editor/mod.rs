@@ -11,6 +11,8 @@ mod keys;
 mod line;
 #[cfg(feature = "mocks")]
 pub(crate) mod mocks;
+mod pane_view;
+mod panes;
 mod render;
 mod rows;
 mod saving;
@@ -33,6 +35,9 @@ pub use definition::OpenDefinition;
 pub(crate) use keys::bind_keys;
 use keys::*;
 use line::Layouts;
+pub use pane_view::ConflictLayout;
+use pane_view::PaneView;
+pub(crate) use pane_view::{CONFLICT_LAYOUT, declare_settings as declare_conflict_settings};
 pub use rows::Mode;
 use rows::{Row, rows};
 use saving::AUTO_SAVE_DELAY;
@@ -65,6 +70,9 @@ pub struct Editor {
     conflicted: bool,
     /// A conflicted file's conflicts, which show as their sides outside Plain mode.
     conflicts: Conflicts,
+    /// The conflict the last step between conflicts went to, until the cursor moves again.
+    at_conflict: Option<usize>,
+    panes: PaneView,
     rows: Vec<Row>,
     /// A syntax completion leaves it unchanged, so it only repaints the rows.
     rows_from: Option<LinesStamp>,
@@ -112,6 +120,8 @@ impl Editor {
             revealed: Vec::new(),
             conflicted: false,
             conflicts: Conflicts::default(),
+            at_conflict: None,
+            panes: PaneView::default(),
             rows: Vec::new(),
             rows_from: None,
             scroll: SmoothScroll::of(list.clone()),
@@ -191,6 +201,8 @@ impl Editor {
         self.revealed.clear();
         self.conflicted = false;
         self.conflicts = Conflicts::default();
+        self.at_conflict = None;
+        self.panes.forget_sides();
         self.scroll_x = Pixels::ZERO;
         self.rows.clear();
         self.rows_from = None;
@@ -253,9 +265,17 @@ impl Editor {
         self.rows_from = self.lines_stamp(cx);
         let conflicted = self.conflicted && self.editable(cx);
         self.conflicts.find(self.text(cx).filter(|_| conflicted));
+        self.remember_side_names();
         self.leave_markers(cx);
-        let rows = match &self.document {
-            Some(document) => {
+        let panes = if self.wants_panes(cx) {
+            self.pane_rows(cx)
+        } else {
+            self.leave_panes();
+            None
+        };
+        let rows = match (panes, &self.document) {
+            (Some(rows), _) => rows,
+            (None, Some(document)) => {
                 let document = document.read(cx);
                 let cursor = document.text().byte_to_line(self.selection.cursor());
                 rows(
@@ -267,7 +287,7 @@ impl Editor {
                     self.conflicts.all(),
                 )
             }
-            None => Vec::new(),
+            (None, None) => Vec::new(),
         };
         splice_changed(&self.list, &self.rows, &rows, Row::as_tall_as);
         self.rows = rows;
@@ -279,6 +299,7 @@ impl Editor {
     }
 
     fn cursor_moved(&mut self, cx: &mut Context<Self>) {
+        self.at_conflict = None;
         self.clear_hover(cx);
         if let Some(document) = &self.document {
             document.update(cx, |document, _| document.break_undo_group());
@@ -414,6 +435,7 @@ impl Editor {
             return;
         };
         self.clear_hover(cx);
+        self.at_conflict = None;
         let lines = document.read(cx).text();
         let first = lines.byte_to_line(range.start);
         let removed = lines.byte_to_line(range.end) - first;

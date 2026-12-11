@@ -81,14 +81,24 @@ impl Conflicts {
         self.waiting.iter().find(|it| it.conflict == *bytes)
     }
 
-    /// Whether `line` is one of a conflict's marker lines, which a label stands in for.
-    pub(crate) fn is_marker(&self, line: usize) -> bool {
+    /// The conflict `line` is in, a marker line or a side's.
+    fn at(&self, line: usize) -> Option<&Conflict> {
         let after = self
             .found
             .partition_point(|conflict| conflict.lines().end <= line);
-        self.found.get(after).is_some_and(|conflict| {
-            conflict.lines().contains(&line) && conflict.side_of(line).is_none()
-        })
+        let conflict = self.found.get(after)?;
+        conflict.lines().contains(&line).then_some(conflict)
+    }
+
+    /// Whether `line` is in a conflict.
+    pub(crate) fn holds(&self, line: usize) -> bool {
+        self.at(line).is_some()
+    }
+
+    /// Whether `line` is one of a conflict's marker lines, which a label stands in for.
+    pub(crate) fn is_marker(&self, line: usize) -> bool {
+        self.at(line)
+            .is_some_and(|conflict| conflict.side_of(line).is_none())
     }
 
     /// Gives `side` of the `conflict`th its answer. The first one waits. The second settles the
@@ -160,9 +170,13 @@ impl Editor {
         };
         let line = text.byte_to_line(self.selection.cursor());
         let found = self.conflicts.all();
-        let to = match step {
-            ConflictStep::Next => found.iter().position(|it| it.lines().start > line),
-            ConflictStep::Previous => found.iter().rposition(|it| it.lines().end <= line),
+        let to = match (self.at_conflict.filter(|at| *at < found.len()), step) {
+            // The cursor is still where the last step left it, which in the three panes is past
+            // the conflict and not in it.
+            (Some(at), ConflictStep::Next) => (at + 1 < found.len()).then_some(at + 1),
+            (Some(at), ConflictStep::Previous) => at.checked_sub(1),
+            (None, ConflictStep::Next) => found.iter().position(|it| it.lines().start > line),
+            (None, ConflictStep::Previous) => found.iter().rposition(|it| it.lines().end <= line),
         };
         match to {
             Some(conflict) => self.enter_conflict(conflict, cx),
@@ -180,8 +194,8 @@ impl Editor {
         self.enter_conflict(conflict, cx);
     }
 
-    /// Puts the cursor on the first line of the `conflict`th conflict that shows, with the label
-    /// over it in view.
+    /// Puts the cursor on the first line that shows from the start of the `conflict`th conflict,
+    /// with the conflict's top in view.
     fn enter_conflict(&mut self, conflict: usize, cx: &mut Context<Self>) {
         let (Some(text), Some(found)) = (self.text(cx), self.conflicts.all().get(conflict)) else {
             return;
@@ -190,11 +204,13 @@ impl Editor {
         self.selection.move_cursor(start, false);
         self.goal_column = None;
         self.cursor_moved(cx);
-        let label = Row::SideLabel {
-            conflict,
-            side: ConflictSide::Ours,
+        self.at_conflict = Some(conflict);
+        let top = |row: &Row| match row {
+            Row::SideLabel { conflict: of, side } => *of == conflict && *side == ConflictSide::Ours,
+            Row::Band { conflict: of, nth } => *of == conflict && *nth == 0,
+            _ => false,
         };
-        if let Some(row) = self.rows.iter().position(|row| *row == label) {
+        if let Some(row) = self.rows.iter().position(top) {
             self.list.scroll_to_reveal_item(row);
         }
     }
@@ -217,24 +233,30 @@ impl Editor {
         self.step_conflict(ConflictStep::Previous, cx);
     }
 
-    /// Whether the marker lines are hidden behind labels, as they are outside Plain mode.
-    fn hides_markers(&self) -> bool {
-        self.mode != Mode::Plain
+    /// Whether `line` of the text doesn't show as a line the cursor can sit on: every line of a
+    /// conflict in the three panes, where the sides show them, and outside Plain mode a marker
+    /// line, which a label stands in for.
+    fn hides(&self, line: usize, cx: &App) -> bool {
+        if self.wants_panes(cx) {
+            self.conflicts.holds(line)
+        } else {
+            self.mode != Mode::Plain && self.conflicts.is_marker(line)
+        }
     }
 
-    /// Moves the cursor off a conflict's marker line, which only its label shows. From the
-    /// line's start, where stepping right gets to, it goes on to the next line that shows, and
-    /// from anywhere else back to the end of the one before.
+    /// Moves the cursor off a line of a conflict that doesn't show as text. From the line's
+    /// start, where stepping right gets to, it goes on to the next line that shows, and from
+    /// anywhere else back to the end of the one before.
     pub(super) fn leave_markers(&mut self, cx: &App) {
         let Some(text) = self.text(cx) else {
             return;
         };
         let cursor = self.selection.cursor();
         let line = text.byte_to_line(cursor);
-        if !self.hides_markers() || !self.conflicts.is_marker(line) {
+        if !self.hides(line, cx) {
             return;
         }
-        let shows = |line: &usize| !self.conflicts.is_marker(*line);
+        let shows = |line: &usize| !self.hides(*line, cx);
         let after = (line + 1..text.len_lines())
             .find(shows)
             .map(|line| text.line_to_byte(line));
@@ -253,15 +275,14 @@ impl Editor {
         }
     }
 
-    /// Whether an edit of `range` would start or end on a conflict's marker line. Those don't
-    /// show, so nothing typed or deleted reaches into one.
+    /// Whether an edit of `range` would start or end on a line of a conflict that doesn't show as
+    /// text, so nothing typed or deleted reaches into one.
     pub(super) fn reaches_marker(&self, range: &Range<usize>, cx: &App) -> bool {
-        self.hides_markers()
-            && self.text(cx).is_some_and(|text| {
-                [range.start, range.end]
-                    .into_iter()
-                    .any(|offset| self.conflicts.is_marker(text.byte_to_line(offset)))
-            })
+        self.text(cx).is_some_and(|text| {
+            [range.start, range.end]
+                .into_iter()
+                .any(|offset| self.hides(text.byte_to_line(offset), cx))
+        })
     }
 
     /// Gives a side of the `conflict`th conflict its answer. The second answer settles the

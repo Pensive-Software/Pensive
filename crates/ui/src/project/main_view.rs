@@ -30,6 +30,7 @@ impl ProjectView {
         };
         let editor = self.editor.read(cx);
         let mode = editor.mode();
+        let panes = editor.shows_panes();
         let unsaved = editor
             .document()
             .is_some_and(|document| document.read(cx).is_dirty());
@@ -77,20 +78,24 @@ impl ProjectView {
                         ),
                     )
                     .children(self.render_conflict_controls(key, &file, cx))
-                    .child(
-                        SegmentedControl::icons(
-                            "editor-mode",
-                            Mode::VARIANTS.iter().map(|mode| mode.icon()),
-                            Mode::VARIANTS.iter().position(|&each| each == mode),
+                    .children(self.render_conflict_layout(cx))
+                    // The three panes show the whole file whatever the mode.
+                    .when(!panes, |header| {
+                        header.child(
+                            SegmentedControl::icons(
+                                "editor-mode",
+                                Mode::VARIANTS.iter().map(|mode| mode.icon()),
+                                Mode::VARIANTS.iter().position(|&each| each == mode),
+                            )
+                            .tooltips(Mode::VARIANTS.iter().map(|mode| mode.label()))
+                            .on_select(view_callback_with(
+                                cx,
+                                move |this: &mut Self, index: usize, _, cx| {
+                                    this.set_editor_mode(Mode::VARIANTS[index], cx)
+                                },
+                            )),
                         )
-                        .tooltips(Mode::VARIANTS.iter().map(|mode| mode.label()))
-                        .on_select(view_callback_with(
-                            cx,
-                            move |this: &mut Self, index: usize, _, cx| {
-                                this.set_editor_mode(Mode::VARIANTS[index], cx)
-                            },
-                        )),
-                    )
+                    })
                     .child(DiffStat::new(file.added, file.removed)),
             )
             .child(div().flex_1().min_h_0().child(body))

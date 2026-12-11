@@ -70,6 +70,11 @@ pub(crate) enum Row {
     SideLabel { conflict: usize, side: ConflictSide },
     /// The edge under a conflict, where its closing marker line is.
     ConflictEnd,
+    /// In the three panes, a row the result has no line on, beside one a side has alone.
+    Gap,
+    /// In the three panes, the `nth` row of an unsettled conflict, which the result shows as a
+    /// band in place of its lines.
+    Band { conflict: usize, nth: usize },
 }
 
 impl Row {
@@ -87,7 +92,11 @@ impl Row {
         let line = |row: &Row| {
             matches!(
                 row,
-                Row::Line { .. } | Row::Removed { .. } | Row::Sided { .. }
+                Row::Line { .. }
+                    | Row::Removed { .. }
+                    | Row::Sided { .. }
+                    | Row::Gap
+                    | Row::Band { .. }
             )
         };
         (line(self) && line(other)) || std::mem::discriminant(self) == std::mem::discriminant(other)
