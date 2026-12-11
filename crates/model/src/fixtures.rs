@@ -51,7 +51,28 @@ pub const ZED: ProjectId = ProjectId(5);
 /// Six projects with worktrees and branches of every age the palette groups by, read through
 /// `FakeGit`. Each main worktree's sample changes and files are already read.
 pub fn projects() -> Projects {
-    let mut projects = projects_on(FakeGit::default());
+    with_samples_read(projects_on(FakeGit::default()))
+}
+
+/// The same projects, with the worktrees agents left behind in harbor, and the commits harbor's
+/// base lacks of each branch counted.
+pub fn leftover_projects() -> Projects {
+    let git = FakeGit::with_leftovers();
+    let unmerged = git
+        .unmerged("~/code/harbor".as_ref(), Trust::Trusted, None)
+        .expect("a sample repository");
+    let mut projects = with_samples_read(projects_on(git));
+    projects.insert_unmerged(HARBOR, unmerged);
+    projects
+}
+
+/// What deleting two of those worktrees says, as [`Projects::remove_worktree`] posts it.
+pub fn leftover_notices() -> [crate::Notice; 2] {
+    crate::projects::leftover_notices()
+}
+
+/// `projects` with each main worktree's sample changes and files read.
+fn with_samples_read(mut projects: Projects) -> Projects {
     let samples = FakeGit::default();
     for (repository, _) in repositories() {
         let root = repository.root;
@@ -245,6 +266,9 @@ fn repositories() -> Vec<(Repository, SystemTime)> {
         path: path.into(),
         branch: None,
         last_change: ago(changed),
+        // `FakeGit` counts both when it reads the repository.
+        uncommitted: 0,
+        commits_only_here: 0,
     };
     let worktree = |path: &str, branch: &str, changed| Worktree {
         branch: Some(branch.to_string().into()),

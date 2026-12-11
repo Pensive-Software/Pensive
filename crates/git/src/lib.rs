@@ -11,6 +11,7 @@ mod find;
 mod merge;
 mod parse;
 mod remote;
+mod removal;
 mod repo_config;
 mod staging;
 mod stash;
@@ -24,8 +25,9 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use model::{
-    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Merged, Prompts,
-    RemoteBranch, Repository, Restore, Restored, TomlFile, Trust, Version, Worktree, WorktreeFiles,
+    Branch, Changes, Checkout, FileKey, FileVersions, GitBackend, Identity, Loss, Merged, Prompts,
+    RemoteBranch, Repository, Restore, Restored, TomlFile, Trust, Unmerged, Version, Worktree,
+    WorktreeFiles,
 };
 
 pub use crate::find::Git;
@@ -216,6 +218,31 @@ impl GitBackend for GitCli {
         checkout::add_worktree(&self.writing(worktree, trust)?, folder, checkout)
     }
 
+    fn remove_worktree(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        folder: &Path,
+        loss: Loss,
+    ) -> Result<()> {
+        removal::remove_worktree(&self.writing(worktree, trust)?, folder, loss)
+    }
+
+    fn delete_branch(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        branch: &str,
+        base: Option<&str>,
+        loss: Loss,
+    ) -> Result<()> {
+        removal::delete_branch(&self.writing(worktree, trust)?, branch, base, loss)
+    }
+
+    fn unmerged(&self, path: &Path, trust: Trust, base: Option<&str>) -> Result<Unmerged> {
+        removal::unmerged(&self.at(path, trust)?, base)
+    }
+
     fn merge(&self, worktree: &Path, trust: Trust, branch: &str) -> Result<Merged> {
         merge::merge(&self.writing(worktree, trust)?, branch)
     }
@@ -267,18 +294,25 @@ fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktr
     Ok(listed
         .into_iter()
         .map(|worktree| {
+            let detached = worktree.head.as_ref().filter(|_| worktree.branch.is_none());
+            // Counted as none when Git can't say, as a worktree's uncommitted files are.
+            let commits_only_here = detached
+                .and_then(|head| removal::commits_only_at(git, head).ok())
+                .unwrap_or(0);
             let committed = worktree
                 .head
                 .and_then(|head| commit_times.get(&head).copied());
             // A worktree whose status Git can't read still shows, dated by its commit.
-            let changed = git
+            let (uncommitted, changed) = git
                 .at(&worktree.path)
-                .and_then(|git| newest_change(&git))
+                .and_then(|git| uncommitted(&git))
                 .unwrap_or_default();
             Worktree {
                 path: worktree.path,
                 branch: worktree.branch.map(Into::into),
                 last_change: committed.max(changed).unwrap_or(SystemTime::UNIX_EPOCH),
+                uncommitted,
+                commits_only_here,
             }
         })
         .collect())
@@ -306,14 +340,21 @@ fn remote_branches(git: &Runner<'_>) -> Result<Vec<RemoteBranch>> {
         .collect())
 }
 
-/// When the newest uncommitted change in the worktree `git` runs in was saved, if it has any.
-fn newest_change(git: &Runner<'_>) -> Result<Option<SystemTime>> {
-    let status = git.git(&[parse::STATUS, git.submodule_args()].concat())?;
-    Ok(parse::status_paths(&status)
+/// How many files have uncommitted changes in the worktree `git` runs in, counted as its changes
+/// list them, and when the newest was saved, if it has any.
+fn uncommitted(git: &Runner<'_>) -> Result<(usize, Option<SystemTime>)> {
+    let status = git.git(&[parse::UNCOMMITTED, git.submodule_args()].concat())?;
+    let files = parse::uncommitted(&status);
+    let saved = files
         .iter()
         // A deleted file has no time to report.
-        .filter_map(|changed| fs::metadata(git.dir().join(changed)).ok()?.modified().ok())
-        .max())
+        .filter_map(|file| {
+            fs::metadata(git.dir().join(&file.path))
+                .ok()?
+                .modified()
+                .ok()
+        });
+    Ok((files.len(), saved.max()))
 }
 
 #[cfg(test)]
@@ -883,6 +924,30 @@ mod tests {
         assert_eq!(branches, [Some("main".into()), Some("feat".into())]);
     }
 
+    /// `git branch -d` compares with HEAD, which here lacks the merge.
+    #[test]
+    fn a_branch_the_base_merged_is_deleted_wherever_head_is() {
+        let repo = Repo::new();
+        repo.commit(1_000_000_000);
+        repo.run(&["branch", "side"]);
+        repo.run(&["checkout", "-q", "-b", "feat"]);
+        repo.commit(1_000_000_100);
+        repo.run(&["checkout", "-q", "main"]);
+        repo.run(&["merge", "-q", "--no-ff", "--no-edit", "feat"]);
+        repo.run(&["checkout", "-q", "side"]);
+        let (cli, path) = (GitCli::from_env(), repo.path());
+        let unmerged = || cli.unmerged(&path, Trust::Trusted, None).unwrap();
+        assert_eq!(unmerged().base.as_deref(), Some("main"));
+        assert!(unmerged().commits.is_empty(), "{:?}", unmerged().commits);
+        cli.delete_branch(&path, Trust::Trusted, "feat", None, Loss::Refuse)
+            .unwrap();
+        assert!(repo.read().branches.iter().all(|it| it.name != "feat"));
+
+        repo.commit(1_000_000_200);
+        let lacked: Vec<_> = unmerged().commits.into_iter().collect();
+        assert_eq!(lacked, [("side".into(), 1)]);
+    }
+
     #[test]
     fn a_locked_worktree_whose_folder_is_gone_is_left_out() {
         let repo = Repo::new();
@@ -1402,6 +1467,8 @@ mod tests {
         repo.run(&["rm", "-q", "deleted_in_commit.rs"]);
         repo.commit_all("delete");
         repo.run(&["worktree", "add", "-q", "-b", "feat", "../linked"]);
+        // Named to be listed after `linked`, which the contract takes as the second worktree.
+        repo.run(&["worktree", "add", "-q", "--detach", "../probe"]);
         repo.run(&["init", "-q", "--bare", "../remote.git"]);
         repo.run(&["remote", "add", "origin", "../remote.git"]);
         repo.write("modified.rs", "a\nB\n");
