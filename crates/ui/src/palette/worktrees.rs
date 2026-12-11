@@ -10,7 +10,7 @@ use model::{Checkout, Operation, Project, ProjectId, Worktree};
 use super::{
     Action, Confirm, ConfirmSecondary, CreateBranch, DeleteRow,
     deletion::Deletion,
-    items::{Candidate, ListedBranch, branch_entry, open_hints, rank, upstream_marks},
+    items::{Candidate, ListedBranch, branch_entry, open_hints, rank, remote_only, upstream_marks},
     results::{Item, Query, Results, Section, kbd, section},
 };
 use crate::age::age;
@@ -109,13 +109,7 @@ impl FreeBranch<'_> {
     }
 
     pub fn item(self, query: &Query, matches: Vec<Range<usize>>) -> Item {
-        let checkout = match self.branch {
-            ListedBranch::Local(branch) => Checkout::Existing(branch.name.clone()),
-            ListedBranch::Remote(branch) => Checkout::Track {
-                branch: branch.name().to_owned().into(),
-                upstream: branch.full_name().clone(),
-            },
-        };
+        let checkout = self.branch.checkout();
         let merged = match self.branch {
             ListedBranch::Local(branch) => merged_mark(query, self.project, &branch.name),
             ListedBranch::Remote(_) => None,
@@ -149,18 +143,8 @@ pub(super) fn results(query: &Query) -> Results {
         };
     };
     let (local, remote) = free_branches(query, project);
-    let worktrees = worktrees(query, project);
-    let mut worktrees = section(
-        &format!("Worktrees in {}", project.name),
-        rank(query, worktrees.into_iter().map(Candidate::Worktree)),
-    );
-    let base = query.projects.unmerged(project.id);
-    let base = base.and_then(|unmerged| unmerged.base.as_ref());
-    if let Some(worktrees) = &mut worktrees {
-        worktrees.aside = base.map(|base| format!("Compared with {base}").into());
-    }
     let sections: Vec<Section> = [
-        worktrees,
+        listed(query, project),
         section(
             "Branches without a worktree",
             rank(query, local.into_iter().map(Candidate::FreeBranch)),
@@ -181,6 +165,21 @@ pub(super) fn results(query: &Query) -> Results {
         empty: sections.is_empty().then(|| nothing_listed(query)),
         sections,
     }
+}
+
+/// The project's worktrees that match the query, under the base their branches are compared with.
+pub(super) fn listed(query: &Query, project: &Project) -> Option<Section> {
+    let worktrees = worktrees(query, project);
+    let mut listed = section(
+        &format!("Worktrees in {}", project.name),
+        rank(query, worktrees.into_iter().map(Candidate::Worktree)),
+    );
+    let base = query.projects.unmerged(project.id);
+    let base = base.and_then(|unmerged| unmerged.base.as_ref());
+    if let Some(listed) = &mut listed {
+        listed.aside = base.map(|base| format!("Compared with {base}").into());
+    }
+    listed
 }
 
 /// Why there's nothing to list: nothing matches, or the repository is bare and empty.
@@ -219,14 +218,12 @@ fn worktrees<'a>(query: &Query, project: &'a Project) -> Vec<ListedWorktree<'a>>
 }
 
 /// The local branches no worktree has checked out, then the remote branches with no local branch
-/// of their name. Of several remotes' copies of one branch, the newest is listed. A branch that's
-/// being deleted is left out.
+/// of their name. A branch that's being deleted is left out.
 fn free_branches<'a>(
     query: &Query,
     project: &'a Project,
 ) -> (Vec<FreeBranch<'a>>, Vec<FreeBranch<'a>>) {
     let repository = &project.repository;
-    let local_exists = |name: &str| repository.branches.iter().any(|it| it.name == name);
     let deleting = |branch: &SharedString| {
         let (root, branch) = (repository.root.clone(), branch.clone());
         (query.projects).running(&Operation::DeleteBranch { root, branch })
@@ -240,23 +237,9 @@ fn free_branches<'a>(
     let local = local
         .filter(|branch| repository.checked_out(&branch.name).is_none() && !deleting(&branch.name))
         .map(|branch| free(ListedBranch::Local(branch)));
-    let mut remote: Vec<FreeBranch> = Vec::new();
-    for branch in &repository.remote_branches {
-        if local_exists(branch.name()) {
-            continue;
-        }
-        let copy = remote
-            .iter_mut()
-            .find(|it| it.branch.local_name() == branch.name());
-        match copy {
-            Some(listed) if listed.branch.last_commit() < branch.last_commit => {
-                *listed = free(ListedBranch::Remote(branch));
-            }
-            Some(_) => {}
-            None => remote.push(free(ListedBranch::Remote(branch))),
-        }
-    }
-    (local.collect(), remote)
+    let remote = remote_only(repository).into_iter();
+    let remote = remote.map(|branch| free(ListedBranch::Remote(branch)));
+    (local.collect(), remote.collect())
 }
 
 /// Once the query names a branch the project doesn't have: one row starting it on the branch this

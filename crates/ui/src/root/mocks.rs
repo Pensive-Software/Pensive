@@ -1,5 +1,5 @@
 //! The root view's mocks: the first window waiting at launch, the landing screen, a project, and
-//! the command palette and the trust dialog over them.
+//! the command palette, the title bar's menus and the trust dialog over them.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use theme::{DensityPreset, Theme};
 use super::{Launch, RunControl, Screen, Tarkka};
 use crate::{
     mock_window,
-    palette::{Keyword, PaletteView, Tab},
+    palette::{Keyword, PaletteView, Tab, TitleMenu},
 };
 
 /// Makes ~ the home folder, where the samples live, so the Projects folder is beside them.
@@ -64,6 +64,24 @@ fn worktrees(
     let view = mock_window::tarkka_on(fixtures::leftover_projects(), Some(HARBOR), window, cx);
     let palette = view.update(cx, |tarkka, cx| {
         tarkka.open_palette_scoped(Keyword::Worktree, window, cx);
+        tarkka.palette.clone()
+    });
+    // After the palette hears its query was cleared, which puts the selection back on top.
+    cx.defer(move |cx| palette.update(cx, setup));
+    view.into()
+}
+
+/// Harbor's window on the worktrees agents left behind, with `menu` open under the title bar and
+/// set up by `setup`.
+fn title_menu(
+    menu: TitleMenu,
+    setup: fn(&mut PaletteView, &mut Context<PaletteView>),
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    let view = mock_window::tarkka_on(fixtures::leftover_projects(), Some(HARBOR), window, cx);
+    let palette = view.update(cx, |tarkka, cx| {
+        tarkka.open_menu(menu, window, cx);
         tarkka.palette.clone()
     });
     // After the palette hears its query was cleared, which puts the selection back on top.
@@ -222,6 +240,37 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::mock("root", "branch_asking", |w, cx| {
             // hotfix/1.8.2, after the six worktrees, has commits master lacks.
             worktrees(|palette, cx| palette.delete_row(9, cx), w, cx)
+        }),
+        mock_window::mock("root", "menu_project", |w, cx| {
+            title_menu(TitleMenu::Project, |palette, _| palette.select(1), w, cx)
+        }),
+        mock_window::mock("root", "menu_branch", |w, cx| {
+            title_menu(TitleMenu::Branch, untouched, w, cx)
+        }),
+        mock_window::mock("root", "menu_branch_typing", |w, cx| {
+            title_menu(
+                TitleMenu::Branch,
+                |palette, cx| palette.set_query("fix", cx),
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "menu_branch_no_match", |w, cx| {
+            let typed = |palette: &mut PaletteView, cx: &mut Context<PaletteView>| {
+                palette.set_query("release/2", cx)
+            };
+            title_menu(TitleMenu::Branch, typed, w, cx)
+        }),
+        mock_window::mock("root", "menu_worktrees", |w, cx| {
+            // On fix/tooltip-clip, which is merged.
+            title_menu(TitleMenu::Worktrees, |palette, _| palette.select(2), w, cx)
+        }),
+        mock_window::mock("root", "menu_worktree_asking", |w, cx| {
+            // agent/settings-search has uncommitted files.
+            let ask = |palette: &mut PaletteView, cx: &mut Context<PaletteView>| {
+                palette.delete_row(1, cx)
+            };
+            title_menu(TitleMenu::Worktrees, ask, w, cx)
         }),
         mock_window::mock("root", "worktree_deleted", |w, cx| {
             for notice in fixtures::leftover_notices() {

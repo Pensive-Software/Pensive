@@ -74,6 +74,8 @@ pub(super) struct Field {
     pub placeholder: SharedString,
     pub input: Option<AnyElement>,
     pub tabs: Option<TabStrip>,
+    /// A menu's field, a row and a bit tall.
+    pub short: bool,
 }
 
 impl Field {
@@ -88,16 +90,22 @@ impl Field {
             .flex_none()
             .items_center()
             .gap_2()
-            .h(density.row_height * 2. - dp(8.))
-            .pl_4()
-            .pr_3()
             .border_b_1()
             .border_color(colors.border_subtle)
-            .child(
-                div()
-                    .mr_1()
-                    .child(Icon::new(IconName::Search).color(colors.text_faint)),
-            )
+            .map(|field| {
+                let search = Icon::new(IconName::Search).color(colors.text_faint);
+                match self.short {
+                    true => field
+                        .h(density.row_height + dp(8.))
+                        .px_3()
+                        .child(search.size(IconSize::Medium)),
+                    false => field
+                        .h(density.row_height * 2. - dp(8.))
+                        .pl_4()
+                        .pr_3()
+                        .child(div().mr_1().child(search)),
+                }
+            })
             .children(
                 self.chips
                     .into_iter()

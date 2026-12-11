@@ -95,7 +95,7 @@ pub use stepper::Stepper;
 pub use tab_strip::TabStrip;
 pub use tag::Tag;
 pub use timeline_row::{TimelineLine, TimelineNode, TimelineRow};
-pub use title_bar::{TitleBar, TitleBarProject};
+pub use title_bar::{TitleBar, TitleBarCrumb, TitleBarProject};
 pub use toast::Toast;
 pub use toggle::Toggle;
 pub use tone::Tone;

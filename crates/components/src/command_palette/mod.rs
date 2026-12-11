@@ -1,4 +1,5 @@
-//! The command palette: a search field, grouped results, and the selected entry's key hints.
+//! The command palette: a search field, grouped results, and the selected entry's key hints. As
+//! a menu it's the field and the results alone.
 
 mod entry;
 mod field;
@@ -8,14 +9,14 @@ mod mocks;
 pub use entry::{Leading, PaletteEntry, TrailingText};
 pub use field::PaletteChip;
 #[cfg(feature = "mocks")]
-pub(crate) use mocks::mocks;
+pub(crate) use mocks::{menu as menu_mock, mocks};
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Pixels, ScrollEvent, ScrollHandle, SharedString, Window, div, prelude::*,
 };
-use theme::{ActiveTheme, Shadow, Typeset, dp};
+use theme::{ActiveTheme, Dp, Shadow, Typeset, dp};
 
 use crate::{Callback, Icon, IconButton, IconName, Kbd, TabStrip, callback};
 use field::Field;
@@ -36,9 +37,10 @@ impl KeyHint {
     }
 }
 
-/// A group of results under a small label.
+/// A group of results under a small label, or under a rule.
 pub struct PaletteSection {
-    label: SharedString,
+    /// `None` draws a rule in place of a label.
+    label: Option<SharedString>,
     aside: Option<SharedString>,
     entries: Vec<PaletteEntry>,
 }
@@ -49,7 +51,16 @@ impl PaletteSection {
         entries: impl IntoIterator<Item = PaletteEntry>,
     ) -> Self {
         Self {
-            label: label.into(),
+            label: Some(label.into()),
+            aside: None,
+            entries: entries.into_iter().collect(),
+        }
+    }
+
+    /// Entries under a rule that runs edge to edge, such as the commands that end a menu.
+    pub fn ruled(entries: impl IntoIterator<Item = PaletteEntry>) -> Self {
+        Self {
+            label: None,
             aside: None,
             entries: entries.into_iter().collect(),
         }
@@ -79,12 +90,19 @@ pub struct CommandPalette {
     scroll: Option<ScrollHandle>,
     overlay: bool,
     fill: bool,
+    menu: Option<Dp>,
     opacity: f32,
     on_tab: Option<Callback<usize>>,
     on_activate: Option<Callback<usize>>,
     on_settings: Option<Callback<()>>,
+    on_click_out: Option<Callback<()>>,
     on_wheel: Option<WheelHandler>,
 }
+
+/// The palette's width. A menu sets its own.
+const WIDTH: Dp = dp(576.);
+/// How tall a menu grows before its rows scroll. A parent with less room shrinks it.
+const MENU_HEIGHT: Dp = dp(440.);
 
 impl Default for CommandPalette {
     fn default() -> Self {
@@ -108,10 +126,12 @@ impl CommandPalette {
             scroll: None,
             overlay: false,
             fill: false,
+            menu: None,
             opacity: 1.,
             on_tab: None,
             on_activate: None,
             on_settings: None,
+            on_click_out: None,
         }
     }
 
@@ -227,6 +247,13 @@ impl CommandPalette {
         self
     }
 
+    /// Draws it as a menu `width` wide, for under the control that opened it: raised, as tall
+    /// as its rows until they scroll, with a short field and no tabs or footer.
+    pub fn menu(mut self, width: Dp) -> Self {
+        self.menu = Some(width);
+        self
+    }
+
     /// The background's opacity, from 0 to 1.
     pub fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity;
@@ -247,6 +274,12 @@ impl CommandPalette {
     /// Called when the footer's gear is clicked, to open Settings.
     pub fn on_settings(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_settings = Some(callback(handler));
+        self
+    }
+
+    /// Called on a click outside it, for a menu, which has no scrim to take the click.
+    pub fn on_click_out(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click_out = Some(callback(handler));
         self
     }
 
@@ -284,6 +317,7 @@ impl RenderOnce for CommandPalette {
             placeholder: self.placeholder,
             input: self.input,
             tabs,
+            short: self.menu.is_some(),
         };
 
         let mut results: Vec<AnyElement> = Vec::new();
@@ -327,8 +361,9 @@ impl RenderOnce for CommandPalette {
             } else {
                 dp(12.)
             };
-            results.push(
-                div()
+            // A label or a rule: one child either way, which `reveal` counts on.
+            results.push(match section.label {
+                Some(label) => div()
                     .flex()
                     .flex_none()
                     .pt(top)
@@ -336,14 +371,15 @@ impl RenderOnce for CommandPalette {
                     .pb_1()
                     .typeset(density.label)
                     .text_color(colors.text_faint)
-                    .child(div().flex_1().child(section.label))
+                    .child(div().flex_1().child(label))
                     .children(
                         section
                             .aside
                             .map(|aside| div().font_weight(gpui::FontWeight::NORMAL).child(aside)),
                     )
                     .into_any_element(),
-            );
+                None => crate::menu::menu_divider(cx),
+            });
             for entry in section.entries {
                 let row_index = index;
                 index += 1;
@@ -358,9 +394,44 @@ impl RenderOnce for CommandPalette {
             }
         }
 
+        let footer = self.menu.is_none().then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_4()
+                .h(density.row_height + dp(8.))
+                .pl_3()
+                .pr_1p5()
+                .border_t_1()
+                .border_color(colors.border_subtle)
+                .typeset(density.small)
+                .text_color(colors.text_faint)
+                .children(hints.into_iter().map(|hint| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .whitespace_nowrap()
+                        .child(Kbd::new(hint.keys))
+                        .child(hint.label)
+                }))
+                .child(div().flex_1())
+                .child({
+                    let gear = IconButton::new("settings", IconName::Settings)
+                        .color(|colors| colors.text_faint);
+                    let gear = match self.on_settings {
+                        Some(handler) => gear.on_click(move |window, cx| handler((), window, cx)),
+                        None => gear,
+                    };
+                    div()
+                        .debug_selector(|| "palette-settings".into())
+                        .child(gear)
+                })
+        });
+
         div()
             .occlude()
-            .w(dp(576.))
             .min_h_0()
             .when(self.fill, |palette| palette.flex_grow_1())
             .flex()
@@ -369,9 +440,22 @@ impl RenderOnce for CommandPalette {
             .rounded(density.radius_lg)
             .border_1()
             .border_color(colors.border)
-            .bg(theme::faded(colors.surface_panel, self.opacity))
-            .when(self.overlay, |palette| {
-                palette.shadow(Shadow::Large.layers(cx))
+            .map(|palette| match self.menu {
+                Some(width) => palette
+                    .w(width)
+                    .max_w_full()
+                    .max_h(MENU_HEIGHT)
+                    .bg(colors.surface_raised)
+                    .shadow(Shadow::Medium.layers(cx)),
+                None => palette
+                    .w(WIDTH)
+                    .bg(theme::faded(colors.surface_panel, self.opacity))
+                    .when(self.overlay, |palette| {
+                        palette.shadow(Shadow::Large.layers(cx))
+                    }),
+            })
+            .when_some(self.on_click_out, |palette, on_click_out| {
+                palette.on_mouse_down_out(move |_, window, cx| on_click_out((), window, cx))
             })
             .font_family(theme.fonts.ui.clone())
             .text_color(colors.text)
@@ -391,42 +475,6 @@ impl RenderOnce for CommandPalette {
                     .when_some(self.scroll, |list, handle| list.track_scroll(&handle))
                     .children(results),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_4()
-                    .h(density.row_height + dp(8.))
-                    .pl_3()
-                    .pr_1p5()
-                    .border_t_1()
-                    .border_color(colors.border_subtle)
-                    .typeset(density.small)
-                    .text_color(colors.text_faint)
-                    .children(hints.into_iter().map(|hint| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .whitespace_nowrap()
-                            .child(Kbd::new(hint.keys))
-                            .child(hint.label)
-                    }))
-                    .child(div().flex_1())
-                    .child({
-                        let gear = IconButton::new("settings", IconName::Settings)
-                            .color(|colors| colors.text_faint);
-                        let gear = match self.on_settings {
-                            Some(handler) => {
-                                gear.on_click(move |window, cx| handler((), window, cx))
-                            }
-                            None => gear,
-                        };
-                        div()
-                            .debug_selector(|| "palette-settings".into())
-                            .child(gear)
-                    }),
-            )
+            .children(footer)
     }
 }

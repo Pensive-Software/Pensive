@@ -3,7 +3,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::Result;
@@ -124,14 +124,35 @@ impl Projects {
             git.fetch(worktree, trust, Prompts::Allowed)
         });
         cx.spawn(async move |this, cx| {
-            if fetch.await?
-                && let Some(project) = project
-            {
-                let read = this.update(cx, |this, cx| this.read_repository(project, cx))?;
+            let moved = fetch.await?;
+            let Some(project) = project else {
+                return Ok(());
+            };
+            let read = this.update(cx, |this, cx| {
+                this.note_fetched(project);
+                moved.then(|| this.read_repository(project, cx))
+            })?;
+            if let Some(read) = read {
                 read.await.ok();
             }
             Ok(())
         })
+    }
+
+    /// When a fetch of `project` last finished, the user's or a background one, which is how
+    /// old its remote branches may be. None until one has.
+    pub fn fetched(&self, project: ProjectId) -> Option<SystemTime> {
+        self.project_state(project)?.fetch_finished
+    }
+
+    fn note_fetched(&mut self, project: ProjectId) {
+        self.project_state_mut(project).fetch_finished = Some(self.now());
+    }
+
+    /// Says `project` was last fetched at `at`.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(crate) fn insert_fetched(&mut self, project: ProjectId, at: SystemTime) {
+        self.project_state_mut(project).fetch_finished = Some(at);
     }
 
     /// [`Self::fetch`] that the user didn't ask for, skipped in a repository that isn't trusted,
@@ -161,7 +182,13 @@ impl Projects {
             cx,
         );
         let fetching = cx
-            .spawn(async move |_, _| fetch.await.unwrap_or(false))
+            .spawn(async move |this, cx| {
+                let moved = fetch.await;
+                if moved.is_ok() {
+                    this.update(cx, |this, _| this.note_fetched(project)).ok();
+                }
+                moved.unwrap_or(false)
+            })
             .shared();
         let state = self.project_states.entry(project).or_default();
         state.fetching = Some(fetching.clone());
@@ -548,6 +575,37 @@ mod tests {
         projects.read_with(cx, |projects, _| {
             assert!(projects.changes(&root).unwrap().merging().is_some());
         });
+    }
+
+    #[gpui::test]
+    async fn a_fetch_that_finishes_says_when_and_one_that_fails_does_not(cx: &mut TestAppContext) {
+        let root = PathBuf::from(fixtures::TARKKA_ROOT);
+        let git = Arc::new(FakeGit::default());
+        let projects = cx.new(|_| fixtures::trusting(git.clone()));
+        let at = fixtures::as_of();
+        let fetched = |cx: &mut TestAppContext| {
+            projects.read_with(cx, |projects, _| projects.fetched(fixtures::TARKKA))
+        };
+        assert_eq!(fetched(cx), None);
+        projects.update(cx, |projects, cx| {
+            projects.as_of = Some(at);
+            projects.fetch_in_background(&root, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fetched(cx), Some(at), "a background fetch");
+
+        let later = at + Duration::from_secs(60);
+        git.refuse_writes(Some(RefusedWrite::Fetch));
+        let fetch = projects.update(cx, |projects, cx| {
+            projects.as_of = Some(later);
+            projects.fetch(&root, cx)
+        });
+        assert!(fetch.await.is_err());
+        assert_eq!(fetched(cx), Some(at), "a fetch that failed");
+        git.refuse_writes(None);
+        let fetch = projects.update(cx, |projects, cx| projects.fetch(&root, cx));
+        fetch.await.unwrap();
+        assert_eq!(fetched(cx), Some(later), "the user's fetch");
     }
 
     /// Every fetch that runs fails, so each shows in the notices: held without a toast, and in
