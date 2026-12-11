@@ -153,6 +153,23 @@ pub fn conflicts(text: &Rope) -> Vec<Conflict> {
     found
 }
 
+/// `text` with each conflict replaced by its `side`'s lines, as taking that side everywhere
+/// leaves it.
+pub fn taking(text: &Rope, side: ConflictSide) -> String {
+    let lines = |lines: Range<usize>| {
+        text.byte_slice(text.line_to_byte(lines.start)..text.line_to_byte(lines.end))
+    };
+    let mut taken = String::with_capacity(text.len_bytes());
+    let mut next = 0;
+    for conflict in conflicts(text) {
+        taken.extend(lines(next..conflict.lines().start).chunks());
+        taken.extend(lines(conflict.side(side)).chunks());
+        next = conflict.lines().end;
+    }
+    taken.extend(lines(next..text.len_lines()).chunks());
+    taken
+}
+
 /// The character a marker line repeats, if `line` is one's bytes: the character seven times, then
 /// the line's end or a space before a name.
 fn marker(mut line: impl Iterator<Item = u8>) -> Option<u8> {
@@ -221,6 +238,17 @@ mod tests {
     fn an_underline_inside_theirs_stays_in_it() {
         let found = found("<<<<<<< HEAD\nours\n=======\nTitle\n=======\n>>>>>>> side\n");
         assert_eq!(found[0].side(ConflictSide::Theirs), 3..5);
+    }
+
+    #[test]
+    fn taking_a_side_leaves_its_lines_where_each_conflict_was() {
+        let text = Rope::from_str("a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> side\nb");
+        assert_eq!(taking(&text, ConflictSide::Ours), "a\nours\nb");
+        assert_eq!(taking(&text, ConflictSide::Theirs), "a\ntheirs\nb");
+        assert_eq!(
+            taking(&Rope::from_str("plain\n"), ConflictSide::Ours),
+            "plain\n"
+        );
     }
 
     #[test]

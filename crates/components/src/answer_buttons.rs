@@ -30,6 +30,8 @@ pub struct AnswerButtons {
     id: ElementId,
     arrow: IconName,
     answer: Option<Answer>,
+    compact: bool,
+    mirrored: bool,
     on_answer: Option<Callback<Answer>>,
 }
 
@@ -40,8 +42,23 @@ impl AnswerButtons {
             id: id.into(),
             arrow,
             answer: None,
+            compact: false,
+            mirrored: false,
             on_answer: None,
         }
+    }
+
+    /// Smaller buttons closer together, and an answer as its mark alone, for the slot beside a
+    /// line in a pane.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    /// The X first, so the arrow sits next to where it points, for a side on the left.
+    pub fn mirrored(mut self, mirrored: bool) -> Self {
+        self.mirrored = mirrored;
+        self
     }
 
     /// The answer the side got, which shows in place of the buttons.
@@ -65,7 +82,12 @@ impl AnswerButtons {
     ) -> AnyElement {
         let colors = &cx.theme().colors;
         let density = cx.density();
-        let height = density.code.line_height;
+        let line = density.code.line_height;
+        let (width, height) = if self.compact {
+            (line, line - dp(2.))
+        } else {
+            (line + dp(6.), line)
+        };
         let hover = colors.surface_selected;
         let on_answer = self.on_answer.clone();
         div()
@@ -74,7 +96,7 @@ impl AnswerButtons {
             .flex_none()
             .items_center()
             .justify_center()
-            .w(height + dp(6.))
+            .w(width)
             .h(height)
             .border_1()
             .border_color(edge)
@@ -98,22 +120,29 @@ impl RenderOnce for AnswerButtons {
         let colors = &cx.theme().colors;
         let row = div().flex().flex_none().items_center();
         match self.answer {
-            None => row
-                .gap_2()
-                .child(self.button(
+            None => {
+                let accept = self.button(
                     Answer::Accepted,
                     self.arrow,
                     colors.text_muted,
                     colors.text_strong,
                     cx,
-                ))
-                .child(self.button(
+                );
+                let dismiss = self.button(
                     Answer::Dismissed,
                     IconName::X,
                     colors.control_outline,
                     colors.text_muted,
                     cx,
-                )),
+                );
+                let buttons = if self.mirrored {
+                    [dismiss, accept]
+                } else {
+                    [accept, dismiss]
+                };
+                row.when_else(self.compact, |row| row.gap(dp(2.)), |row| row.gap_2())
+                    .children(buttons)
+            }
             Some(answer) => {
                 let (icon, hue) = match answer {
                     Answer::Accepted => (IconName::Check, colors.diff_added),
@@ -123,7 +152,7 @@ impl RenderOnce for AnswerButtons {
                     .typeset(cx.density().small)
                     .text_color(colors.text_faint)
                     .child(Icon::new(icon).size(IconSize::Medium).color(hue))
-                    .child(<&str>::from(answer))
+                    .when(!self.compact, |row| row.child(<&str>::from(answer)))
             }
         }
     }
@@ -145,6 +174,32 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     }),
                 )
                 .section(
+                    "Compact, for a pane",
+                    [
+                        ("Ours, mirrored", IconName::ChevronsRight, None, true),
+                        ("Theirs", IconName::ChevronsLeft, None, false),
+                        (
+                            "Accepted",
+                            IconName::ChevronsLeft,
+                            Some(Answer::Accepted),
+                            false,
+                        ),
+                        (
+                            "Dismissed",
+                            IconName::ChevronsLeft,
+                            Some(Answer::Dismissed),
+                            false,
+                        ),
+                    ]
+                    .map(|(label, arrow, answer, mirrored)| {
+                        let buttons = AnswerButtons::new(label, arrow)
+                            .answer(answer)
+                            .compact(true)
+                            .mirrored(mirrored);
+                        (label, buttons.into_any_element())
+                    }),
+                )
+                .section(
                     "Answered",
                     Answer::VARIANTS.iter().map(|&answer| {
                         let label = <&str>::from(answer);
@@ -154,6 +209,6 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 )
                 .into_any_element()
         })
-        .size(480., 300.),
+        .size(560., 420.),
     ]
 }

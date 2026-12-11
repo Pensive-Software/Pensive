@@ -45,9 +45,15 @@ impl LineKind {
     }
 }
 
-/// The column a row's line number goes in.
-pub(crate) fn number_column() -> Div {
-    div().flex_none().w(dp(44.)).pr_2().text_right()
+/// The column a row's line number goes in, or a slimmer one for a row that shares the width
+/// with others beside it.
+pub(crate) fn number_column(narrow: bool) -> Div {
+    let column = div().flex_none().text_right();
+    if narrow {
+        column.w(dp(30.)).pr(dp(6.))
+    } else {
+        column.w(dp(44.)).pr_2()
+    }
 }
 
 /// The bar between a row's number and its content, in the hue of what the row means.
@@ -64,6 +70,7 @@ pub(crate) fn edge_bar(hue: Option<Hsla>) -> Div {
 pub struct DiffRow {
     kind: LineKind,
     number: Option<usize>,
+    narrow: bool,
     content: AnyElement,
 }
 
@@ -72,8 +79,16 @@ impl DiffRow {
         Self {
             kind,
             number,
+            narrow: false,
             content: content.into_any_element(),
         }
+    }
+
+    /// A slimmer number column and less room before the content, for a row that's one of
+    /// several panes side by side.
+    pub fn narrow(mut self, narrow: bool) -> Self {
+        self.narrow = narrow;
+        self
     }
 }
 
@@ -86,7 +101,7 @@ impl RenderOnce for DiffRow {
             .w_full()
             .h(cx.density().code.line_height)
             .child(
-                number_column()
+                number_column(self.narrow)
                     .text_color(hue.unwrap_or(colors.diff_line_number))
                     .children(self.number.map(|number| number.to_string())),
             )
@@ -95,7 +110,7 @@ impl RenderOnce for DiffRow {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pl_3()
+                    .when_else(self.narrow, |code| code.pl(dp(10.)), |code| code.pl_3())
                     .overflow_hidden()
                     .when_some(fill, |code, fill| code.bg(fill))
                     .child(self.content),

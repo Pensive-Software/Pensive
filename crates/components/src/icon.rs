@@ -30,6 +30,8 @@ pub enum IconName {
     CircleHelpFilled,
     CircleX,
     Cloud,
+    #[strum(serialize = "columns-3")]
+    Columns3,
     Command,
     Copy,
     CornerDownRight,
@@ -65,6 +67,8 @@ pub enum IconName {
     Plus,
     RefreshCw,
     RotateCcw,
+    #[strum(serialize = "rows-3")]
+    Rows3,
     ScrollText,
     Search,
     SearchX,

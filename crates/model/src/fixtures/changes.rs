@@ -252,8 +252,9 @@ impl Sample {
             }
             Staging::Unstaged => {}
         }
-        if self.change.is_conflicted() {
-            state.conflicts.insert(path.clone());
+        if let (true, Version::Text(merged)) = (self.change.is_conflicted(), new) {
+            let theirs = crate::taking(&merged.as_str().into(), crate::ConflictSide::Theirs);
+            state.conflicts.insert(path.clone(), Version::Text(theirs));
         }
         state.described.push(Described {
             change: self.change,

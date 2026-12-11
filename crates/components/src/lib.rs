@@ -65,7 +65,7 @@ pub use card::Card;
 pub use command_palette::{
     CommandPalette, KeyHint, Leading, PaletteChip, PaletteEntry, PaletteSection, TrailingText,
 };
-pub use conflict_row::{ConflictEdge, SideLabel};
+pub use conflict_row::{ConflictEdge, SideLabel, SideName};
 pub use context_menu::ContextMenu;
 pub use diff::{DiffRow, LineKind};
 pub use diff_stat::DiffStat;

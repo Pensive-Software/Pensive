@@ -191,7 +191,7 @@ impl Editor {
     }
 
     /// Which match is selected and how many there are, as the field says it.
-    fn find_count(&self, find: &Find, cx: &App) -> Option<SharedString> {
+    pub(super) fn find_count(&self, find: &Find, cx: &App) -> Option<SharedString> {
         if find.input.read(cx).text().is_empty() {
             return None;
         }

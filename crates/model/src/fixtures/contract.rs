@@ -84,6 +84,13 @@ fn a_write_goes_ahead_as_the_table_says(
         .collect();
     assert_eq!(read, files, "{state:?} reads as another state");
     assert_eq!(changes.merging().is_some(), merging, "{state:?}'s merge");
+    let sides = backend.conflict_sides(worktree, Trusted, Path::new("f.txt"));
+    let read = sides.ok().map(|sides| (sides.ours, sides.theirs));
+    let text = |text: &str| Version::Text(text.into());
+    let sides = state
+        .sides()
+        .map(|(ours, theirs)| (text(ours), text(theirs)));
+    assert_eq!(read, sides, "{state:?}'s conflict");
     let detached = repository.worktrees[0].branch.is_none();
     assert_eq!(detached, state == State::Detached, "{state:?}'s branch");
 

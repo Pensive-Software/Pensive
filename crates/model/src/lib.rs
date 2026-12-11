@@ -33,7 +33,7 @@ pub use changes::{
 };
 pub use claims::{Claim, Claims};
 pub use config::{ConfigBackend, ConfigEvent, ConfigFiles};
-pub use conflict::{Conflict, ConflictSide, conflicts};
+pub use conflict::{Conflict, ConflictSide, conflicts, taking};
 pub use desktop::Desktop;
 pub use diff::{
     ChangedLines, FileOrigin, FileSource, FileVersions, LineDiff, Version, changed_words,
@@ -43,7 +43,8 @@ pub use document::{
 };
 pub(crate) use generation::Ticket;
 pub use git::{
-    Checkout, GitBackend, Identity, Merged, Prompts, Repository, Restore, Restored, remote_key,
+    Checkout, ConflictSides, GitBackend, Identity, Merged, Prompts, Repository, Restore, Restored,
+    remote_key,
 };
 pub use git_problem::{GitProblem, GitVersion, Platform};
 pub use language::{Comment, TokenRole, TokenSpan};

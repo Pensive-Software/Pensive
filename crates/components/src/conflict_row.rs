@@ -1,10 +1,61 @@
 //! The rows that frame a conflict among a diff's lines: a label over each side, and the edge
-//! under the last.
+//! under the last. The name a side goes by is its own part, for wherever else a side is named.
 
 use gpui::{AnyElement, App, FontWeight, SharedString, Window, div, prelude::*};
-use theme::{ActiveTheme, HAIRLINE, Typeset, dp};
+use theme::{ActiveTheme, ColorRole, HAIRLINE, Typeset, dp};
 
 use crate::diff::{edge_bar, number_column};
+
+/// Whose side of a conflict something is, then what Git calls it: `Ours` and `HEAD`, say.
+#[derive(IntoElement)]
+pub struct SideName {
+    side: SharedString,
+    name: SharedString,
+    color: ColorRole,
+}
+
+impl SideName {
+    /// The side in the hue of a conflict.
+    pub fn new(side: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
+        Self {
+            side: side.into(),
+            name: name.into(),
+            color: |colors| colors.diff_modified,
+        }
+    }
+
+    /// Picks the color role of the side, for one that isn't a side to take.
+    pub fn color(mut self, color: ColorRole) -> Self {
+        self.color = color;
+        self
+    }
+}
+
+impl RenderOnce for SideName {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = &theme.colors;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .font_family(theme.fonts.ui.clone())
+            .typeset(cx.density().small)
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color((self.color)(colors))
+                    .child(self.side),
+            )
+            .child(
+                div()
+                    .font_family(theme.fonts.code.clone())
+                    .text_color(colors.text_muted)
+                    .child(self.name),
+            )
+    }
+}
 
 /// The label over one side of a conflict, which stands where Git's marker line for it is: whose
 /// side it is, what Git calls it, then whatever answers for it.
@@ -44,11 +95,17 @@ impl RenderOnce for SideLabel {
         let theme = cx.theme();
         let colors = &theme.colors;
         let density = cx.density();
+        let name = SideName::new(self.side, self.name);
+        let name = if self.muted {
+            name.color(|colors| colors.text_muted)
+        } else {
+            name
+        };
         div()
             .flex()
             .w_full()
             .h(density.row_height)
-            .child(number_column())
+            .child(number_column(false))
             .child(edge_bar(Some(colors.diff_modified)))
             .child(
                 div()
@@ -64,23 +121,7 @@ impl RenderOnce for SideLabel {
                     .bg(colors.conflict_fill)
                     .font_family(theme.fonts.ui.clone())
                     .typeset(density.small)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if self.muted {
-                                colors.text_muted
-                            } else {
-                                colors.diff_modified
-                            })
-                            .child(self.side),
-                    )
-                    .child(
-                        div()
-                            .mr(dp(6.))
-                            .font_family(theme.fonts.code.clone())
-                            .text_color(colors.text_muted)
-                            .child(self.name),
-                    )
+                    .child(div().mr(dp(6.)).child(name))
                     .children(self.trailing),
             )
     }
@@ -92,7 +133,7 @@ pub struct ConflictEdge;
 
 impl RenderOnce for ConflictEdge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        div().flex().w_full().child(number_column()).child(
+        div().flex().w_full().child(number_column(false)).child(
             div()
                 .flex_1()
                 .h(HAIRLINE)

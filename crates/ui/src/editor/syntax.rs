@@ -10,7 +10,7 @@ use theme::SyntaxColors;
 use super::{Editor, Row, display_line::local_range};
 
 // Keep nearby rows colored while scrolling a few lines at a time.
-const PREFETCH_ROWS: usize = 8;
+pub(super) const PREFETCH_ROWS: usize = 8;
 
 impl Editor {
     /// Called in prepaint, after the list has resolved its actual scroll anchor
@@ -49,7 +49,7 @@ impl Editor {
     }
 
     /// The rows in the viewport.
-    fn visible_rows(&self) -> Range<usize> {
+    pub(super) fn visible_rows(&self) -> Range<usize> {
         let start = self.list.logical_scroll_top().item_ix.min(self.rows.len());
         let bottom = self.list.viewport_bounds().bottom();
         let end = (start..self.rows.len())
@@ -69,7 +69,7 @@ impl Editor {
         let document = self.document.as_ref()?.read(cx);
         let Range { start, end } = self.visible_rows();
         let covering = |rows: &[Row]| {
-            let ranges = source_ranges(document, DocumentSide::New, rows);
+            let ranges = source_ranges(document, DocumentSide::New, rows, &[]);
             Some(ranges.first()?.start..ranges.last()?.end)
         };
         let visible = covering(&self.rows[start..end])?;
@@ -92,7 +92,12 @@ impl Editor {
                     if start == end {
                         return None;
                     }
-                    let visible = source_ranges(document, side, &self.rows[start..end]);
+                    let beside = |rows: Range<usize>| match side {
+                        DocumentSide::New => self.merged_lines_beside(rows),
+                        DocumentSide::Base => Vec::new(),
+                    };
+                    let visible =
+                        source_ranges(document, side, &self.rows[start..end], &beside(start..end));
                     if !document.syntax_viewport_needs(&self.syntax_viewport, side, &visible) {
                         return None;
                     }
@@ -101,16 +106,24 @@ impl Editor {
                     }
                     let before = start.saturating_sub(PREFETCH_ROWS);
                     let after = (end + PREFETCH_ROWS).min(self.rows.len());
+                    let rows = &self.rows[before..after];
                     Some((
                         side,
-                        source_ranges(document, side, &self.rows[before..after]),
+                        source_ranges(document, side, rows, &beside(before..after)),
                     ))
                 })
         })
     }
 }
 
-fn source_ranges(document: &Document, side: DocumentSide, rows: &[Row]) -> Vec<Range<usize>> {
+/// The bytes of `side` that `rows` show, in order, and for the new side those of the `beside`
+/// lines too, which the three panes' sides show.
+fn source_ranges(
+    document: &Document,
+    side: DocumentSide,
+    rows: &[Row],
+    beside: &[usize],
+) -> Vec<Range<usize>> {
     let mut ranges: Vec<Range<usize>> = Vec::new();
     let mut previous = None;
     for row in rows {
@@ -142,7 +155,18 @@ fn source_ranges(document: &Document, side: DocumentSide, rows: &[Row]) -> Vec<R
         }
         previous = Some(line);
     }
+    let text = document.text();
+    let beside = beside.iter().filter(|line| **line < text.len_lines());
+    ranges.extend(beside.map(|&line| text.line_to_byte(line)..text.line_to_byte(line + 1)));
     ranges.retain(|range| !range.is_empty());
+    ranges.sort_by_key(|range| range.start);
+    ranges.dedup_by(|next, last| {
+        let joins = next.start <= last.end;
+        if joins {
+            last.end = last.end.max(next.end);
+        }
+        joins
+    });
     ranges
 }
 

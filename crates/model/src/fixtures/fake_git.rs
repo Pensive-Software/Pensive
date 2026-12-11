@@ -21,9 +21,9 @@ use gpui::SharedString;
 use super::changes;
 use super::states::State;
 use crate::{
-    Base, Branch, Changes, Checkout, FileKey, FileSource, FileVersions, FixtureGap, GitBackend,
-    Loss, Merged, Prompts, RemoteBranch, Repository, Restore, Restored, Source, Stash, TomlFile,
-    Tracking, Trust, Unmerged, Upstream, Version, Worktree, WorktreeFiles, clock,
+    Base, Branch, Changes, Checkout, ConflictSides, FileKey, FileSource, FileVersions, FixtureGap,
+    GitBackend, Loss, Merged, Prompts, RemoteBranch, Repository, Restore, Restored, Source, Stash,
+    TomlFile, Tracking, Trust, Unmerged, Upstream, Version, Worktree, WorktreeFiles, clock,
 };
 use worktree::git_order;
 pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
@@ -542,6 +542,20 @@ impl GitBackend for FakeGit {
         })?;
         versions.ok_or_else(|| {
             FixtureGap(format!("{} has no sample versions", key.path.display())).into()
+        })
+    }
+
+    fn conflict_sides(&self, worktree: &Path, trust: Trust, path: &Path) -> Result<ConflictSides> {
+        self.note_read(worktree, Some(path), trust);
+        self.in_worktree(worktree, |state| {
+            let Some(theirs) = state.conflicts.get(path) else {
+                bail!("{} has no conflict in the index", path.display());
+            };
+            let ours = state.head.get(path).cloned();
+            Ok(ConflictSides {
+                ours: ours.unwrap_or(Version::Missing),
+                theirs: theirs.clone(),
+            })
         })
     }
 

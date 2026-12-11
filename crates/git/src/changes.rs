@@ -337,10 +337,19 @@ fn blob(cli: &Runner<'_>, revision: &str, path: &Path) -> Result<Version> {
     let Some(id) = entry.strip_prefix(b"blob ") else {
         return Ok(Version::Missing);
     };
-    let id = OsString::from(String::from_utf8_lossy(id).into_owned());
+    object(cli, &String::from_utf8_lossy(id), path)
+}
+
+/// The blob `id` names, as checking it out at `path` would write it.
+pub(crate) fn object(cli: &Runner<'_>, id: &str, path: &Path) -> Result<Version> {
     let mut path_arg = OsString::from("--path=");
     path_arg.push(path);
-    let content = cli.git(&[OsString::from("cat-file"), "--filters".into(), path_arg, id])?;
+    let content = cli.git(&[
+        OsString::from("cat-file"),
+        "--filters".into(),
+        path_arg,
+        id.into(),
+    ])?;
     Ok(Version::from_bytes(content))
 }
 

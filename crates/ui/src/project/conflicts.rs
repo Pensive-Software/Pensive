@@ -3,16 +3,16 @@
 
 use std::path::{Path, PathBuf};
 
-use components::{Button, ButtonStyle, IconButton, IconName};
+use components::{Button, ButtonStyle, IconButton, IconName, SegmentedControl};
 use gpui::{Action, AnyElement, App, Context, div, prelude::*};
 use model::{DocumentEvent, FileChange, FileKey, Source};
 use theme::{ActiveTheme, dp};
 
 use super::ProjectView;
 use crate::{
-    editor::{ConflictStep, NextConflict, PreviousConflict},
+    editor::{CONFLICT_LAYOUT, ConflictLayout, ConflictStep, NextConflict, PreviousConflict},
     shortcut::shortcut,
-    view_callback,
+    view_callback, view_callback_with,
 };
 
 impl ProjectView {
@@ -94,6 +94,63 @@ impl ProjectView {
             }
         };
         Some(controls.into_any_element())
+    }
+
+    /// Reads the selected file's two sides for the editor's three panes, once for as long as
+    /// it's the conflicted file that shows. Otherwise the editor has none.
+    pub(super) fn read_conflict_sides(&mut self, wanted: bool, cx: &mut Context<Self>) {
+        let wanted = self.selected.clone().filter(|_| wanted);
+        if self.conflict_sides.as_ref().map(|(key, _)| key) == wanted.as_ref() {
+            return;
+        }
+        self.conflict_sides = wanted.map(|key| {
+            let read = self.projects.update(cx, |projects, cx| {
+                projects.open_conflict_sides(&self.worktree, &key.path, cx)
+            });
+            let of = key.clone();
+            let read = cx.spawn(async move |this, cx| {
+                // A failure is reported, and the conflicts show inline without the sides.
+                let sides = read.await.ok().flatten();
+                this.update(cx, |this, cx| {
+                    if this.selected.as_ref() == Some(&of) {
+                        this.editor
+                            .update(cx, |editor, cx| editor.set_conflict_sides(sides, cx));
+                    }
+                })
+                .ok();
+            });
+            (key, read)
+        });
+        if self.conflict_sides.is_none() {
+            self.editor
+                .update(cx, |editor, cx| editor.set_conflict_sides(None, cx));
+        }
+    }
+
+    /// The switch between the three panes and the inline layout, for a conflicted file whose
+    /// sides are read.
+    pub(super) fn render_conflict_layout(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const LAYOUTS: [(ConflictLayout, IconName, &str); 2] = [
+            (ConflictLayout::Inline, IconName::Rows3, "Inline"),
+            (ConflictLayout::Panes, IconName::Columns3, "Three panes"),
+        ];
+        if !self.editor.read(cx).has_conflict_sides() {
+            return None;
+        }
+        let layout = CONFLICT_LAYOUT.get_in(self.scope(), cx);
+        let selected = LAYOUTS.iter().position(|(each, ..)| *each == layout);
+        let icons = LAYOUTS.iter().map(|(_, icon, _)| *icon);
+        let switch = SegmentedControl::icons("conflict-layout", icons, selected)
+            .tooltips(LAYOUTS.iter().map(|(.., name)| *name))
+            .on_select(view_callback_with(
+                cx,
+                |this: &mut Self, index: usize, _, cx| {
+                    CONFLICT_LAYOUT.set(LAYOUTS[index].0, cx);
+                    this.editor
+                        .update(cx, |editor, cx| editor.conflict_layout_changed(cx));
+                },
+            ));
+        Some(switch.into_any_element())
     }
 
     /// The conflicted file a step from the one at `path` gets to, going round the uncommitted
@@ -195,7 +252,7 @@ impl ProjectView {
 mod tests {
     use std::sync::Arc;
 
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
     use model::{
         GitBackend, Projects, Staging, Version,
         fixtures::{self, CONFLICTED_SAMPLE, FakeGit, HARBOR_ROOT},
@@ -207,8 +264,10 @@ mod tests {
     /// The other file the sample merge left a conflict in, which sorts first.
     const OTHER: &str = "src/gui/layout.rs";
 
-    /// A window on harbor's view, partway through a merge with two conflicted files.
+    /// A window on harbor's view, partway through a merge with two conflicted files, which show
+    /// in `layout`.
     async fn merging_window(
+        layout: ConflictLayout,
         cx: &mut TestAppContext,
     ) -> (
         Entity<ProjectView>,
@@ -217,6 +276,7 @@ mod tests {
         &mut VisualTestContext,
     ) {
         crate::test_support::init(cx);
+        cx.update(|cx| CONFLICT_LAYOUT.set(layout, cx));
         let git = Arc::new(FakeGit::default());
         let projects = cx.new(|_| fixtures::trusting(git.clone()));
         let open = projects.update(cx, |projects, cx| projects.open(HARBOR_ROOT.into(), cx));
@@ -247,30 +307,79 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Steps forward through both conflicted files and round to the first, then back. `lines`
+    /// are where the cursor lands for the first file's conflict and the second file's two.
+    async fn steps_through_both_files(
+        layout: ConflictLayout,
+        [only, first, second]: [usize; 3],
+        cx: &mut TestAppContext,
+    ) {
+        let (view, _, _, cx) = merging_window(layout, cx).await;
+        let panes = view.read_with(cx, |view, cx| view.editor.read(cx).shows_panes());
+        assert_eq!(panes, layout == ConflictLayout::Panes);
+        let at = |path: &str, left, line| (path.to_owned(), left, line);
+        assert_eq!(place(&view, cx), at(OTHER, 1, only));
+        step(&view, ConflictStep::Next, cx);
+        assert_eq!(place(&view, cx), at(CONFLICTED_SAMPLE, 2, first));
+        step(&view, ConflictStep::Next, cx);
+        assert_eq!(place(&view, cx), at(CONFLICTED_SAMPLE, 2, second));
+        // Past the last conflicted file is the first again.
+        step(&view, ConflictStep::Next, cx);
+        assert_eq!(place(&view, cx), at(OTHER, 1, only));
+        // Stepping back lands on the last conflict of the file before.
+        step(&view, ConflictStep::Previous, cx);
+        assert_eq!(place(&view, cx), at(CONFLICTED_SAMPLE, 2, second));
+        step(&view, ConflictStep::Previous, cx);
+        assert_eq!(place(&view, cx), at(CONFLICTED_SAMPLE, 2, first));
+    }
+
     #[gpui::test]
     async fn steps_go_through_a_files_conflicts_and_on_to_the_next_conflicted_file(
         cx: &mut TestAppContext,
     ) {
-        let (view, _, _, cx) = merging_window(cx).await;
-        // The cursor starts in the file's only conflict, under its first marker line.
-        assert_eq!(place(&view, cx), (OTHER.to_owned(), 1, 2));
-        step(&view, ConflictStep::Next, cx);
-        assert_eq!(place(&view, cx), (CONFLICTED_SAMPLE.to_owned(), 2, 2));
-        step(&view, ConflictStep::Next, cx);
-        assert_eq!(place(&view, cx), (CONFLICTED_SAMPLE.to_owned(), 2, 13));
-        // Past the last conflicted file is the first again.
-        step(&view, ConflictStep::Next, cx);
-        assert_eq!(place(&view, cx), (OTHER.to_owned(), 1, 2));
-        // Stepping back lands on the last conflict of the file before.
-        step(&view, ConflictStep::Previous, cx);
-        assert_eq!(place(&view, cx), (CONFLICTED_SAMPLE.to_owned(), 2, 13));
-        step(&view, ConflictStep::Previous, cx);
-        assert_eq!(place(&view, cx), (CONFLICTED_SAMPLE.to_owned(), 2, 2));
+        // Inline, the cursor lands in the conflict, under its first marker line.
+        steps_through_both_files(ConflictLayout::Inline, [2, 2, 13], cx).await;
+    }
+
+    #[gpui::test]
+    async fn steps_in_the_three_panes_land_past_each_conflict(cx: &mut TestAppContext) {
+        // The result shows a band in place of a conflict's lines, so the cursor lands on the
+        // line after it.
+        steps_through_both_files(ConflictLayout::Panes, [6, 6, 18], cx).await;
+    }
+
+    #[gpui::test]
+    async fn the_cursor_and_edits_stay_out_of_a_conflict_in_the_three_panes(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, _, _, cx) = merging_window(ConflictLayout::Panes, cx).await;
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+        let text = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, cx| {
+                editor.document().unwrap().read(cx).text().to_string()
+            })
+        };
+        let conflicted = text(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx)
+        });
+        // The cursor starts past the band. Backspace there would join that line onto the
+        // conflict's last marker.
+        assert_eq!(place(&view, cx).2, 6);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(cx), conflicted);
+        // Left steps over every line of the conflict, to the end of the line before it.
+        cx.simulate_keystrokes("left");
+        assert_eq!(place(&view, cx).2, 0);
+        cx.simulate_keystrokes("delete");
+        assert_eq!(text(cx), conflicted);
+        cx.simulate_keystrokes("right");
+        assert_eq!(place(&view, cx).2, 6);
     }
 
     #[gpui::test]
     async fn picking_another_file_before_a_step_arrives_drops_the_step(cx: &mut TestAppContext) {
-        let (view, _, _, cx) = merging_window(cx).await;
+        let (view, _, _, cx) = merging_window(ConflictLayout::Inline, cx).await;
         view.update(cx, |view, cx| {
             view.editor.update(cx, |editor, cx| {
                 editor.step_conflict(ConflictStep::Previous, cx);
@@ -290,7 +399,7 @@ mod tests {
 
     #[gpui::test]
     async fn marking_a_file_resolved_saves_its_edits_and_stages_it(cx: &mut TestAppContext) {
-        let (view, projects, git, cx) = merging_window(cx).await;
+        let (view, projects, git, cx) = merging_window(ConflictLayout::Panes, cx).await;
         let root = Path::new(HARBOR_ROOT);
         let document = view.read_with(cx, |view, cx| {
             view.editor.read(cx).document().unwrap().clone()

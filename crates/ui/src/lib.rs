@@ -75,6 +75,7 @@ fn declare_settings(cx: &mut App) {
     palette::declare_settings(cx);
     notices::declare_settings(cx);
     editor::declare_settings(cx);
+    editor::declare_conflict_settings(cx);
     project::files_options::declare_settings(cx);
     project::base_branch::declare_settings(cx);
     project::worktree_folder::declare_settings(cx);

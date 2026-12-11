@@ -240,6 +240,8 @@ pub struct ProjectView {
     entering_conflicts: Option<(FileKey, ConflictStep)>,
     /// Waits for the file being marked resolved to save, so it's staged as edited.
     resolving: Option<Subscription>,
+    /// The conflicted file whose two sides the editor has or is being read, and the read.
+    conflict_sides: Option<(FileKey, Task<()>)>,
     _subscriptions: [Subscription; 6],
 }
 
@@ -333,6 +335,7 @@ impl ProjectView {
             focus_handle: cx.focus_handle(),
             entering_conflicts: None,
             resolving: None,
+            conflict_sides: None,
             _subscriptions: [
                 subscription,
                 editing,
@@ -571,6 +574,7 @@ impl ProjectView {
         let arrived = document.is_some()
             && self.entering_conflicts.as_ref().map(|(key, _)| key) == self.selected.as_ref();
         let entering = arrived.then(|| self.entering_conflicts.take()).flatten();
+        let shown = document.is_some();
         self.editor.update(cx, |editor, cx| {
             editor.set_document(document, cx);
             editor.set_conflicted(conflicted, cx);
@@ -578,6 +582,7 @@ impl ProjectView {
                 editor.enter_conflicts(step, cx);
             }
         });
+        self.read_conflict_sides(conflicted && shown, cx);
     }
 
     /// Stages all of the file at `path`, or unstages it once it's fully staged.

@@ -41,7 +41,9 @@ impl Editor {
         };
         let document = document.read(cx);
         let colors = &cx.theme().colors;
-        let marks = self.mode != Mode::Plain;
+        let panes = self.shows_panes();
+        // The three panes mark the result whatever the mode, since the sides say what changed.
+        let marks = panes || self.mode != Mode::Plain;
         let word = |kind: LineKind| kind.word_fill(colors);
         let display_line =
             |side, start, text: String, highlights: &[_], marked: Option<&Range<usize>>, dimmed| {
@@ -124,9 +126,15 @@ impl Editor {
                 }),
                 scroll_x: self.scroll_x,
             };
-            let row = DiffRow::new(kind, Some(line + 1), element);
+            let row = DiffRow::new(kind, Some(line + 1), element).narrow(panes);
             let Some((x, card)) = self.hover_card(line, cx) else {
                 return row.into_any_element();
+            };
+            // The card hangs from this row, which in the three panes starts a pane in.
+            let x = if panes {
+                x - self.list.viewport_bounds().size.width / 3.
+            } else {
+                x
             };
             let margin = dp(8.).to_pixels(window.rem_size());
             let hovered = this.clone();
@@ -156,7 +164,7 @@ impl Editor {
                 )
                 .into_any_element()
         };
-        match row.clone() {
+        let center = match row.clone() {
             Row::Line { line, added, pair } => {
                 let kind = if added && marks {
                     LineKind::Added
@@ -177,6 +185,8 @@ impl Editor {
             }
             Row::SideLabel { conflict, side } => self.render_side_label(conflict, side, this),
             Row::ConflictEnd => ConflictEdge.into_any_element(),
+            Row::Gap => self.render_gap(cx),
+            Row::Band { conflict, nth } => self.render_band(conflict, nth, window, cx),
             Row::Removed { line, pair } => {
                 let text = document.base_line(line);
                 let highlights: Vec<_> = pair
@@ -211,7 +221,8 @@ impl Editor {
                     .into_any_element()
             }
             Row::Fold { lines, down, up } => self.render_fold(lines, down, up, this, cx),
-        }
+        };
+        self.beside_sides(index, center, this, window, cx)
     }
 
     /// Whose side of a conflict the lines under it are and what Git calls it, then the buttons
@@ -433,7 +444,9 @@ fn hints(
 }
 
 impl Render for Editor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_width(window, cx);
+        let heads = self.render_pane_heads(cx);
         // Lines record where they're painted this frame.
         self.layouts.borrow_mut().clear();
         let theme = cx.theme();
@@ -475,8 +488,12 @@ impl Render for Editor {
                 }
             }))
             .relative()
+            .flex()
+            .flex_col()
             .size_full()
-            .py_1()
+            .pb_1()
+            // The panes' names sit right under the header.
+            .when(heads.is_none(), |editor| editor.pt_1())
             .cursor(if self.link.is_some() {
                 CursorStyle::PointingHand
             } else {
@@ -486,14 +503,17 @@ impl Render for Editor {
             .typeset(code)
             .text_color(theme.colors.text)
             .whitespace_nowrap()
+            .children(heads)
             .child(
-                list(self.list.clone(), move |index, window, cx| {
-                    let Some(editor) = rows.upgrade() else {
-                        return div().into_any_element();
-                    };
-                    editor.read(cx).render_row(index, &rows, window, cx)
-                })
-                .size_full(),
+                div().flex_1().min_h_0().child(
+                    list(self.list.clone(), move |index, window, cx| {
+                        let Some(editor) = rows.upgrade() else {
+                            return div().into_any_element();
+                        };
+                        editor.read(cx).render_row(index, &rows, window, cx)
+                    })
+                    .size_full(),
+                ),
             )
             .child(
                 self.scroll
@@ -501,7 +521,10 @@ impl Render for Editor {
             )
             .child(
                 canvas(
-                    move |_, _, cx| Self::schedule_syntax(&syntax, cx),
+                    move |_, _, cx| {
+                        Self::schedule_syntax(&syntax, cx);
+                        Self::schedule_sides_syntax(&syntax, cx);
+                    },
                     move |bounds, _, window, cx| {
                         window.handle_input(
                             &focus_handle,

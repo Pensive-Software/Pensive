@@ -31,8 +31,9 @@ pub(crate) struct FakeWorktree {
     pub base: Option<Base>,
     pub upstream: Option<Upstream>,
     pub in_progress: Option<InProgress>,
-    /// Files with a conflict left to resolve, until they're staged or unstaged.
-    pub conflicts: BTreeSet<PathBuf>,
+    /// Files with a conflict left to resolve, until they're staged or unstaged, each as the
+    /// branch coming in has it. HEAD has ours.
+    pub conflicts: Tree,
     /// Folders `.gitignore` leaves out whole.
     pub ignored_folders: Vec<PathBuf>,
     /// Line counts and symbols for files whose versions are the ones they describe.
@@ -97,7 +98,7 @@ impl FakeWorktree {
                 status => status,
             });
         }
-        for path in &self.conflicts {
+        for path in self.conflicts.keys() {
             let file = files
                 .entry(path.clone())
                 .or_insert_with(|| unchanged(path.clone()));
@@ -267,7 +268,7 @@ impl FakeWorktree {
 
     /// Puts each conflicted file back as HEAD has it, and ends the merge.
     pub fn abort_merge(&mut self) {
-        for path in std::mem::take(&mut self.conflicts) {
+        for path in std::mem::take(&mut self.conflicts).into_keys() {
             let committed = self.head.get(&path).cloned();
             set(&mut self.index, &path, committed.clone());
             set(&mut self.disk, &path, committed);
