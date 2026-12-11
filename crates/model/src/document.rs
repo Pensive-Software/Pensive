@@ -16,7 +16,7 @@ use std::{
 };
 
 use gpui::{Context, EventEmitter, Task};
-use language::{Registry, Selection};
+use language::{Comment, Registry, Selection};
 use text::{Rope, SourceId, SourceStamp, TextChange, TextEdit, TextSnapshot};
 
 use crate::{
@@ -274,6 +274,13 @@ impl Document {
             source: file.source.clone(),
             present: file.present,
         }
+    }
+
+    /// How the file's language writes a comment, if it has a way.
+    pub fn comment(&self) -> Option<Comment> {
+        let path = self.new_file.source.path.to_string_lossy();
+        self.languages
+            .comment(&self.languages.resolve(&path).language)
     }
 
     pub(crate) fn set_languages(&mut self, languages: Arc<Registry>, cx: &mut Context<Self>) {

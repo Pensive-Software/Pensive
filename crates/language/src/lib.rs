@@ -38,6 +38,16 @@ pub struct ProviderRegistration {
     pub priority: i32,
 }
 
+/// How a language writes a comment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Comment {
+    /// From the marker to the line's end, as `//` in Rust.
+    Line(&'static str),
+    /// Between an opening and a closing marker, for a language with no line comment, as `<!--`
+    /// and `-->` in HTML.
+    Block(&'static str, &'static str),
+}
+
 /// Recognition and providers enter through the same registration. Registering an
 /// existing canonical ID replaces its entire registration, including providers.
 #[derive(Clone, Debug)]
@@ -47,6 +57,7 @@ pub struct LanguageRegistration {
     pub filenames: Vec<String>,
     pub extensions: Vec<String>,
     pub providers: Vec<ProviderRegistration>,
+    pub comment: Option<Comment>,
 }
 
 impl LanguageRegistration {
@@ -57,6 +68,7 @@ impl LanguageRegistration {
             filenames: Vec::new(),
             extensions: Vec::new(),
             providers: Vec::new(),
+            comment: None,
         }
     }
 }
@@ -166,6 +178,11 @@ impl Registry {
         self.languages.iter().find_map(|(id, registration)| {
             (id.0 == name || registration.aliases.contains(&name)).then(|| id.clone())
         })
+    }
+
+    /// How `language` writes a comment, if it's registered with a way.
+    pub fn comment(&self, language: &LanguageId) -> Option<Comment> {
+        self.languages.get(language)?.comment
     }
 
     pub fn register(
