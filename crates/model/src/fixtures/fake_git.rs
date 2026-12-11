@@ -1,6 +1,8 @@
 //! A `GitBackend` that keeps each sample worktree's files, index and HEAD in memory, starting from
 //! the samples, along with the repositories' branches and stashes.
 
+mod leftovers;
+mod removal;
 mod worktree;
 
 use std::{
@@ -20,8 +22,9 @@ use super::changes;
 use super::states::State;
 use crate::{
     Base, Branch, Changes, Checkout, ConflictSides, FileKey, FileSource, FileVersions, FixtureGap,
-    GitBackend, Merged, Prompts, Reconcile, RemoteBranch, Repository, Restore, Restored, Source,
-    Stash, TomlFile, Tracking, Trust, Upstream, Version, Worktree, WorktreeFiles, clock,
+    GitBackend, Loss, Merged, Prompts, Reconcile, RemoteBranch, Repository, Restore, Restored,
+    Source, Stash, TomlFile, Tracking, Trust, Unmerged, Upstream, Version, Worktree, WorktreeFiles,
+    clock,
 };
 use worktree::git_order;
 pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
@@ -78,6 +81,8 @@ pub struct FakeGit {
     read_with: Mutex<HashMap<(PathBuf, Option<PathBuf>), Trust>>,
     /// Each fetch, pull and push, in the order they ran.
     reached_remote: Mutex<Vec<RemoteCall>>,
+    /// What each branch's base lacks of it, apart from its worktree's commits.
+    lacked: Mutex<removal::Lacked>,
 }
 
 /// A call to [`FakeGit`] that talks to a remote.
@@ -161,6 +166,7 @@ impl FakeGit {
             refusing: Mutex::default(),
             read_with: Mutex::default(),
             reached_remote: Mutex::default(),
+            lacked: Mutex::new(removal::sample_lacked()),
         }
     }
 
@@ -316,6 +322,8 @@ impl FakeGit {
                 path: path.to_path_buf(),
                 branch: Some(branch),
                 last_change: when,
+                uncommitted: 0,
+                commits_only_here: 0,
             }],
             branches,
             remote_branches,
@@ -412,16 +420,23 @@ impl FakeGit {
 }
 
 impl GitBackend for FakeGit {
-    /// A checked-out branch compares with its upstream as its worktree's changes say.
+    /// A checked-out branch compares with its upstream as its worktree's changes say, and each
+    /// worktree counts the uncommitted files its changes list. A detached head's commits are on
+    /// no branch.
     fn repository(&self, path: &Path, _trust: Trust) -> Result<Repository> {
         let mut repository = self.sample(path)?;
         let states = self.worktrees.lock().expect("not poisoned");
-        for worktree in &repository.worktrees {
-            let (Some(name), Some(state)) = (&worktree.branch, states.get(&worktree.path)) else {
+        for worktree in &mut repository.worktrees {
+            let Some(state) = states.get(&worktree.path) else {
                 continue;
             };
+            worktree.uncommitted = state.changes(0).uncommitted.len();
+            if worktree.branch.is_none() {
+                worktree.commits_only_here = state.commits.len();
+            }
             let mut branches = repository.branches.iter_mut();
-            if let Some(branch) = branches.find(|it| &it.name == name) {
+            let name = worktree.branch.as_ref();
+            if let Some(branch) = branches.find(|it| Some(&it.name) == name) {
                 branch.upstream = state.tracking();
             }
         }
@@ -774,11 +789,14 @@ impl GitBackend for FakeGit {
             bail!("{} already exists and has files in it", folder.display());
         }
         let branch = repository.branch_for(checkout, worktree, false)?;
+        self.note_started(repository, checkout, worktree);
         let last_change = repository.branch_commit(&branch);
         repository.worktrees.push(Worktree {
             path: folder.to_path_buf(),
             branch: Some(branch),
             last_change,
+            uncommitted: 0,
+            commits_only_here: 0,
         });
         let upstream = repository.upstream_of(checkout);
         drop(repositories);
@@ -788,6 +806,33 @@ impl GitBackend for FakeGit {
             Ok(())
         })?;
         Ok(folder.to_path_buf())
+    }
+
+    fn remove_worktree(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        folder: &Path,
+        loss: Loss,
+    ) -> Result<()> {
+        trust.allow_write()?;
+        self.remove_sample_worktree(worktree, folder, loss)
+    }
+
+    fn delete_branch(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        branch: &str,
+        base: Option<&str>,
+        loss: Loss,
+    ) -> Result<()> {
+        trust.allow_write()?;
+        self.delete_sample_branch(worktree, branch, base, loss)
+    }
+
+    fn unmerged(&self, path: &Path, _trust: Trust, base: Option<&str>) -> Result<Unmerged> {
+        Ok(self.unmerged_in(&self.sample(path)?, base))
     }
 
     fn stash(&self, worktree: &Path, trust: Trust, message: &str) -> Result<()> {

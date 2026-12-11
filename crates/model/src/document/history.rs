@@ -71,6 +71,13 @@ impl History {
         self.grouping = true;
     }
 
+    /// Records `step`'s edits as one undo step, which no later edit joins.
+    pub(super) fn record_step(&mut self, step: Vec<Edit>) {
+        self.redo.clear();
+        self.undo.push(step);
+        self.grouping = false;
+    }
+
     /// Starts a new undo step with the next edit.
     pub(super) fn break_group(&mut self) {
         self.grouping = false;

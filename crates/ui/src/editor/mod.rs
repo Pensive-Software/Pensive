@@ -5,10 +5,12 @@
 mod conflicts;
 mod definition;
 mod display_line;
+mod find;
 mod hover;
 mod input;
 mod keys;
 mod line;
+mod lines;
 #[cfg(feature = "mocks")]
 pub(crate) mod mocks;
 mod pane_view;
@@ -51,9 +53,6 @@ use crate::{
     text_editing::{Selection, TextEditing, movement},
 };
 
-/// What Tab inserts, unless the line is indented with tabs.
-const INDENT: &str = "    ";
-
 /// How far past the viewport the list lays out rows, so scrolling doesn't show gaps.
 #[expect(
     clippy::disallowed_methods,
@@ -89,6 +88,8 @@ pub struct Editor {
     /// Whether the next frame scrolls to show the cursor.
     autoscroll: bool,
     layouts: Layouts,
+    /// The find field, while it's open.
+    find: Option<find::Find>,
     /// What the pointer rests on, for the hover card.
     hover: Option<HoverState>,
     /// The word under the pointer while Ctrl is held, which a click goes to the definition of.
@@ -133,6 +134,7 @@ impl Editor {
             scroll_x: Pixels::ZERO,
             autoscroll: false,
             layouts: Layouts::default(),
+            find: None,
             hover: None,
             link: None,
             definition: None,
@@ -160,7 +162,7 @@ impl Editor {
         self.release_syntax_viewport(cx);
         self.clear_hover(cx);
         self._document = document.as_ref().map(|document| {
-            let changed = cx.observe(document, |this, _, cx| {
+            let observed = cx.observe(document, |this, _, cx| {
                 this.clamp_selection(cx);
                 this.follow_text_under_hover(cx);
                 if this.rows_from != this.lines_stamp(cx) {
@@ -169,14 +171,17 @@ impl Editor {
                     cx.notify();
                 }
             });
-            let edited = cx.subscribe(document, |this, _, event, _| {
+            let edited = cx.subscribe(document, |this, _, event, cx| {
                 if let DocumentEvent::Changed(change) = event {
                     for edit in &change.edits {
                         this.conflicts.follow(&edit.old, &edit.new);
                     }
+                    // A search leaves out what a conflict hides, as the text now has it.
+                    this.find_conflicts(cx);
+                    this.search(cx);
                 }
             });
-            [changed, edited]
+            [observed, edited]
         });
         let first_change = document.as_ref().map_or(0, |document| {
             let document = document.read(cx);
@@ -208,6 +213,7 @@ impl Editor {
         self.rows_from = None;
         self.scroll.stop();
         self.list.reset(0);
+        self.search(cx);
         self.reveal_cursor(cx);
     }
 
@@ -263,8 +269,7 @@ impl Editor {
     /// Rebuilds the rows from the document and tells the list which ones changed height.
     fn update_rows(&mut self, cx: &mut Context<Self>) {
         self.rows_from = self.lines_stamp(cx);
-        let conflicted = self.conflicted && self.editable(cx);
-        self.conflicts.find(self.text(cx).filter(|_| conflicted));
+        self.find_conflicts(cx);
         self.remember_side_names();
         self.leave_markers(cx);
         let panes = if self.wants_panes(cx) {
@@ -419,6 +424,16 @@ impl Editor {
         self.move_vertically(self.page(window, cx), false, window, cx);
     }
 
+    /// Puts the cursor at the start of `line`, counted from zero, or of the last line when the
+    /// file has fewer, and scrolls to it.
+    pub fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.text(cx) else {
+            return;
+        };
+        let line = line.min(text.len_lines().saturating_sub(1));
+        self.move_cursor(text.line_to_byte(line), false, window, cx);
+    }
+
     /// Replaces the selection, or the bytes in `range`, with `text`, and puts the cursor after
     /// it. Does nothing in a read-only document, or where it would reach into a conflict's
     /// marker line.
@@ -483,15 +498,6 @@ impl Editor {
             "\n"
         };
         self.insert(None, &format!("{ending}{indent}"), cx);
-    }
-
-    fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = self.text(cx) else {
-            return;
-        };
-        let (_, line) = movement::line(text, text.byte_to_line(self.selection.range.start));
-        let indent = if line.starts_with('\t') { "\t" } else { INDENT };
-        self.insert(None, indent, cx);
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
@@ -702,7 +708,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::secondary;
+    use crate::test_support::{secondary, word};
 
     const PATH: &str = "crates/theme/src/colors.rs";
 
@@ -816,6 +822,135 @@ mod tests {
         assert!(text(&editor, cx).starts_with("first\r\n\r\n"));
     }
 
+    /// Replaces the editor's text with `text`, as selecting everything and typing it does.
+    fn retype(text: &str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(&secondary("a"));
+        cx.simulate_input(text);
+    }
+
+    #[gpui::test]
+    async fn shift_tab_outdents_the_selected_lines_as_one_undo_step(cx: &mut TestAppContext) {
+        let (editor, _, cx) = editor(cx).await;
+        let original = "    one\n        two\nthree\n    four";
+        retype(original, cx);
+        // Selects the second and third lines, up to the fourth's start.
+        cx.simulate_keystrokes(&secondary("home"));
+        cx.simulate_keystrokes("down shift-down shift-down shift-tab");
+        assert_eq!(text(&editor, cx), "    one\n    two\nthree\n    four");
+        editor.read_with(cx, |editor, _| assert_eq!(editor.selection.range, 8..22));
+
+        editor.update_in(cx, |editor, window, cx| editor.undo(&Undo, window, cx));
+        assert_eq!(text(&editor, cx), original);
+    }
+
+    #[gpui::test]
+    async fn shift_tab_keeps_the_cursor_on_its_text(cx: &mut TestAppContext) {
+        let (editor, _, cx) = editor(cx).await;
+        retype("        one", cx);
+        cx.simulate_keystrokes("left shift-tab");
+        assert_eq!(text(&editor, cx), "    one");
+        cx.simulate_input("X");
+        assert_eq!(text(&editor, cx), "    onXe");
+    }
+
+    #[gpui::test]
+    async fn tab_indents_the_lines_of_a_selection_that_spans_several(cx: &mut TestAppContext) {
+        let (editor, _, cx) = editor(cx).await;
+        retype("one\n\ntwo\nthree", cx);
+        cx.simulate_keystrokes(&secondary("home"));
+        cx.simulate_keystrokes("shift-down shift-down shift-end tab");
+        assert_eq!(text(&editor, cx), "    one\n\n    two\nthree");
+        // The lines stay selected, so Tab again indents them again.
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text(&editor, cx), "        one\n\n        two\nthree");
+
+        // A selection inside one line is typed over, as before.
+        cx.simulate_keystrokes("down home shift-right tab");
+        assert_eq!(text(&editor, cx), "        one\n\n        two\n    hree");
+    }
+
+    #[gpui::test]
+    async fn ctrl_slash_comments_the_selected_lines_the_way_the_language_does(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, _, cx) = editor(cx).await;
+        let original = "fn main() {\n    run();\n}";
+        retype(original, cx);
+        cx.simulate_keystrokes(&secondary("home"));
+        cx.simulate_keystrokes("shift-down shift-end");
+        cx.simulate_keystrokes(&secondary("/"));
+        assert_eq!(text(&editor, cx), "// fn main() {\n//     run();\n}");
+        // The lines stay selected, so the same keys take the comments off.
+        cx.simulate_keystrokes(&secondary("/"));
+        assert_eq!(text(&editor, cx), original);
+
+        editor.update_in(cx, |editor, window, cx| editor.undo(&Undo, window, cx));
+        assert_eq!(text(&editor, cx), "// fn main() {\n//     run();\n}");
+    }
+
+    fn selected(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Range<usize> {
+        editor.read_with(cx, |editor, _| editor.selection.range.clone())
+    }
+
+    #[gpui::test]
+    async fn ctrl_f_selects_matches_as_the_query_is_typed_and_enter_steps_on(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, _, cx) = editor(cx).await;
+        let original = "one two\nONE\none two";
+        retype(original, cx);
+        cx.simulate_keystrokes(&secondary("home"));
+        cx.simulate_keystrokes(&secondary("f"));
+        cx.simulate_input("one");
+        assert_eq!(selected(&editor, cx), 0..3);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            selected(&editor, cx),
+            8..11,
+            "a query in small letters finds ONE"
+        );
+        cx.simulate_keystrokes("enter enter");
+        assert_eq!(
+            selected(&editor, cx),
+            0..3,
+            "the last match steps on to the first"
+        );
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(selected(&editor, cx), 12..15);
+        // Tab and typing stay in the field.
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text(&editor, cx), original);
+
+        cx.simulate_keystrokes("escape");
+        editor.update_in(cx, |editor, window, _| {
+            assert!(editor.find.is_none());
+            assert!(editor.focus_handle.is_focused(window));
+        });
+        // The match is still selected, so typing replaces it.
+        cx.simulate_input("1");
+        assert_eq!(text(&editor, cx), "one two\nONE\n1 two");
+    }
+
+    #[gpui::test]
+    async fn ctrl_f_searches_for_the_selected_text_and_follows_edits(cx: &mut TestAppContext) {
+        let (editor, _, cx) = editor(cx).await;
+        retype("beta alpha\nbeta", cx);
+        cx.simulate_keystrokes(&secondary("home"));
+        cx.simulate_keystrokes(&word("shift-right"));
+        cx.simulate_keystrokes(&secondary("f"));
+        // The selection is the first match, and Enter goes to the second.
+        assert_eq!(selected(&editor, cx), 0..4);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selected(&editor, cx), 11..15);
+
+        // Text typed into the file adds a match and moves the ones after it.
+        editor.update(cx, |editor, cx| editor.insert(Some(0..0), "beta ", cx));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selected(&editor, cx), 5..9);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selected(&editor, cx), 16..20);
+    }
+
     #[gpui::test]
     async fn undoing_a_change_leaves_the_cursor_unfolded(cx: &mut TestAppContext) {
         let (editor, _, cx) = editor(cx).await;
@@ -920,6 +1055,9 @@ mod tests {
         let original = text(&editor, cx);
         cx.simulate_input("x");
         cx.simulate_keystrokes("enter backspace");
+        // Tab on a selection of several lines indents them, in a file that can change.
+        cx.simulate_keystrokes(&secondary("a"));
+        cx.simulate_keystrokes("tab");
         assert_eq!(text(&editor, cx), original);
     }
 
@@ -931,6 +1069,27 @@ mod tests {
         let source = Source::Uncommitted;
         let (editor, _, cx) = editor_in(HARBOR_ROOT, source, CONFLICTED_SAMPLE, cx).await;
         editor.update(cx, |editor, cx| editor.set_conflicted(true, cx));
+        (editor, cx)
+    }
+
+    /// [`conflicted_editor`] with the file's two sides read, so it shows three panes.
+    async fn three_panes_editor(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Editor>, &mut VisualTestContext) {
+        let source = Source::Uncommitted;
+        let (editor, git, cx) = editor_in(HARBOR_ROOT, source, CONFLICTED_SAMPLE, cx).await;
+        let projects = cx.new(|_| fixtures::trusting(git));
+        let (root, path) = (Path::new(HARBOR_ROOT), Path::new(CONFLICTED_SAMPLE));
+        let read = projects.update(cx, |projects, cx| {
+            projects.open_conflict_sides(root, path, cx)
+        });
+        let sides = read.await.unwrap();
+        editor.update(cx, |editor, cx| {
+            editor.set_conflicted(true, cx);
+            editor.set_conflict_sides(sides, cx);
+        });
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.shows_panes()));
         (editor, cx)
     }
 
@@ -984,22 +1143,9 @@ mod tests {
     ) {
         use pane_view::{Landing, SLIDE};
 
-        let source = Source::Uncommitted;
-        let (editor, git, cx) = editor_in(HARBOR_ROOT, source, CONFLICTED_SAMPLE, cx).await;
-        let projects = cx.new(|_| fixtures::trusting(git));
-        let (root, path) = (Path::new(HARBOR_ROOT), Path::new(CONFLICTED_SAMPLE));
-        let read = projects.update(cx, |projects, cx| {
-            projects.open_conflict_sides(root, path, cx)
-        });
-        let sides = read.await.unwrap();
-        editor.update(cx, |editor, cx| {
-            editor.set_conflicted(true, cx);
-            editor.set_conflict_sides(sides, cx);
-        });
-        cx.run_until_parked();
+        let (editor, cx) = three_panes_editor(cx).await;
         let sliding =
             |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.sliding());
-        assert!(editor.read_with(cx, |editor, _| editor.shows_panes()));
         assert_eq!(sliding(cx), None);
 
         // The first answer leaves the file as it is, and its lines land in the band.
@@ -1035,6 +1181,79 @@ mod tests {
         // An edit drops a slide under way, since its lines may have moved.
         cx.simulate_input("x");
         assert_eq!(sliding(cx), None);
+    }
+
+    #[gpui::test]
+    async fn find_leaves_out_the_marker_lines_a_conflicts_labels_stand_for(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, cx) = conflicted_editor(cx).await;
+        let conflicted = text(&editor, cx);
+        let selected = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.selection.range.clone())
+        };
+        let cursor = selected(cx);
+        cx.simulate_keystrokes(&secondary("f"));
+        // Only the marker lines say HEAD, and they don't show.
+        cx.simulate_input("HEAD");
+        assert_eq!(selected(cx), cursor);
+        // A side's own lines are text to find, both of them.
+        cx.simulate_keystrokes(&secondary("a"));
+        cx.simulate_input("scale_factor");
+        let ours = conflicted.find("scale_factor").unwrap();
+        assert_eq!(selected(cx), ours..ours + "scale_factor".len());
+        cx.simulate_keystrokes("enter");
+        let theirs = conflicted.rfind("scale_factor").unwrap();
+        assert_eq!(selected(cx), theirs..theirs + "scale_factor".len());
+        // Escape closes the field and leaves the conflict as it was.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(text(&editor, cx), conflicted);
+        assert_eq!(side_labels(&editor, cx), 4);
+        editor.update_in(cx, |editor, window, _| {
+            assert!(editor.focus_handle.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    async fn find_in_the_three_panes_reaches_a_conflict_once_it_settles_into_the_result(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, cx) = three_panes_editor(cx).await;
+        let conflicted = text(&editor, cx);
+        let selected = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.selection.range.clone())
+        };
+        let count = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, cx| {
+                let find = editor.find.as_ref().unwrap();
+                editor.find_count(find, cx).unwrap()
+            })
+        };
+        cx.simulate_keystrokes(&secondary("f"));
+        // Both sides say scale_factor, but only the side panes show them.
+        cx.simulate_input("scale_factor");
+        assert_eq!(count(cx), "No matches");
+
+        editor.update(cx, |editor, cx| {
+            editor.answer(0, ConflictSide::Ours, Answer::Accepted, cx);
+            editor.answer(0, ConflictSide::Theirs, Answer::Dismissed, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(count(cx), "1 match");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(count(cx), "1 of 1");
+        let settled = text(&editor, cx);
+        let ours = settled.find("scale_factor").unwrap();
+        assert_eq!(selected(cx), ours..ours + "scale_factor".len());
+
+        // Escape closes the field and leaves the other conflict in the panes.
+        cx.simulate_keystrokes("escape");
+        assert_ne!(settled, conflicted);
+        assert!(editor.read_with(cx, |editor, _| editor.shows_panes()));
+        editor.update_in(cx, |editor, window, _| {
+            assert!(editor.find.is_none());
+            assert!(editor.focus_handle.is_focused(window));
+        });
     }
 
     #[gpui::test]

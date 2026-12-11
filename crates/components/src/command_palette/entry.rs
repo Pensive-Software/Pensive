@@ -62,7 +62,9 @@ pub struct PaletteEntry {
     code: bool,
     matches: Vec<Range<usize>>,
     detail: Option<SharedString>,
+    code_detail: bool,
     description: Option<SharedString>,
+    description_color: ColorRole,
     trailing: Vec<TrailingText>,
     when: Option<SharedString>,
     kbd: Option<SharedString>,
@@ -79,7 +81,9 @@ impl PaletteEntry {
             code: false,
             matches: Vec::new(),
             detail: None,
+            code_detail: false,
             description: None,
+            description_color: |colors| colors.text_faint,
             trailing: Vec::new(),
             when: None,
             kbd: None,
@@ -122,10 +126,22 @@ impl PaletteEntry {
         self
     }
 
+    /// The detail in the code font, for text out of a file, such as the line a row goes to.
+    pub fn code_detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.code_detail = true;
+        self.detail(detail)
+    }
+
     /// A second line, for information worth the extra height.
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
+    }
+
+    /// A second line in the removed red, saying what choosing the row discards.
+    pub fn loses(mut self, lost: impl Into<SharedString>) -> Self {
+        self.description_color = |colors| colors.diff_removed;
+        self.description(lost)
     }
 
     pub fn trailing(mut self, text: TrailingText) -> Self {
@@ -260,6 +276,7 @@ impl PaletteEntry {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
+                                    .font_family(font(self.code_detail))
                                     .typeset(density.small)
                                     .line_height(density.body.line_height)
                                     .text_color(colors.text_faint)
@@ -272,7 +289,7 @@ impl PaletteEntry {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .typeset(density.small)
-                            .text_color(colors.text_faint)
+                            .text_color((self.description_color)(colors))
                             .child(description)
                     })),
             )

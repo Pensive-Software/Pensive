@@ -34,6 +34,7 @@ pub enum IconName {
     Columns3,
     Command,
     Copy,
+    CornerDownRight,
     Download,
     Ellipsis,
     File,

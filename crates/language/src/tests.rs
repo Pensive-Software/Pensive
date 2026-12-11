@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn a_files_language_says_how_it_writes_a_comment() {
+    let registry = Registry::default();
+    for (path, expected) in [
+        ("src/main.rs", Some(Comment::Line("//"))),
+        ("script/check.sh", Some(Comment::Line("#"))),
+        ("index.html", Some(Comment::Block("<!--", "-->"))),
+        ("notes.txt", None),
+    ] {
+        let language = registry.resolve(path).language;
+        assert_eq!(registry.comment(&language), expected, "{path}");
+    }
+}
+
+#[test]
 fn catalog_recognizes_names_aliases_and_both_slashes() {
     let registry = Registry::default();
     for (path, expected) in [

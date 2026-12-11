@@ -147,6 +147,13 @@ impl Editor {
         }
     }
 
+    /// Finds the conflicts that show as their sides in the text as it is now: a conflicted
+    /// file's, outside Plain mode.
+    pub(super) fn find_conflicts(&mut self, cx: &App) {
+        let shown = self.conflicted && self.mode != Mode::Plain && self.editable(cx);
+        self.conflicts.find(self.text(cx).filter(|_| shown));
+    }
+
     /// How many conflicts the conflicted file has left to settle.
     pub fn conflict_count(&self) -> usize {
         self.conflicts.all().len()

@@ -26,18 +26,15 @@ pub(crate) fn stopped_on(cli: &Runner<'_>, before: bool) -> Result<bool> {
 /// The conflicted file at `path` as each branch has it, from the index, where a side that
 /// deleted the file has no entry.
 pub(crate) fn sides(cli: &Runner<'_>, path: &Path) -> Result<ConflictSides> {
-    let staged = cli.git(&[
+    // `--format` would be simpler, but it needs Git 2.38.
+    let listing = cli.git(&[
         OsString::from("ls-files"),
         "-z".into(),
         "--unmerged".into(),
-        "--format=%(stage) %(objectname)".into(),
         "--".into(),
         path.into(),
     ])?;
-    let entries: Vec<_> = staged
-        .split(|&byte| byte == 0)
-        .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once(' '))
-        .collect();
+    let entries = stages(&listing);
     if entries.is_empty() {
         bail!("{} has no conflict in the index", path.display());
     }
@@ -49,4 +46,30 @@ pub(crate) fn sides(cli: &Runner<'_>, path: &Path) -> Result<ConflictSides> {
         ours: side(OURS)?,
         theirs: side(THEIRS)?,
     })
+}
+
+/// The stage and object of each entry `ls-files -z --unmerged` lists, which it prints as
+/// `<mode> <object> <stage>\t<path>`.
+fn stages(listing: &[u8]) -> Vec<(&str, &str)> {
+    listing
+        .split(|&byte| byte == 0)
+        .filter_map(|entry| {
+            let (fields, _path) = std::str::from_utf8(entry).ok()?.split_once('\t')?;
+            let mut fields = fields.split(' ');
+            let (_mode, object, stage) = (fields.next()?, fields.next()?, fields.next()?);
+            Some((stage, object))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stages_come_from_each_entry_ls_files_lists() {
+        let listing = b"100644 1a2b 1\tsrc/a b.rs\x00100644 3c4d 3\tsrc/a b.rs\0";
+        assert_eq!(stages(listing), [("1", "1a2b"), ("3", "3c4d")]);
+        assert!(stages(b"").is_empty());
+    }
 }
