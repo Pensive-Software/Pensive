@@ -12,7 +12,7 @@ pub mod states;
 pub use changes::changes;
 pub use fake_config::FakeConfig;
 pub use fake_git::{FailingRead, FakeGit, RefusedWrite, RemoteCall, SAMPLE_PROJECT_THEME};
-pub use fake_language_server::{FAKE_SERVER, FakeLanguageServers};
+pub use fake_language_server::{FAKE_JAVA_SERVERS, FAKE_SERVER, FakeLanguageServers};
 pub use fake_recent::FakeRecent;
 
 use std::{

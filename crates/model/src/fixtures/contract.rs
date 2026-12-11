@@ -14,8 +14,8 @@ use gpui::SharedString;
 use crate::{
     Changes, Checkout, ConfigBackend, FileChange, FileEvent, FileKey, FileOrigin, FileStatus,
     FileVersions, GitBackend, InProgress, LanguageServerBackend, Loss, Merged, Prompts,
-    RecentBackend, RecentProject, Restore, Restored, SessionFile, Source, Staging, Started,
-    TokenRole, TomlFile, Tracking, Trust, Version, WorktreeFiles,
+    RecentBackend, RecentProject, Restore, Restored, ServerOptions, SessionFile, Source, Staging,
+    Started, TokenRole, TomlFile, Tracking, Trust, Version, WorktreeFiles,
 };
 use Trust::{Restricted, Trusted};
 
@@ -188,10 +188,18 @@ pub fn language_server(
 ) {
     providers_are_distinct(backend, provider);
     assert!(
-        block_on(backend.start(worktree, "no-such-server")).is_err(),
+        block_on(backend.start(worktree, "no-such-server", &ServerOptions::new())).is_err(),
         "an unknown server starts"
     );
-    let Started { session, .. } = block_on(backend.start(worktree, provider)).unwrap();
+    let options = backend
+        .providers()
+        .into_iter()
+        .find(|known| known.id == provider)
+        .into_iter()
+        .flat_map(|known| known.options)
+        .map(|option| (option.key.clone(), option.default_value().to_owned()))
+        .collect();
+    let Started { session, .. } = block_on(backend.start(worktree, provider, &options)).unwrap();
     assert!(session.is_running());
     let source = SourceId::default();
     let snapshot = |revision, text: &str| {
@@ -239,6 +247,10 @@ fn providers_are_distinct(backend: &dyn LanguageServerBackend, provider: &str) {
     assert!(providers.iter().any(|known| known.id == provider));
     for (index, known) in providers.iter().enumerate() {
         assert!(!known.id.is_empty() && !known.languages.is_empty());
+        assert!(!known.group.id.is_empty() && !known.group.name.is_empty());
+        for option in &known.options {
+            assert!(!option.key.is_empty() && !option.choices.is_empty());
+        }
         assert!(providers[..index].iter().all(|other| other.id != known.id));
     }
 }

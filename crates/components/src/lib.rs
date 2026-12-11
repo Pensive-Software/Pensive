@@ -87,7 +87,7 @@ pub use scroll_to_change::ScrollToChange;
 pub use segmented_control::SegmentedControl;
 pub use select::Select;
 pub use setting_row::SettingRow;
-pub use settings_heading::{CategoryHeading, PageHeading};
+pub use settings_heading::{CardLabel, CategoryHeading, PageHeading};
 pub use spinner::Spinner;
 pub use status_mark::StatusMark;
 pub use status_ring::{RingFill, StatusRing};

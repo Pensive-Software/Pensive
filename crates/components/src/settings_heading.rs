@@ -138,6 +138,34 @@ impl RenderOnce for PageHeading {
     }
 }
 
+/// The label over a page's card after its first, such as one server's settings.
+#[derive(IntoElement)]
+pub struct CardLabel {
+    label: SharedString,
+}
+
+impl CardLabel {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+        }
+    }
+}
+
+impl RenderOnce for CardLabel {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = &cx.theme().colors;
+        let density = cx.density();
+        div()
+            .mt_3p5()
+            .mb_1p5()
+            .ml(density.row_padding)
+            .typeset(density.label)
+            .text_color(colors.text_faint)
+            .child(self.label.to_uppercase())
+    }
+}
+
 #[cfg(feature = "mocks")]
 pub(crate) fn mocks() -> Vec<mock::Mock> {
     use gpui::IntoElement;
@@ -153,6 +181,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     "The theme, the size of everything, and fonts",
                 ))
                 .child(PageHeading::new("Theme").first())
+                .child(CardLabel::new("java-next settings"))
                 .child(PageHeading::new("Size"))
                 .child(
                     CategoryHeading::new(IconName::Bell, "Notices", "Toasts and the badge")
@@ -160,6 +189,6 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 )
                 .into_any_element()
         })
-        .size(640., 260.),
+        .size(640., 300.),
     ]
 }

@@ -41,6 +41,7 @@ fn main() {
             theme::init(cx);
             ui::init(cx);
             settings(cx);
+            ui::declare_language_settings(&language_servers.providers(), cx);
             #[cfg(all(feature = "demo", not(target_family = "wasm")))]
             mock_thumbnails::start(cx);
             let projects = cx.new(|_| projects);
@@ -73,6 +74,7 @@ fn main() {
             .detach();
 
             ui::follow_base_branches(projects.clone(), cx);
+            ui::follow_language_servers(projects.clone(), cx);
             projects.update(cx, |projects, cx| {
                 projects.set_language_servers(language_servers, cx)
             });

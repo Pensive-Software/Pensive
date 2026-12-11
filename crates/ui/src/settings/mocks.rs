@@ -4,7 +4,7 @@ use std::path::Path;
 
 use gpui::{AnyView, App, Context, Window};
 use mock::Mock;
-use model::fixtures::{SAMPLE_PROJECT_THEME, TARKKA, TARKKA_ROOT};
+use model::fixtures::{FAKE_JAVA_SERVERS, SAMPLE_PROJECT_THEME, TARKKA, TARKKA_ROOT};
 use settings::{Scope, Settings};
 use theme::DensityPreset;
 
@@ -15,11 +15,16 @@ use crate::mock_window;
 const PALETTE: usize = 1;
 /// The Editor category, with one page.
 const EDITOR: usize = 2;
+/// The Languages category's Java page, the sample servers' second, with a choice of two.
+const JAVA: Spot = Spot {
+    category: 3,
+    page: 1,
+};
 /// The Files category, whose first page has the most settings.
-const FILES: usize = 3;
+const FILES: usize = 4;
 /// The Git category, which only a project's settings list.
 const GIT: Spot = Spot {
-    category: 4,
+    category: 5,
     page: 0,
 };
 /// Appearance's Size page.
@@ -58,6 +63,11 @@ impl SettingsView {
         self.search
             .update(cx, |input, cx| input.set_text(query.to_string(), cx));
     }
+}
+
+/// Settings that pick the sample's second Java server, which has options, for Java.
+fn java_next() -> String {
+    format!("[languages.java]\nserver = \"{}\"\n", FAKE_JAVA_SERVERS[1])
 }
 
 pub(crate) fn mocks() -> Vec<Mock> {
@@ -223,6 +233,55 @@ pub(crate) fn mocks() -> Vec<Mock> {
                     Settings::load_project(TARKKA.0, "base_branch = \"master\"\n", cx);
                     in_project(view, cx);
                     view.jump_to(GIT, None, cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("settings", "languages", |w, cx| {
+            window(|view, cx| view.jump_to(JAVA, None, cx), w, cx)
+        }),
+        mock_window::mock("settings", "languages_server_options", |w, cx| {
+            window(
+                |view, cx| {
+                    // After the window declares them, so the file's values are kept.
+                    Settings::load(&java_next(), cx);
+                    view.jump_to(JAVA, None, cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("settings", "languages_off", |w, cx| {
+            window(
+                |view, cx| {
+                    let off = format!("{}language_server = false\n", java_next());
+                    Settings::load(&off, cx);
+                    view.jump_to(JAVA, None, cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("settings", "languages_off_in_project", |w, cx| {
+            window(
+                |view, cx| {
+                    Settings::load(&java_next(), cx);
+                    let off = "[languages.java]\nlanguage_server = false\n";
+                    Settings::load_project(TARKKA.0, off, cx);
+                    in_project(view, cx);
+                    view.jump_to(JAVA, None, cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::fixed("settings", "languages_dense", |w, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            window(
+                |view, cx| {
+                    Settings::load(&java_next(), cx);
+                    view.jump_to(JAVA, None, cx);
                 },
                 w,
                 cx,

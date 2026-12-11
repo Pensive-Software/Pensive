@@ -5,7 +5,11 @@
 //! Results follow edits made while they were on their way, and diagnostics, hints and colors
 //! already shown follow typing, so nothing jumps or blinks while the server catches up.
 
-use std::{collections::VecDeque, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    ops::Range,
+    sync::Arc,
+};
 
 use futures::StreamExt;
 use gpui::{Context, Task};
@@ -27,6 +31,9 @@ const CHANGE_HISTORY: usize = 64;
 #[derive(Default)]
 pub(super) struct DocumentSemantic {
     attached: Option<Attached>,
+    /// The server its project chose for each language a server analyzes, by canonical language
+    /// ID, or `None` where it chose none. A language not listed uses the registry's.
+    chosen: HashMap<String, Option<String>>,
     /// In the current text, ordered by where they start.
     diagnostics: Vec<Diagnostic>,
     /// The latest edits, oldest first, so a result for an earlier revision can follow them.
@@ -198,7 +205,24 @@ impl Document {
         if self.key.source != Source::Uncommitted || !self.new_file.present {
             return None;
         }
-        self.source_snapshot(DocumentSide::New).language.semantic
+        let selection = self.source_snapshot(DocumentSide::New).language;
+        match self.semantic.chosen.get(selection.language.as_str()) {
+            Some(chosen) => chosen.clone(),
+            None => selection.semantic,
+        }
+    }
+
+    /// Follows its project's choice of server for each language, by canonical language ID,
+    /// leaving a server it no longer wants.
+    pub(crate) fn choose_language_servers(
+        &mut self,
+        chosen: HashMap<String, Option<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.semantic.chosen != chosen {
+            self.semantic.chosen = chosen;
+            self.check_language_server(cx);
+        }
     }
 
     /// The server analyzing it, by provider ID.
@@ -477,7 +501,8 @@ mod tests {
     use crate::{
         DiagnosticSeverity, FileKey, InlayHintKind, TokenRole,
         fixtures::{
-            self, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE, SYNTAX_SAMPLE, TARKKA_ROOT,
+            self, FAKE_JAVA_SERVERS, FAKE_SERVER, FakeLanguageServers, LANGUAGE_SAMPLE,
+            SYNTAX_SAMPLE, TARKKA_ROOT,
         },
     };
 
@@ -526,12 +551,14 @@ mod tests {
                 [DiagnosticSeverity::Warning, DiagnosticSeverity::Error]
             );
         });
-        for document in [java, commit] {
-            document.read_with(cx, |document, _| {
-                assert_eq!(document.language_server(), None);
-                assert!(document.diagnostics().is_empty());
-            });
-        }
+        java.read_with(cx, |document, _| {
+            // A group's first server analyzes it until a project chooses another.
+            assert_eq!(document.language_server(), Some(FAKE_JAVA_SERVERS[0]));
+        });
+        commit.read_with(cx, |document, _| {
+            assert_eq!(document.language_server(), None);
+            assert!(document.diagnostics().is_empty());
+        });
     }
 
     #[gpui::test]

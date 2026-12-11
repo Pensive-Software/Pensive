@@ -141,6 +141,7 @@ mod tests {
             pages: vec![Page {
                 name: "Page",
                 settings: vec![setting],
+                cards: Vec::new(),
             }],
         };
         vec![
@@ -181,6 +182,7 @@ mod tests {
             .map(|name| Page {
                 name,
                 settings: vec![&TOASTS, &TABS, &THEME],
+                cards: Vec::new(),
             })
             .into();
         let hits = search(&outline, "t", 2);

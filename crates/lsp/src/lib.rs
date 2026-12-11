@@ -19,7 +19,9 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::{FutureExt, channel::oneshot, future};
-use model::{LanguageServerBackend, ServerProvider, Started, Starting};
+use model::{
+    LanguageGroup, LanguageServerBackend, ServerOptions, ServerProvider, Started, Starting,
+};
 
 use install::Installs;
 use servers::ServerKind;
@@ -61,13 +63,19 @@ impl LanguageServerBackend for LanguageServers {
                 id: kind.program().into(),
                 label: kind.program().into(),
                 languages: kind.languages().iter().map(|&id| id.into()).collect(),
+                group: LanguageGroup {
+                    id: kind.group().into(),
+                    name: kind.group_name().into(),
+                },
+                options: Vec::new(),
             })
             .collect()
     }
 
     /// Installing can wait minutes for a download or another Tarkka's install, so it runs on a
     /// thread of its own rather than holding one other work needs.
-    fn start(&self, worktree: &Path, provider: &str) -> Starting {
+    /// None of its servers has options yet.
+    fn start(&self, worktree: &Path, provider: &str, _options: &ServerOptions) -> Starting {
         let Some(kind) = ServerKind::named(provider) else {
             return future::ready(Err(anyhow!(
                 "Tarkka doesn't know a language server called {provider}"

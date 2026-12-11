@@ -38,6 +38,22 @@ impl ServerKind {
         }
     }
 
+    /// The key of the languages' page in Settings, which servers for the same languages share.
+    pub fn group(self) -> &'static str {
+        match self {
+            Self::RustAnalyzer => "rust",
+            Self::TsGo => "typescript",
+        }
+    }
+
+    /// The name of the languages' page in Settings.
+    pub fn group_name(self) -> &'static str {
+        match self {
+            Self::RustAnalyzer => "Rust",
+            Self::TsGo => "JavaScript and TypeScript",
+        }
+    }
+
     /// For what the user reads, such as "Setting up JavaScript/TypeScript support".
     pub fn label(self) -> &'static str {
         match self {
