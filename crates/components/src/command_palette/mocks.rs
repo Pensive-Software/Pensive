@@ -24,6 +24,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
         calm("typing", || framed(typing())),
         calm("scoped", || framed(scoped())),
         calm("clone", || framed(clone())),
+        calm("line", || framed(line())),
         calm("no_results", || framed(no_results())),
         calm("settings", || framed(settings())),
         calm("merge", || framed(merge())),
@@ -269,6 +270,22 @@ fn scoped() -> CommandPalette {
         .section(PaletteSection::new(
             "Commands",
             [command(IconName::Plus, "Create branch fix in harbor").kbd("Ctrl N")],
+        ))
+        .selected(0)
+}
+
+fn line() -> CommandPalette {
+    CommandPalette::new()
+        .overlay()
+        .tabs(TABS, None)
+        .chip(PaletteChip::new("line:").removable())
+        .query("128")
+        .section(PaletteSection::new(
+            "palette.rs",
+            [command(IconName::CornerDownRight, "Go to line 128")
+                .code_detail(".child(self.status)")
+                .trailing(TrailingText::new("of 240"))
+                .hints([KeyHint::new("Enter", "Go")])],
         ))
         .selected(0)
 }
