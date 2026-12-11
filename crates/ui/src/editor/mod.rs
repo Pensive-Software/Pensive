@@ -790,6 +790,25 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn ctrl_slash_comments_the_selected_lines_the_way_the_language_does(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, _, cx) = editor(cx).await;
+        let original = "fn main() {\n    run();\n}";
+        retype(original, cx);
+        cx.simulate_keystrokes(&secondary("home"));
+        cx.simulate_keystrokes("shift-down shift-end");
+        cx.simulate_keystrokes(&secondary("/"));
+        assert_eq!(text(&editor, cx), "// fn main() {\n//     run();\n}");
+        // The lines stay selected, so the same keys take the comments off.
+        cx.simulate_keystrokes(&secondary("/"));
+        assert_eq!(text(&editor, cx), original);
+
+        editor.update_in(cx, |editor, window, cx| editor.undo(&Undo, window, cx));
+        assert_eq!(text(&editor, cx), "// fn main() {\n//     run();\n}");
+    }
+
+    #[gpui::test]
     async fn undoing_a_change_leaves_the_cursor_unfolded(cx: &mut TestAppContext) {
         let (editor, _, cx) = editor(cx).await;
         cx.simulate_keystrokes(&secondary("end"));
