@@ -78,6 +78,8 @@ pub struct ThemeColors {
     pub diff_removed_word: Hsla,
     /// The fold between changes, which hides the unchanged lines.
     pub fold_fill: Hsla,
+    /// The label over each side of a conflict.
+    pub conflict_fill: Hsla,
 
     #[refineable]
     pub syntax: SyntaxColors,
@@ -180,6 +182,7 @@ impl ThemeColors {
             role("Diff", "diff_added_word", self.diff_added_word),
             role("Diff", "diff_removed_word", self.diff_removed_word),
             role("Diff", "fold_fill", self.fold_fill),
+            role("Diff", "conflict_fill", self.conflict_fill),
         ];
         roles.extend(self.syntax.roles());
         roles.extend([
