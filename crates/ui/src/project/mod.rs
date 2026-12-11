@@ -328,7 +328,6 @@ impl ProjectView {
         view
     }
 
-    #[cfg(test)]
     pub(crate) fn editor(&self) -> &Entity<Editor> {
         &self.editor
     }
@@ -954,6 +953,14 @@ impl ProjectView {
             .ok();
         })
         .detach();
+    }
+
+    /// Puts the cursor on `line` of the editor's file, counted from zero, and focuses the editor,
+    /// as the palette's `line:` does.
+    pub(crate) fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+        window.focus(&self.editor.focus_handle(cx), cx);
     }
 
     /// Shows the Changes panel with the commit message focused, as the palette's Commit does.

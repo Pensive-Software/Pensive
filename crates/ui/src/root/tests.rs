@@ -385,6 +385,52 @@ fn switch_branch_opens_the_palette_on_branches(cx: &mut TestAppContext) {
     assert_eq!(keyword, Some(Keyword::Branch));
 }
 
+/// The line the editor's cursor is on, counted from zero, and whether the editor has focus.
+fn cursor_line(view: &Entity<Tarkka>, cx: &mut VisualTestContext) -> (usize, bool) {
+    use crate::text_editing::TextEditing as _;
+    cx.update(|window, cx| {
+        let project = view.read(cx).project_view().unwrap();
+        let editor = project.read(cx).editor().read(cx);
+        let text = editor.document().unwrap().read(cx).text();
+        let line = text.byte_to_line(editor.selection().cursor());
+        (line, editor.focus_handle(cx).is_focused(window))
+    })
+}
+
+#[gpui::test]
+fn ctrl_g_goes_to_the_line_typed_in_the_palette(cx: &mut TestAppContext) {
+    let (view, cx) = tarkka_window(cx);
+    cx.simulate_keystrokes("ctrl-g");
+    let keyword = view.read_with(cx, |tarkka, cx| tarkka.palette.read(cx).keyword().cloned());
+    assert_eq!(keyword, Some(Keyword::Line));
+    cx.simulate_input("12");
+    cx.simulate_keystrokes("enter");
+    assert!(!palette_open(&view, cx));
+    assert_eq!(cursor_line(&view, cx), (11, true));
+
+    // A number past the end goes to the last line, and `:` in the palette sets the keyword too.
+    let last = cx.update(|_, cx| {
+        let project = view.read(cx).project_view().unwrap();
+        let editor = project.read(cx).editor().read(cx);
+        editor.document().unwrap().read(cx).line_count() - 1
+    });
+    cx.simulate_keystrokes(&secondary("k"));
+    cx.simulate_input(":99999");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(cursor_line(&view, cx), (last, true));
+}
+
+#[gpui::test]
+fn a_line_that_isnt_a_number_goes_nowhere(cx: &mut TestAppContext) {
+    let (view, cx) = tarkka_window(cx);
+    let (before, _) = cursor_line(&view, cx);
+    cx.simulate_keystrokes("ctrl-g");
+    cx.simulate_input("twelve");
+    cx.simulate_keystrokes("enter");
+    assert!(palette_open(&view, cx));
+    assert_eq!(cursor_line(&view, cx).0, before);
+}
+
 fn current_branch(view: &Entity<Tarkka>, cx: &mut VisualTestContext) -> Option<String> {
     view.read_with(cx, |tarkka, cx| {
         let projects = tarkka.projects.read(cx);

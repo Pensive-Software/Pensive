@@ -292,6 +292,27 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 cx,
             )
         }),
+        mock_window::mock("root", "line_keyword", |w, cx| {
+            window(
+                Some(TARKKA),
+                Some(Tab::All),
+                |palette, cx| palette.set_keyword(Some(Keyword::Line), cx),
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "line_typed", |w, cx| {
+            window(
+                Some(TARKKA),
+                Some(Tab::All),
+                |palette, cx| {
+                    palette.set_keyword(Some(Keyword::Line), cx);
+                    palette.set_query("16", cx);
+                },
+                w,
+                cx,
+            )
+        }),
         mock_window::mock("root", "create_failed", |w, cx| {
             let view = mock_window::tarkka(Some(TARKKA), w, cx);
             let path = std::path::Path::new("~/Projects/lantern-docs");

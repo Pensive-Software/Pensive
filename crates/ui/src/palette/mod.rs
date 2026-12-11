@@ -3,6 +3,7 @@
 mod commands;
 mod items;
 mod keyword;
+mod lines;
 mod merges;
 mod options;
 mod results;
@@ -13,13 +14,14 @@ use std::path::PathBuf;
 use components::{CommandPalette, IconButton, IconName, PaletteSection};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString,
-    Subscription, Window, actions, div, prelude::*,
+    Subscription, WeakEntity, Window, actions, div, prelude::*,
 };
 use model::{Checkout, Desktop, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
 use settings::{AnySetting, ControlState, Scope, Settings};
 
 use crate::{
+    editor::Editor,
     key_binding,
     popover::{self, Popover, PopoverHost},
     project::{Control, StashVerb, worktree_folder::worktree_parent},
@@ -103,12 +105,14 @@ impl Typed {
         let keywords = Keyword::TYPED
             .into_iter()
             .map(|keyword| (keyword.prefix(), Typed::Keyword(keyword)));
-        let tabs = [
+        let short = [
             ("active:", Typed::Tab(Tab::Active)),
             (">", Typed::Tab(Tab::Commands)),
+            // As editors take `:128`.
+            (":", Typed::Keyword(Keyword::Line)),
         ];
         keywords
-            .chain(tabs)
+            .chain(short)
             .find_map(|(prefix, typed)| Some((typed, text.strip_prefix(prefix)?.trim_start())))
     }
 }
@@ -154,6 +158,8 @@ pub(crate) enum Action {
     Commit,
     /// Starts naming a new file in the Files panel.
     NewFile,
+    /// Puts the editor's cursor on this line, counted from zero.
+    GoToLine(usize),
     /// Fetches, pulls or pushes, as that button in the Changes panel does.
     Sync(Control),
     /// Stashes the uncommitted changes.
@@ -212,6 +218,8 @@ pub enum PaletteEvent {
     Commit,
     /// Closes the palette on a row in the Files panel for naming a new file.
     NewFile,
+    /// Closes the palette with the editor's cursor on this line, counted from zero.
+    GoToLine(usize),
     /// Closes the palette and fetches, pulls or pushes the project.
     Sync(Control),
     /// Closes the palette and stashes the uncommitted changes.
@@ -227,6 +235,8 @@ pub struct PaletteView {
     projects: Entity<Projects>,
     /// The project open in this window, and the worktree of it shown.
     shown: Option<(ProjectId, PathBuf)>,
+    /// This window's editor, whose file `line:` goes to a line of.
+    editor: Option<WeakEntity<Editor>>,
     input: Entity<TextInput>,
     tab: Tab,
     keyword: Option<Keyword>,
@@ -249,6 +259,7 @@ impl PaletteView {
         let mut palette = Self {
             projects,
             shown: None,
+            editor: None,
             input,
             tab: Tab::All,
             keyword: None,
@@ -262,16 +273,18 @@ impl PaletteView {
         palette
     }
 
-    /// Starts over on `tab`, for the project and worktree open in this window. `overlay` adds the
-    /// shadow the palette casts over a window.
+    /// Starts over on `tab`, for the project and worktree open in this window and its editor.
+    /// `overlay` adds the shadow the palette casts over a window.
     pub fn reset(
         &mut self,
         shown: Option<(ProjectId, PathBuf)>,
+        editor: Option<WeakEntity<Editor>>,
         tab: Tab,
         overlay: bool,
         cx: &mut Context<Self>,
     ) {
         self.shown = shown;
+        self.editor = editor;
         self.tab = tab;
         self.keyword = None;
         self.selected = 0;
@@ -363,7 +376,12 @@ impl PaletteView {
         let keymap = keymap.borrow();
         let worktree_parent =
             (self.shown.as_ref()).and_then(|(project, _)| worktree_parent(*project, cx));
+        let editor = self.editor.as_ref().and_then(WeakEntity::upgrade);
+        let file = editor
+            .as_ref()
+            .and_then(|editor| editor.read(cx).document());
         results(&Query {
+            file: file.map(|file| file.read(cx)),
             projects_folder: projects_folder.as_ref(),
             keymap: &keymap,
             projects: self.projects.read(cx),
@@ -513,6 +531,7 @@ impl PaletteView {
             Action::AbortMerge => cx.emit(PaletteEvent::AbortMerge),
             Action::Commit => cx.emit(PaletteEvent::Commit),
             Action::NewFile => cx.emit(PaletteEvent::NewFile),
+            Action::GoToLine(line) => cx.emit(PaletteEvent::GoToLine(line)),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),
             Action::Stash => cx.emit(PaletteEvent::Stash),
             Action::Stashed(verb, sha) => cx.emit(PaletteEvent::Stashed(verb, sha)),
@@ -931,6 +950,10 @@ mod tests {
         assert_eq!(
             Typed::parse("stash: row"),
             Some((Typed::Keyword(Keyword::Stash), "row"))
+        );
+        assert_eq!(
+            Typed::parse(":128"),
+            Some((Typed::Keyword(Keyword::Line), "128"))
         );
         assert_eq!(Typed::parse("projects"), None);
     }
