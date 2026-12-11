@@ -19,7 +19,7 @@ use crate::{
 };
 use Trust::{Restricted, Trusted};
 
-use super::states::{self, Outcome, State};
+use super::states::{self, Outcome, State, Unfinished};
 
 /// Checks `backend` on the main worktree at `worktree`, whose repository must also have a linked
 /// worktree. Its uncommitted files must include a modified, a new and a deleted file, and its
@@ -77,12 +77,20 @@ fn a_write_goes_ahead_as_the_table_says(
     let at = format!("{action:?} in {state:?}");
     let changes = backend.changes(worktree, Trusted, 0, None).unwrap();
     let repository = backend.repository(worktree, Trusted).unwrap();
-    let (files, merging) = state.reads_as();
+    let (files, unfinished) = state.reads_as();
     let read: Vec<_> = (changes.uncommitted.iter())
         .map(|file| (file.path.to_str().unwrap(), file.status(), file.staging()))
         .collect();
     assert_eq!(read, files, "{state:?} reads as another state");
-    assert_eq!(changes.merging().is_some(), merging, "{state:?}'s merge");
+    let read_unfinished = match &changes.in_progress {
+        None => Unfinished::Nothing,
+        Some(InProgress::Merge(_)) => Unfinished::Merge,
+        Some(InProgress::Rebase(_)) => Unfinished::Rebase,
+    };
+    assert_eq!(
+        read_unfinished, unfinished,
+        "what {state:?} has left to finish"
+    );
     let sides = backend.conflict_sides(worktree, Trusted, Path::new("f.txt"));
     let read = sides.ok().map(|sides| (sides.ours, sides.theirs));
     let text = |text: &str| Version::Text(text.into());
@@ -91,7 +99,9 @@ fn a_write_goes_ahead_as_the_table_says(
         .map(|(ours, theirs)| (text(ours), text(theirs)));
     assert_eq!(read, sides, "{state:?}'s conflict");
     let detached = repository.worktrees[0].branch.is_none();
-    assert_eq!(detached, state == State::Detached, "{state:?}'s branch");
+    // Git detaches HEAD for as long as a rebase runs.
+    let on_no_branch = state == State::Detached || unfinished == Unfinished::Rebase;
+    assert_eq!(detached, on_no_branch, "{state:?}'s branch");
 
     let allowed = outcome != Outcome::Refused;
     if let Some(rule) = action.rule() {

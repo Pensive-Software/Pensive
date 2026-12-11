@@ -27,8 +27,8 @@ mod worktree_files;
 
 pub use backend::{Backend, Failure};
 pub use changes::{
-    Base, Changes, Commit, FileChange, FileKey, FileStatus, InProgress, Merging, Source, Staging,
-    Stash, Symbol, SymbolKind, Upstream, short_sha,
+    Base, Changes, Commit, FileChange, FileKey, FileStatus, InProgress, Merging, Rebasing, Source,
+    Staging, Stash, Symbol, SymbolKind, Upstream, short_sha,
 };
 pub use claims::{Claim, Claims};
 pub use config::{ConfigBackend, ConfigEvent, ConfigFiles};
@@ -42,8 +42,8 @@ pub use document::{
 };
 pub(crate) use generation::Ticket;
 pub use git::{
-    Checkout, ConflictSides, GitBackend, Identity, Merged, Prompts, Repository, Restore, Restored,
-    remote_key,
+    Checkout, ConflictSides, GitBackend, Identity, Merged, Prompts, Reconcile, Repository, Restore,
+    Restored, remote_key,
 };
 pub use git_problem::{GitProblem, GitVersion, Platform};
 pub use language::{TokenRole, TokenSpan};

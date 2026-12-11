@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use super::fake_git::{FakeWorktree, SetAside};
 use crate::{
-    Changes, Checkout, FileStatus, GitBackend, InProgress, Merging, Repository, Restore, Staging,
-    Version,
+    Changes, Checkout, FileStatus, GitBackend, InProgress, Merging, Rebasing, Repository, Restore,
+    Staging, Version,
 };
 
 /// A worktree partway through something, or not.
@@ -25,6 +25,18 @@ pub enum State {
     StashPopConflicts,
     /// HEAD on `main`'s commit, on no branch.
     Detached,
+    /// Rebasing `main`'s commit onto `side`, which changed the same line.
+    RebaseStopped,
+    /// The same rebase, with the conflicted file fixed and staged.
+    RebaseResolved,
+}
+
+/// What a state has left to finish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfinished {
+    Nothing,
+    Merge,
+    Rebase,
 }
 
 /// A Git write tried in each state.
@@ -44,6 +56,8 @@ pub enum Action {
     /// Merges `main`, which brings in nothing.
     Merge,
     AbortMerge,
+    ContinueRebase,
+    AbortRebase,
 }
 
 /// What Git does with an action.
@@ -51,8 +65,9 @@ pub enum Action {
 pub enum Outcome {
     Allowed,
     Refused,
-    /// Git allows it, but Tarkka doesn't offer it: a stash, which would drop a merge, and a new
-    /// branch with a stash's conflicts left, which Switch branch doesn't tell apart from another.
+    /// Git allows it, but Tarkka doesn't offer it: a stash, which would drop a merge, a new
+    /// branch with a stash's conflicts left, which Switch branch doesn't tell apart from another,
+    /// and a commit or a stash partway through a rebase, which Continue is for.
     NotOffered,
 }
 
@@ -60,7 +75,7 @@ use Action::*;
 use Outcome::{Allowed as Y, NotOffered as Tarkka, Refused as N};
 use State::*;
 
-pub const ACTIONS: [Action; 9] = [
+pub const ACTIONS: [Action; 11] = [
     Commit,
     Stash,
     RestoreStash,
@@ -70,17 +85,22 @@ pub const ACTIONS: [Action; 9] = [
     AddWorktreeInFullFolder,
     Merge,
     AbortMerge,
+    ContinueRebase,
+    AbortRebase,
 ];
 
 /// Each state's outcome for each of [`ACTIONS`], in order.
 #[rustfmt::skip]
-pub const TABLE: [(State, [Outcome; 9]); 5] = [
-    //                  commit stash    restore switch new      worktree full merge abort
-    (Clean,             [N,    N,       Y,      Y,     Y,       Y,       N,   Y,    N]),
-    (ConflictsLeft,     [N,    N,       N,      N,     N,       Y,       N,   N,    Y]),
-    (ConflictsResolved, [Y,    Tarkka, Y,      N,     N,       Y,       N,   N,    Y]),
-    (StashPopConflicts, [N,    N,       N,      N,     Tarkka, Y,       N,   N,    N]),
-    (Detached,          [N,    N,       Y,      Y,     Y,       Y,       N,   Y,    N]),
+pub const TABLE: [(State, [Outcome; 11]); 7] = [
+    //                  commit  stash   restore switch new     worktree full merge abort continue abort
+    //                                                                              merge rebase   rebase
+    (Clean,             [N,     N,      Y,      Y,     Y,      Y,       N,   Y,    N,    N,       N]),
+    (ConflictsLeft,     [N,     N,      N,      N,     N,      Y,       N,   N,    Y,    N,       N]),
+    (ConflictsResolved, [Y,     Tarkka, Y,      N,     N,      Y,       N,   N,    Y,    N,       N]),
+    (StashPopConflicts, [N,     N,      N,      N,     Tarkka, Y,       N,   N,    N,    N,       N]),
+    (Detached,          [N,     N,      Y,      Y,     Y,      Y,       N,   Y,    N,    N,       N]),
+    (RebaseStopped,     [N,     N,      N,      N,     N,      Y,       N,   N,    N,    N,       Y]),
+    (RebaseResolved,    [Tarkka, Tarkka, Y,     N,     N,      Y,       N,   N,    N,    Y,       Y]),
 ];
 
 /// A step in a state's recipe, run in a new repository on `main`.
@@ -95,14 +115,17 @@ pub enum Step {
 }
 
 const CONFLICTED: &str = "<<<<<<< HEAD\nmain\n=======\nside\n>>>>>>> side\n";
+const CONFLICTED_REBASE: &str = "<<<<<<< HEAD\nside\n=======\nmain\n>>>>>>> main\n";
 
 impl State {
-    pub const ALL: [State; 5] = [
+    pub const ALL: [State; 7] = [
         Clean,
         ConflictsLeft,
         ConflictsResolved,
         StashPopConflicts,
         Detached,
+        RebaseStopped,
+        RebaseResolved,
     ];
 
     /// The Git commands that make this state. Every state starts on `main`, which with `side`
@@ -140,19 +163,28 @@ impl State {
                 Stops(&["stash", "pop", "-q"]),
             ],
             Detached => &[Git(&["switch", "-q", "--detach", "main"])],
+            RebaseStopped => &[Stops(&["rebase", "-q", "side"])],
+            RebaseResolved => &[
+                Stops(&["rebase", "-q", "side"]),
+                Write("f.txt", "both\n"),
+                Git(&["add", "f.txt"]),
+            ],
         });
         steps
     }
 
     /// What the state's changes read as: each uncommitted file's path, status and staging, and
-    /// whether a merge is in progress. Both backends must read it so.
-    pub fn reads_as(self) -> (&'static [(&'static str, FileStatus, Staging)], bool) {
+    /// what's left to finish. Both backends must read it so.
+    pub fn reads_as(self) -> (&'static [(&'static str, FileStatus, Staging)], Unfinished) {
         let conflicted = &[("f.txt", FileStatus::Conflicted, Staging::Unstaged)];
+        let resolved = &[("f.txt", FileStatus::Modified, Staging::Staged)];
         match self {
-            Clean | Detached => (&[], false),
-            ConflictsLeft => (conflicted, true),
-            ConflictsResolved => (&[("f.txt", FileStatus::Modified, Staging::Staged)], true),
-            StashPopConflicts => (conflicted, false),
+            Clean | Detached => (&[], Unfinished::Nothing),
+            ConflictsLeft => (conflicted, Unfinished::Merge),
+            ConflictsResolved => (resolved, Unfinished::Merge),
+            StashPopConflicts => (conflicted, Unfinished::Nothing),
+            RebaseStopped => (conflicted, Unfinished::Rebase),
+            RebaseResolved => (resolved, Unfinished::Rebase),
         }
     }
 
@@ -162,7 +194,9 @@ impl State {
         match self {
             ConflictsLeft => Some(("main\n", "side\n")),
             StashPopConflicts => Some(("moved on\n", "popped\n")),
-            Clean | ConflictsResolved | Detached => None,
+            // A rebase replays the branch's commit onto the other, so ours is what it's onto.
+            RebaseStopped => Some(("side\n", "main\n")),
+            Clean | ConflictsResolved | Detached | RebaseResolved => None,
         }
     }
 
@@ -195,8 +229,30 @@ impl State {
             message: "Merge branch 'side'".into(),
         }));
         let theirs = |theirs: &str| BTreeMap::from([("f.txt".into(), text(theirs))]);
+        let rebasing = Some(InProgress::Rebase(Rebasing {
+            onto: "side".into(),
+            step: 1,
+            total: 1,
+            message: "main".into(),
+        }));
+        // A rebase starts from the commit it's onto, and keeps the branch's own to go back to.
+        let mut rebase = |f: &str, index: &str| {
+            worktree.before_rebase = Some(committed("main\n"));
+            worktree.head = committed("side\n");
+            worktree.index = committed(index);
+            worktree.disk = committed(f);
+            worktree.in_progress = rebasing.clone();
+        };
         match self {
-            Clean | Detached => {}
+            RebaseStopped => {
+                rebase(CONFLICTED_REBASE, "side\n");
+                worktree.conflicts = theirs("main\n");
+            }
+            RebaseResolved => rebase("both\n", "both\n"),
+            _ => {}
+        }
+        match self {
+            Clean | Detached | RebaseStopped | RebaseResolved => {}
             ConflictsLeft => {
                 worktree.disk.insert("f.txt".into(), text(CONFLICTED));
                 (worktree.in_progress, worktree.conflicts) = (merging, theirs("side\n"));
@@ -224,6 +280,8 @@ impl Action {
     pub fn rule(self) -> Option<fn(&Changes) -> bool> {
         match self {
             Commit => Some(Changes::can_commit),
+            ContinueRebase => Some(Changes::can_continue_rebase),
+            AbortRebase => Some(Changes::can_abort_rebase),
             Stash => Some(Changes::can_stash),
             RestoreStash => Some(Changes::can_apply_stash),
             SwitchBranch => Some(Changes::can_switch),
@@ -237,6 +295,7 @@ impl Action {
     /// What says whether Tarkka offers this, where it's stricter than the rule.
     pub fn offered(self) -> Option<fn(&Changes) -> bool> {
         match self {
+            Commit => Some(Changes::offers_commit),
             Stash => Some(Changes::offers_stash),
             NewBranch => Some(Changes::can_switch),
             _ => self.rule(),
@@ -279,6 +338,8 @@ impl Action {
             }
             Merge => backend.merge(worktree, Trusted, "main").map(drop),
             AbortMerge => backend.abort_merge(worktree, Trusted),
+            ContinueRebase => backend.continue_rebase(worktree, Trusted).map(drop),
+            AbortRebase => backend.abort_rebase(worktree, Trusted),
         }
     }
 }

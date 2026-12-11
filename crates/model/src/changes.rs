@@ -180,10 +180,11 @@ pub struct Base {
     pub named: bool,
 }
 
-/// Something Git stopped partway through, which a commit or an abort finishes.
+/// Something Git stopped partway through, which finishing it or an abort ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InProgress {
     Merge(Merging),
+    Rebase(Rebasing),
 }
 
 /// A merge Git stopped partway through, which a commit finishes.
@@ -192,6 +193,21 @@ pub struct Merging {
     /// What's being merged in, as Git's message names it.
     pub from: SharedString,
     /// Git's message for the merge commit.
+    pub message: SharedString,
+}
+
+/// A rebase Git stopped partway through, on a commit that conflicts with what it's rebased
+/// onto. Continuing commits that one as resolved and goes on to the next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rebasing {
+    /// What the branch's commits are being put on top of: a branch's name, or a short SHA when
+    /// no branch is there.
+    pub onto: SharedString,
+    /// Which of the branch's commits stopped, counted from 1.
+    pub step: usize,
+    /// How many commits the rebase moves.
+    pub total: usize,
+    /// The message of the commit that stopped, which continuing keeps.
     pub message: SharedString,
 }
 
@@ -244,7 +260,15 @@ impl Changes {
     pub fn merging(&self) -> Option<&Merging> {
         match &self.in_progress {
             Some(InProgress::Merge(merging)) => Some(merging),
-            None => None,
+            Some(InProgress::Rebase(_)) | None => None,
+        }
+    }
+
+    /// The rebase left to finish, if that's what's in progress.
+    pub fn rebasing(&self) -> Option<&Rebasing> {
+        match &self.in_progress {
+            Some(InProgress::Rebase(rebasing)) => Some(rebasing),
+            Some(InProgress::Merge(_)) | None => None,
         }
     }
 
@@ -254,14 +278,21 @@ impl Changes {
         self.conflicted_count() == 0 && (self.staged_count() > 0 || self.merging().is_some())
     }
 
+    /// Whether Tarkka offers to commit: Git would, and no rebase is in progress, which Continue
+    /// commits for.
+    pub fn offers_commit(&self) -> bool {
+        self.can_commit() && self.rebasing().is_none()
+    }
+
     /// Whether Git stashes the uncommitted work: something is uncommitted and nothing is
-    /// conflicted. A merge in progress is dropped, though its conflicts are all resolved.
+    /// conflicted. A merge in progress is dropped, though its conflicts are all resolved, and a
+    /// rebase stays.
     pub fn can_stash(&self) -> bool {
         self.conflicted_count() == 0 && !self.uncommitted.is_empty()
     }
 
-    /// Whether Tarkka offers to stash: Git would, and no merge is in progress for Git's stash to
-    /// drop.
+    /// Whether Tarkka offers to stash: Git would, and nothing is in progress. Git's stash drops a
+    /// merge, and takes the resolved files out from under a rebase.
     pub fn offers_stash(&self) -> bool {
         self.can_stash() && self.in_progress.is_none()
     }
@@ -290,6 +321,22 @@ impl Changes {
     /// Whether Git can merge a branch in, or pull: nothing is conflicted or in progress.
     pub fn can_merge(&self) -> bool {
         self.can_switch()
+    }
+
+    /// Whether Git can rebase the branch onto its upstream: it could merge, and nothing is
+    /// uncommitted, which a rebase refuses to start over.
+    pub fn can_rebase(&self) -> bool {
+        self.can_merge() && self.uncommitted.is_empty()
+    }
+
+    /// Whether Git can go on with the rebase left to finish: nothing is conflicted.
+    pub fn can_continue_rebase(&self) -> bool {
+        self.rebasing().is_some() && self.conflicted_count() == 0
+    }
+
+    /// Whether there's a rebase for Git to abort.
+    pub fn can_abort_rebase(&self) -> bool {
+        self.rebasing().is_some()
     }
 
     /// Files with at least part of their change staged.

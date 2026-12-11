@@ -12,8 +12,8 @@ use gpui::{Context, SharedString, Task};
 
 use super::{GitWork, Operation, ProjectId, Projects, Trust, WorktreeState};
 use crate::{
-    Checkout, Failure, FileChange, GitBackend, Load, Merged, Notice, Origin, Prompts, Restore,
-    Restored, Severity,
+    Checkout, Failure, FileChange, GitBackend, Load, Merged, Notice, Origin, Prompts, Reconcile,
+    Restore, Restored, Severity,
 };
 
 /// How long a fetch in the background waits after the last one.
@@ -204,6 +204,44 @@ impl Projects {
         self.write_work(worktree, GitWork::Pull, cx, |git, worktree, trust| {
             git.pull(worktree, trust)
         })
+    }
+
+    /// Brings an upstream `worktree`'s branch has diverged from into it, by a merge or a rebase.
+    /// Stopping on conflicts isn't a failure: the changes then show what's left to finish.
+    pub fn pull_with(
+        &mut self,
+        worktree: &Path,
+        how: Reconcile,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Merged>> {
+        self.write_work(worktree, GitWork::Pull, cx, move |git, worktree, trust| {
+            git.pull_with(worktree, trust, how)
+        })
+    }
+
+    /// Goes on with the rebase left to finish in `worktree`. Stopping again on the next commit
+    /// that conflicts isn't a failure.
+    pub fn continue_rebase(
+        &mut self,
+        worktree: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Merged>> {
+        self.write(
+            worktree,
+            "Couldn't continue the rebase".into(),
+            cx,
+            |git, worktree, trust| git.continue_rebase(worktree, trust),
+        )
+    }
+
+    /// Puts `worktree` and its branch back as they were before the rebase left to finish.
+    pub fn abort_rebase(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.write(
+            worktree,
+            "Couldn't abort the rebase".into(),
+            cx,
+            |git, worktree, trust| git.abort_rebase(worktree, trust),
+        )
     }
 
     /// Sends `worktree`'s commits to its upstream, setting one up when there's none.
