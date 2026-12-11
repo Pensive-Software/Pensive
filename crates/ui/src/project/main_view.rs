@@ -76,6 +76,7 @@ impl ProjectView {
                                 .fade_start(|colors| colors.surface_app),
                         ),
                     )
+                    .children(self.render_conflict_controls(key, &file, cx))
                     .child(
                         SegmentedControl::icons(
                             "editor-mode",

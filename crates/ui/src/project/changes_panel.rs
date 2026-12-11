@@ -882,15 +882,15 @@ impl ProjectView {
     }
 }
 
-/// What a merge left to finish brings in, and how many conflicts are left before it can be
+/// What a merge left to finish brings in, and how many conflicted files are left before it can be
 /// committed. The name gets its own line, since a remote branch's is often long.
 fn merging_strip(merging: &Merging, conflicts: usize, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let (colors, density) = (&theme.colors, cx.density());
     let left = match conflicts {
         0 => "Ready to commit".to_string(),
-        1 => "1 conflict".to_string(),
-        conflicts => format!("{conflicts} conflicts"),
+        1 => "1 conflicted file".to_string(),
+        conflicts => format!("{conflicts} conflicted files"),
     };
     div()
         .flex()

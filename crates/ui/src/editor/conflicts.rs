@@ -1,15 +1,30 @@
 //! The conflicts in the editor's text: the side of each that has its answer while the other
-//! waits for one, settling a conflict once both do, and keeping the cursor and edits off the
-//! marker lines.
+//! waits for one, settling a conflict once both do, stepping from one to the next, and keeping
+//! the cursor and edits off the marker lines.
 
 use std::ops::Range;
 
 use components::Answer;
-use gpui::{App, Context};
+use gpui::{App, Context, EventEmitter, Window, actions};
 use model::{Conflict, ConflictSide, Rope, conflicts};
 
-use super::{Editor, Mode};
+use super::{Editor, Mode, rows::Row};
 use crate::text_editing::movement;
+
+actions!(editor, [NextConflict, PreviousConflict]);
+
+/// Which conflict to go to from the cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictStep {
+    Next,
+    Previous,
+}
+
+/// A step ran out of conflicts in the file, so whoever shows the files can go on to another
+/// conflicted one.
+pub struct ConflictsPassed(pub ConflictStep);
+
+impl EventEmitter<ConflictsPassed> for Editor {}
 
 /// The first answer a conflict got.
 struct Waiting {
@@ -129,6 +144,91 @@ impl Editor {
         self.conflicts.find(self.text(cx).filter(|_| shown));
     }
 
+    /// How many conflicts the conflicted file has left to settle.
+    pub fn conflict_count(&self) -> usize {
+        self.conflicts.all().len()
+    }
+
+    /// Settles every conflict by accepting ours and dismissing theirs, as clicking through them
+    /// does.
+    #[cfg(feature = "mocks")]
+    pub fn settle_conflicts(&mut self, cx: &mut Context<Self>) {
+        while self.conflict_count() > 0 {
+            self.answer(0, ConflictSide::Ours, Answer::Accepted, cx);
+            self.answer(0, ConflictSide::Theirs, Answer::Dismissed, cx);
+        }
+    }
+
+    /// Moves the cursor into the conflict after it, or the one before it. With none that way in
+    /// the file, says so with [`ConflictsPassed`].
+    pub fn step_conflict(&mut self, step: ConflictStep, cx: &mut Context<Self>) {
+        let Some(text) = self.text(cx) else {
+            return;
+        };
+        let line = text.byte_to_line(self.selection.cursor());
+        let found = self.conflicts.all();
+        let to = match step {
+            ConflictStep::Next => found.iter().position(|it| it.lines().start > line),
+            ConflictStep::Previous => found.iter().rposition(|it| it.lines().end <= line),
+        };
+        match to {
+            Some(conflict) => self.enter_conflict(conflict, cx),
+            None => cx.emit(ConflictsPassed(step)),
+        }
+    }
+
+    /// Moves the cursor into the file's first conflict, or its last when stepping back, as
+    /// arriving from another file does.
+    pub fn enter_conflicts(&mut self, step: ConflictStep, cx: &mut Context<Self>) {
+        let conflict = match step {
+            ConflictStep::Next => 0,
+            ConflictStep::Previous => self.conflict_count().saturating_sub(1),
+        };
+        self.enter_conflict(conflict, cx);
+    }
+
+    /// Puts the cursor on the first line of the `conflict`th conflict that shows, with the label
+    /// over it in view.
+    fn enter_conflict(&mut self, conflict: usize, cx: &mut Context<Self>) {
+        let (Some(text), Some(found)) = (self.text(cx), self.conflicts.all().get(conflict)) else {
+            return;
+        };
+        let start = text.line_to_byte(found.lines().start);
+        self.selection.move_cursor(start, false);
+        self.goal_column = None;
+        self.cursor_moved(cx);
+        let label = Row::SideLabel {
+            conflict,
+            side: ConflictSide::Ours,
+        };
+        if let Some(row) = self.rows.iter().position(|row| *row == label) {
+            self.list.scroll_to_reveal_item(row);
+        }
+    }
+
+    pub(super) fn next_conflict(
+        &mut self,
+        _: &NextConflict,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_conflict(ConflictStep::Next, cx);
+    }
+
+    pub(super) fn previous_conflict(
+        &mut self,
+        _: &PreviousConflict,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_conflict(ConflictStep::Previous, cx);
+    }
+
+    /// Whether the marker lines are hidden behind labels, as they are outside Plain mode.
+    fn hides_markers(&self) -> bool {
+        self.mode != Mode::Plain
+    }
+
     /// Moves the cursor off a conflict's marker line, which only its label shows. From the
     /// line's start, where stepping right gets to, it goes on to the next line that shows, and
     /// from anywhere else back to the end of the one before.
@@ -138,7 +238,7 @@ impl Editor {
         };
         let cursor = self.selection.cursor();
         let line = text.byte_to_line(cursor);
-        if !self.conflicts.is_marker(line) {
+        if !self.hides_markers() || !self.conflicts.is_marker(line) {
             return;
         }
         let shows = |line: &usize| !self.conflicts.is_marker(*line);
@@ -163,11 +263,12 @@ impl Editor {
     /// Whether an edit of `range` would start or end on a conflict's marker line. Those don't
     /// show, so nothing typed or deleted reaches into one.
     pub(super) fn reaches_marker(&self, range: &Range<usize>, cx: &App) -> bool {
-        self.text(cx).is_some_and(|text| {
-            [range.start, range.end]
-                .into_iter()
-                .any(|offset| self.conflicts.is_marker(text.byte_to_line(offset)))
-        })
+        self.hides_markers()
+            && self.text(cx).is_some_and(|text| {
+                [range.start, range.end]
+                    .into_iter()
+                    .any(|offset| self.conflicts.is_marker(text.byte_to_line(offset)))
+            })
     }
 
     /// Gives a side of the `conflict`th conflict its answer. The second answer settles the

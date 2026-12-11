@@ -3,6 +3,7 @@
 
 use gpui::{App, actions};
 
+use super::conflicts::{NextConflict, PreviousConflict};
 use crate::key_binding;
 
 actions!(
@@ -51,6 +52,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-z", Undo, Some(CONTEXT), cx),
         key_binding("secondary-shift-z", Redo, Some(CONTEXT), cx),
         key_binding("secondary-s", Save, Some(CONTEXT), cx),
+        key_binding("f7", NextConflict, Some(CONTEXT), cx),
+        key_binding("shift-f7", PreviousConflict, Some(CONTEXT), cx),
         key_binding("secondary-f", OpenFind, Some(CONTEXT), cx),
         key_binding("escape", CloseFind, Some(CONTEXT), cx),
         key_binding("secondary-f", OpenFind, Some(FIND_CONTEXT), cx),

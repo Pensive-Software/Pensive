@@ -4,6 +4,7 @@
 pub(crate) mod background_fetch;
 pub(crate) mod base_branch;
 mod changes_panel;
+mod conflicts;
 mod file_tree;
 mod files;
 pub(crate) mod files_options;
@@ -42,7 +43,7 @@ use self::{changes_panel::ChangesPanel, files_panel::FilesPanel};
 use crate::{
     PANEL, clear_after,
     control_notice::ControlNotice,
-    editor::{Editor, Mode, OpenDefinition},
+    editor::{ConflictStep, ConflictsPassed, Editor, Mode, OpenDefinition},
     key_binding,
     rail_gear::{GearClicked, rail_gear},
     text_input::TextInput,
@@ -234,7 +235,12 @@ pub struct ProjectView {
     /// Shows the selected file.
     editor: Entity<Editor>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 5],
+    /// The conflicted file a step between conflicts is on its way into, and which end of it to
+    /// land on once it's open.
+    entering_conflicts: Option<(FileKey, ConflictStep)>,
+    /// Waits for the file being marked resolved to save, so it's staged as edited.
+    resolving: Option<Subscription>,
+    _subscriptions: [Subscription; 6],
 }
 
 impl ProjectView {
@@ -287,6 +293,9 @@ impl ProjectView {
         let definition = cx.subscribe(&editor, |this, _, OpenDefinition(key), cx| {
             this.select(key.clone(), None, cx)
         });
+        let conflicts = cx.subscribe(&editor, |this, _, ConflictsPassed(step), cx| {
+            this.leave_conflicts(*step, cx)
+        });
         background_fetch::fetch(&projects, &worktree, cx);
         // Git may have changed while another app had focus, and the remotes while Tarkka was
         // away.
@@ -322,7 +331,16 @@ impl ProjectView {
             message,
             editor,
             focus_handle: cx.focus_handle(),
-            _subscriptions: [subscription, editing, definition, refocused, finished],
+            entering_conflicts: None,
+            resolving: None,
+            _subscriptions: [
+                subscription,
+                editing,
+                definition,
+                conflicts,
+                refocused,
+                finished,
+            ],
         };
         view.select_first(cx);
         view
@@ -521,8 +539,11 @@ impl ProjectView {
         if key.source == Source::Uncommitted {
             self.files_panel.follow(&key.path, self.scope(), cx);
         }
+        self.entering_conflicts
+            .take_if(|(entering, _)| *entering != key);
         self.selected = Some(key);
         self.selected_symbol = symbol;
+        self.resolving = None;
         self.show_selected(cx);
         cx.notify();
     }
@@ -547,9 +568,15 @@ impl ProjectView {
         });
         let selected = self.selected.as_ref().and_then(|key| self.file(key, cx));
         let conflicted = selected.is_some_and(|file| file.is_conflicted());
+        let arrived = document.is_some()
+            && self.entering_conflicts.as_ref().map(|(key, _)| key) == self.selected.as_ref();
+        let entering = arrived.then(|| self.entering_conflicts.take()).flatten();
         self.editor.update(cx, |editor, cx| {
             editor.set_document(document, cx);
             editor.set_conflicted(conflicted, cx);
+            if let Some((_, step)) = entering {
+                editor.enter_conflicts(step, cx);
+            }
         });
     }
 
@@ -908,7 +935,8 @@ impl ProjectView {
         .detach();
     }
 
-    /// Says how many conflicts the merge stopped on, and offers Git's message to commit it with.
+    /// Says how many conflicted files the merge stopped on, and offers Git's message to commit it
+    /// with.
     pub(crate) fn merge_stopped(&mut self, cx: &mut Context<Self>) {
         let changes = self.changes(cx);
         let Some(merging) = changes.merging().cloned() else {
@@ -920,10 +948,10 @@ impl ProjectView {
                 severity: Severity::Warning,
                 origin: Origin::Git,
                 title: match conflicts {
-                    1 => "Merge stopped on 1 conflict".into(),
-                    conflicts => format!("Merge stopped on {conflicts} conflicts").into(),
+                    1 => "Merge stopped on 1 conflicted file".into(),
+                    conflicts => format!("Merge stopped on {conflicts} conflicted files").into(),
                 },
-                detail: Some("Fix the conflicted files, then commit".into()),
+                detail: Some("Settle each file's conflicts, then commit".into()),
             },
             cx,
         );

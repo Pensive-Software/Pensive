@@ -30,6 +30,7 @@ use model::{Document, DocumentEvent, LinesStamp, Rope, SyntaxViewport};
 use settings::Scope;
 use theme::WindowTheme;
 
+pub use conflicts::{ConflictStep, ConflictsPassed, NextConflict, PreviousConflict};
 pub use definition::OpenDefinition;
 pub(crate) use keys::bind_keys;
 use keys::*;
@@ -61,7 +62,7 @@ pub struct Editor {
     revealed: Vec<Range<usize>>,
     /// Whether Git has the file as conflicted. Marker lines in any other file are text of its own.
     conflicted: bool,
-    /// The conflicts that show as their sides: a conflicted file's, outside Plain mode.
+    /// A conflicted file's conflicts, which show as their sides outside Plain mode.
     conflicts: Conflicts,
     rows: Vec<Row>,
     /// A syntax completion leaves it unchanged, so it only repaints the rows.
