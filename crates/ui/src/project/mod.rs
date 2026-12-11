@@ -1375,7 +1375,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_file_opened_from_the_files_panel_shows_whole(cx: &mut TestAppContext) {
+    async fn a_file_opened_from_the_files_panel_shows_plain(cx: &mut TestAppContext) {
         let (view, _, _, cx) = project_window(cx).await;
         open_from_files(&view, cx);
         view.read_with(cx, |view, cx| {
@@ -1385,7 +1385,7 @@ mod tests {
                 Path::new(fixtures::LANGUAGE_SAMPLE)
             );
         });
-        assert_eq!(editor_mode(&view, cx), Mode::File);
+        assert_eq!(editor_mode(&view, cx), Mode::Plain);
     }
 
     #[gpui::test]
@@ -1404,15 +1404,15 @@ mod tests {
     async fn each_panel_keeps_the_mode_picked_in_it(cx: &mut TestAppContext) {
         let (view, _, _, cx) = project_window(cx).await;
         open_from_files(&view, cx);
-        view.update(cx, |view, cx| view.set_editor_mode(Mode::Plain, cx));
+        view.update(cx, |view, cx| view.set_editor_mode(Mode::File, cx));
         view.update(cx, |view, cx| view.show_panel(Panel::Changes, cx));
         assert_eq!(editor_mode(&view, cx), Mode::Changes);
 
-        view.update(cx, |view, cx| view.set_editor_mode(Mode::File, cx));
+        view.update(cx, |view, cx| view.set_editor_mode(Mode::Plain, cx));
         view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
-        assert_eq!(editor_mode(&view, cx), Mode::Plain);
-        view.update(cx, |view, cx| view.show_panel(Panel::Changes, cx));
         assert_eq!(editor_mode(&view, cx), Mode::File);
+        view.update(cx, |view, cx| view.show_panel(Panel::Changes, cx));
+        assert_eq!(editor_mode(&view, cx), Mode::Plain);
     }
 
     #[gpui::test]
