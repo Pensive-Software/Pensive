@@ -48,7 +48,7 @@ pub(super) struct FilesPanel {
     pub new_file: Option<NewFileRow>,
     /// The right-click menu, open or not.
     pub menu: Popover<TreeMenu>,
-    /// How the editor shows files while this panel is shown: whole, until another mode is picked
+    /// How the editor shows files while this panel is shown: plain, until another mode is picked
     /// here.
     pub editor_mode: Mode,
     /// Draws the panel again as the filter is typed in.
@@ -70,7 +70,7 @@ impl FilesPanel {
             tree: FileTree::default(),
             new_file: None,
             menu: Popover::default(),
-            editor_mode: Mode::File,
+            editor_mode: Mode::Plain,
         }
     }
 

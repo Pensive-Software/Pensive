@@ -9,7 +9,7 @@ use model::Changes;
 use super::{Action, Keyword};
 use crate::{
     project::{Control, DiscardVerb},
-    root::{OpenFolder, OpenSettings, SwitchBranch},
+    root::{GoToLine, OpenFolder, OpenSettings, SwitchBranch},
     shortcut::shortcut_in,
 };
 
@@ -149,6 +149,16 @@ pub(crate) fn commands(
             (
                 Listed::Tab,
                 command(
+                    IconName::CornerDownRight,
+                    "Go to line…",
+                    Some(&GoToLine),
+                    "Editor",
+                    Action::Narrow(Keyword::Line),
+                ),
+            ),
+            (
+                Listed::Tab,
+                command(
                     IconName::Archive,
                     "Stash changes",
                     None,
@@ -170,7 +180,7 @@ pub(crate) fn commands(
                 Listed::Tab,
                 command(
                     IconName::FolderGit2,
-                    "New worktree…",
+                    "Worktrees…",
                     None,
                     "Git",
                     Action::Narrow(Keyword::Worktree),

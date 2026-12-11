@@ -1,4 +1,4 @@
-//! Where New worktree puts each project's worktrees, picked for the project in Settings.
+//! Where each project's new worktrees go, picked for the project in Settings.
 
 use std::path::PathBuf;
 
@@ -12,7 +12,7 @@ use super::base_branch::project_of;
 static WORKTREE_FOLDER: Setting<Option<Folder>> = Setting {
     key: "worktree_folder",
     name: "Worktree folder",
-    description: "Where New worktree puts this project's worktrees",
+    description: "Where this project's new worktrees go",
     default: None,
     control: Control::Folder {
         pick: Folder::picked,

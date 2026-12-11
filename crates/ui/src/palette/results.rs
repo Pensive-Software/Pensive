@@ -7,14 +7,14 @@ use std::{
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
-use model::{Changes, Checkout, Desktop, ProjectId, Projects, Work};
+use model::{Changes, Checkout, Desktop, Document, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState};
 
 use super::{
     Action, Confirm, ConfirmSecondary, CreateBranch, Keyword, NewRepository, Tab,
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
-    merges,
+    lines, merges,
     options::days_label,
     worktrees,
 };
@@ -30,6 +30,8 @@ pub(crate) struct Query<'a> {
     pub shown: Option<(ProjectId, &'a Path)>,
     /// The uncommitted file the window shows.
     pub open_file: Option<&'a Path>,
+    /// The file this window's editor shows.
+    pub file: Option<&'a Document>,
     /// The folder the current project's new worktrees go in, when one is picked.
     pub worktree_parent: Option<&'a Path>,
     /// For paths, written from the home folder.
@@ -145,6 +147,7 @@ pub(crate) fn results(query: &Query) -> Results {
             },
         },
         (Some(Keyword::New), _) => new_repository(query),
+        (Some(Keyword::Line), _) => lines::results(query),
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -182,7 +185,15 @@ pub(crate) fn results(query: &Query) -> Results {
     }
 }
 
-fn one_section(label: &str, items: Vec<Item>) -> Results {
+/// No rows, and what to say in their place.
+pub(super) fn empty(title: &str, detail: impl Into<SharedString>) -> Results {
+    Results {
+        empty: Some((title.to_string().into(), detail.into())),
+        sections: Vec::new(),
+    }
+}
+
+pub(super) fn one_section(label: &str, items: Vec<Item>) -> Results {
     Results {
         empty: None,
         sections: section(label, items).into_iter().collect(),
@@ -517,10 +528,6 @@ fn new_repository(query: &Query) -> Results {
         Some(folder) => format!("in {}/{name}", folder.shown),
         None => "in a folder you pick".into(),
     };
-    let empty = |title: &str, detail: String| Results {
-        empty: Some((title.to_string().into(), detail.into())),
-        sections: Vec::new(),
-    };
     if name.is_empty() {
         let detail = match query.projects_folder {
             Some(folder) => format!("Tarkka makes a folder with that name in {}", folder.shown),
@@ -538,7 +545,7 @@ fn new_repository(query: &Query) -> Results {
     if !plain || name.contains(['/', '\\', ':']) {
         return empty(
             "That can't be a folder's name",
-            "A name can't be . or .., or have /, \\ or : in it".into(),
+            "A name can't be . or .., or have /, \\ or : in it",
         );
     }
     let request = |into: Option<PathBuf>| {
@@ -696,6 +703,7 @@ mod tests {
             open_file: None,
             projects,
             shown: Some((TARKKA, Path::new(fixtures::TARKKA_ROOT))),
+            file: None,
             worktree_parent: None,
             desktop: Box::leak(Box::default()),
             tab,
@@ -707,6 +715,15 @@ mod tests {
             keymap: Box::leak(Box::default()),
             projects_folder: None,
         }
+    }
+
+    #[test]
+    fn line_lists_nothing_while_no_file_is_open() {
+        let projects = fixtures::projects();
+        let results = results(&query(&projects, Tab::All, Some(&Keyword::Line), "12"));
+        assert!(results.sections.is_empty());
+        let (title, _) = results.empty.unwrap();
+        assert_eq!(title, "No file is open");
     }
 
     #[test]
@@ -875,12 +892,15 @@ mod tests {
         assert_eq!(create, Some((TARKKA, "fix".into())));
     }
 
-    /// Each row's action under the `worktree:` keyword, with `text` typed.
+    /// What each row that adds a worktree does under the `worktree:` keyword, with `text` typed.
     fn worktree_actions(text: &str) -> Vec<Action> {
         let projects = fixtures::projects();
         let keyword = Keyword::Worktree;
         let results = results(&query(&projects, Tab::All, Some(&keyword), text));
-        results.into_items().map(|item| item.action).collect()
+        let actions = results.into_items().map(|item| item.action);
+        actions
+            .filter(|action| matches!(action, Action::AddWorktree { .. }))
+            .collect()
     }
 
     fn add_worktree(folder: &str, checkout: Checkout) -> Action {
@@ -1116,16 +1136,54 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_checked_out_elsewhere_says_where() {
+    fn a_branch_checked_out_elsewhere_lists_its_worktree() {
         let projects = fixtures::projects();
         let keyword = Keyword::Worktree;
         let typed = query(&projects, Tab::All, Some(&keyword), "feat/palette-scopes");
-        let results = results(&typed);
-        assert!(results.sections.is_empty());
-        let (title, _) = results.empty.unwrap();
+        let actions: Vec<_> = results(&typed)
+            .into_items()
+            .map(|item| item.action)
+            .collect();
+        let worktree = Action::Open {
+            project: TARKKA,
+            worktree: Some("~/Projects/tarkka-wt/palette-scopes".into()),
+            new_window: false,
+        };
+        assert_eq!(actions, [worktree]);
+    }
+
+    #[test]
+    fn the_worktree_list_starts_with_the_one_shown_then_the_newest_change() {
+        let projects = fixtures::leftover_projects();
+        let keyword = Keyword::Worktree;
+        let harbor = Query {
+            shown: Some((HARBOR, Path::new("~/code/harbor-wt/retry-backoff"))),
+            ..query(&projects, Tab::All, Some(&keyword), "")
+        };
+        let results = results(&harbor);
         assert_eq!(
-            title,
-            "feat/palette-scopes is checked out at ~/Projects/tarkka-wt/palette-scopes"
+            results.sections[0].aside.as_deref(),
+            Some("Compared with master")
+        );
+        let folders: Vec<_> = results
+            .into_items()
+            .filter_map(|item| match item.action {
+                Action::Open { worktree, .. } => Some(worktree),
+                _ => None,
+            })
+            .collect();
+        let linked = |folder: &str| Some(PathBuf::from("~/code/harbor-wt").join(folder));
+        assert_eq!(
+            folders,
+            [
+                linked("retry-backoff"),
+                // The main worktree, changed 26 minutes ago.
+                None,
+                linked("settings-search"),
+                linked("tooltip-clip"),
+                linked("keymap-export"),
+                linked("bisect-1.8"),
+            ]
         );
     }
 
