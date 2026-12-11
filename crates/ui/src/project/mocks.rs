@@ -180,6 +180,51 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 cx,
             )
         }),
+        mock_window::mock("project", "file_menu", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    let at = at(window, 150., 142.);
+                    let path = "crates/components/src/palette.rs";
+                    view.show_changes_menu(Some(path), at, Some(0), window, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "file_menu_on_new_file", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    let at = at(window, 150., 172.);
+                    let path = "crates/components/src/palette/row.rs";
+                    view.show_changes_menu(Some(path), at, None, window, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "more_menu", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    let at = at(window, 232., 110.);
+                    view.show_changes_menu(None, at, Some(1), window, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "discarded", |window, cx| {
+            discarded(|file| file.name() == "palette.rs", window, cx)
+        }),
+        mock_window::mock("project", "deleted", |window, cx| {
+            discarded(|file| file.name() == "row.rs", window, cx)
+        }),
+        mock_window::mock("project", "all_discarded", |window, cx| {
+            discarded(|_| true, window, cx)
+        }),
+        mock_window::fixed("project", "discarded_dense", |window, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            discarded(|file| file.name() == "palette.rs", window, cx)
+        }),
         mock_window::mock("project", "tree_layout", |window, cx| {
             framed(
                 |view, _, cx| view.set_layout(FileLayout::Tree, cx),
@@ -399,6 +444,11 @@ fn stashed(
     cx: &mut App,
 ) -> AnyView {
     framed_on(fixtures::stashed_projects(uncommitted), setup, window, cx)
+}
+
+/// [`framed`] with what `files` picks of tarkka's uncommitted files just discarded.
+fn discarded(files: fn(&FileChange) -> bool, window: &mut Window, cx: &mut App) -> AnyView {
+    framed_on(fixtures::discarded_projects(files), untouched, window, cx)
 }
 
 /// [`framed`] on `projects`, a variation on the samples.

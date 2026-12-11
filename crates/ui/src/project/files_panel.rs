@@ -300,7 +300,7 @@ impl ProjectView {
                     .child({
                         // The menu stays where it opened, so it closes once its row moves.
                         let glide = &self.files_panel.tree.glide;
-                        glide.wheel_layer_then(cx, popover::close_on_scroll(cx))
+                        glide.wheel_layer_then(cx, popover::close_on_scroll::<TreeMenu, _>(cx))
                     })
                     // A row takes its own right click, so this is the space under the rows.
                     .on_mouse_down(
@@ -510,7 +510,7 @@ impl ProjectView {
     }
 
     /// The selected file's path, unless it's a commit's, which the tree doesn't list.
-    pub(super) fn selected_uncommitted(&self) -> Option<&Path> {
+    pub(crate) fn selected_uncommitted(&self) -> Option<&Path> {
         self.selected
             .as_ref()
             .filter(|key| key.source == Source::Uncommitted)

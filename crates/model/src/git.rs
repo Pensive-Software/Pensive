@@ -179,6 +179,20 @@ pub trait GitBackend: Send + Sync + Debug {
 
     /// Deletes the stash at `sha` without bringing it back.
     fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()>;
+
+    /// Sets aside the uncommitted changes to the files at `paths`, staged and unstaged, as a
+    /// stash with `message`, and returns its sha, so [`Self::restore_stash`] can undo it. Each
+    /// file is left as the last commit has it, which deletes one no commit has. A renamed file
+    /// needs the path it came from too. Fails when none of them has a change, while a conflict
+    /// is left to resolve, and when one of them is a deletion that's staged, which Git's stash
+    /// can't set aside on its own: unstage it first, and stage it again once it's back.
+    fn discard(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        paths: &[PathBuf],
+        message: &str,
+    ) -> Result<String>;
 }
 
 /// Whether Git may ask for a password, in a window a credential helper or SSH opens. Git never

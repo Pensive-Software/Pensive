@@ -150,23 +150,4 @@ impl ProjectView {
             )
             .into_any_element()
     }
-
-    /// The Stash button on the Uncommitted row while there's something to stash, which shows
-    /// the palette's notices about stashing too.
-    pub(super) fn stash_button(
-        &self,
-        offered: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        // It stays while its outcome shows, though the files are gone by then.
-        let shown = offered || self.notice.on(Control::Stash).is_some();
-        shown.then(|| {
-            let button = components::IconButton::new("stash", IconName::Archive)
-                .tooltip("Stash changes")
-                .busy(self.is_running(Control::Stash, cx))
-                .outcome(self.notice.tone(Control::Stash))
-                .on_click(view_callback(cx, |this: &mut Self, _, cx| this.stash(cx)));
-            self.with_notice(Control::Stash, button, cx)
-        })
-    }
 }

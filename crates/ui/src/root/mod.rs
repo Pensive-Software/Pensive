@@ -331,10 +331,15 @@ impl Tarkka {
         let tab = tab.unwrap_or_else(|| OPEN_ON.get(window, cx));
         let shown = self.shown_worktree(cx);
         let shown = shown.map(|(project, worktree)| (project, worktree.to_path_buf()));
+        let open_file = self.project_view().and_then(|view| {
+            let open = view.read(cx).selected_uncommitted();
+            open.map(Path::to_path_buf)
+        });
         let editor = self.project_view();
         let editor = editor.map(|view| view.read(cx).editor().downgrade());
         self.palette.update(cx, |palette, cx| {
-            palette.reset(shown, editor, tab, overlay, cx)
+            palette.reset(shown, editor, tab, overlay, cx);
+            palette.set_open_file(open_file);
         });
         window.focus(&self.palette.focus_handle(cx), cx);
         cx.notify();
@@ -678,6 +683,13 @@ impl Tarkka {
             PaletteEvent::Stashed(verb, ref sha) => {
                 let sha = sha.clone();
                 self.close_palette_for(window, cx, |view, _, cx| view.use_stash(verb, sha, cx))
+            }
+            PaletteEvent::Discard(ref path) => {
+                let path = path.clone();
+                self.close_palette_for(window, cx, |view, _, cx| match path {
+                    Some(path) => view.discard(vec![path], cx),
+                    None => view.discard_all(cx),
+                })
             }
             PaletteEvent::Delete(ref deletion, loss) => {
                 self.delete(deletion.clone(), loss, window, cx)
@@ -1084,9 +1096,7 @@ impl Focusable for Tarkka {
     }
 }
 
-impl PopoverHost for Tarkka {
-    type Key = ();
-
+impl PopoverHost<()> for Tarkka {
     fn popover(&mut self) -> &mut Popover<()> {
         &mut self.run_menu
     }

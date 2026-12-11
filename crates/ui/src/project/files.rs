@@ -150,12 +150,23 @@ impl ProjectView {
             ring
         };
         let selected = self.selected.as_ref() == Some(&key) && self.selected_symbol.is_none();
+        let uncommitted = key.source == Source::Uncommitted;
+        let menu_open = uncommitted && self.file_menu_on(&key.path);
         let row = ListRow::new(element_id("file", &key), file.name())
             .depth(depth)
             .leading(ring)
             .trailing(DiffStat::new(file.added, file.removed))
             .selected(selected)
-            .hovered(self.hovered.as_ref() == Some(&key))
+            .hovered(menu_open || self.hovered.as_ref() == Some(&key))
+            .when(uncommitted, |row| {
+                let path = key.path.clone();
+                row.on_secondary_click(view_callback_with(
+                    cx,
+                    move |this: &mut Self, position, window, cx| {
+                        this.open_file_menu(path.clone(), position, window, cx)
+                    },
+                ))
+            })
             .on_click(view_callback_with(cx, {
                 let key = key.clone();
                 move |this: &mut Self, _: usize, _: &mut Window, cx: &mut Context<Self>| {

@@ -178,8 +178,11 @@ impl Projects {
         &mut self,
         worktree: &Path,
         ticket: Ticket<ChangesRead>,
-        read: Load<Changes>,
+        mut read: Load<Changes>,
     ) -> bool {
+        if let Load::Ready(changes) = &mut read {
+            self.hide_discarded(changes);
+        }
         self.worktrees
             .get_mut(worktree)
             .is_some_and(|state| state.finish_read(ticket, read))

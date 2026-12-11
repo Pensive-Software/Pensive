@@ -268,6 +268,16 @@ impl GitBackend for GitCli {
     fn drop_stash(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()> {
         stash::drop_stash(&self.writing(worktree, trust)?, sha)
     }
+
+    fn discard(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        paths: &[PathBuf],
+        message: &str,
+    ) -> Result<String> {
+        stash::stash_paths(&self.writing(worktree, trust)?, paths, message)
+    }
 }
 
 fn worktrees(git: &Runner<'_>, listed: Vec<ListedWorktree>) -> Result<Vec<Worktree>> {

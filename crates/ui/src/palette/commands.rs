@@ -1,12 +1,14 @@
 //! Tarkka's own commands, as the palette lists them.
 
+use std::path::Path;
+
 use components::IconName;
 use gpui::{Keymap, SharedString};
 use model::Changes;
 
 use super::{Action, Keyword};
 use crate::{
-    project::Control,
+    project::{Control, DiscardVerb},
     root::{GoToLine, OpenFolder, OpenSettings, SwitchBranch},
     shortcut::shortcut_in,
 };
@@ -36,9 +38,11 @@ pub(crate) enum Listed {
 /// The commands available with this project open, or on the landing screen without one. Most
 /// answer with a notice until their feature lands. Git's commands are listed when the worktree's
 /// `changes` allow them, or before they're read. While merging, Merge gives way to Abort.
+/// Discard is offered for `open_file`, the uncommitted file the window shows, and for every file.
 pub(crate) fn commands(
     current_branch: Option<&SharedString>,
     changes: Option<&Changes>,
+    open_file: Option<&Path>,
     keymap: &Keymap,
 ) -> Vec<(Listed, Command)> {
     let command = |icon, name: &str, keys: Option<&dyn gpui::Action>, group, action| Command {
@@ -164,6 +168,28 @@ pub(crate) fn commands(
             ),
         ]);
     }
+    let open_file = open_file.and_then(|path| changes?.file(path));
+    if let Some(file) = open_file {
+        let verb = DiscardVerb::of(file);
+        let discard = Action::Discard(file.path.clone());
+        let name = verb.command(&file.name());
+        commands.push((
+            Listed::Tab,
+            command(verb.icon(), &name, None, "Git", discard),
+        ));
+    }
+    if changes.is_some_and(|changes| !changes.uncommitted.is_empty()) {
+        commands.push((
+            Listed::Tab,
+            command(
+                IconName::RotateCcw,
+                "Discard all changes",
+                None,
+                "Git",
+                Action::DiscardAll,
+            ),
+        ));
+    }
     // Abort takes Merge's place, and a merge can be left to finish on a detached head too.
     if changes.is_some_and(|changes| changes.merging().is_some()) {
         let abort = command(
@@ -234,7 +260,7 @@ pub(crate) fn commands(
     commands.retain(|(_, command)| match command.action {
         Action::Narrow(Keyword::Branch) => allows(Changes::can_switch),
         Action::Narrow(Keyword::Merge) | Action::Sync(Control::Pull) => allows(Changes::can_merge),
-        Action::Stash => allows(Changes::offers_stash),
+        Action::Stash | Action::Discard(_) | Action::DiscardAll => allows(Changes::offers_stash),
         Action::Narrow(Keyword::Stash) => allows(Changes::can_apply_stash),
         _ => true,
     });
@@ -252,7 +278,7 @@ mod tests {
         crate::test_support::init(cx);
         let keymap = cx.update(|cx| cx.key_bindings());
         let keymap = keymap.borrow();
-        let commands = commands(Some(&"main".into()), None, &keymap);
+        let commands = commands(Some(&"main".into()), None, None, &keymap);
         let kbd = |name: &str| {
             let (_, command) = commands.iter().find(|(_, it)| it.name == name).unwrap();
             command.kbd.clone()
@@ -281,7 +307,8 @@ mod tests {
         let keymap = cx.update(|cx| cx.key_bindings());
         let keymap = keymap.borrow();
         let listed = |changes: &Changes| -> Vec<SharedString> {
-            let commands = commands(Some(&"main".into()), Some(changes), &keymap);
+            let open = changes.uncommitted.first().map(|file| file.path.as_path());
+            let commands = commands(Some(&"main".into()), Some(changes), open, &keymap);
             commands.into_iter().map(|(_, it)| it.name).collect()
         };
         let refused = [
@@ -290,6 +317,8 @@ mod tests {
             "Pull",
             "Restore stash…",
             "Stash changes",
+            "Discard changes to palette.rs",
+            "Discard all changes",
         ];
         let settled = listed(&model::fixtures::changes());
         let merging = listed(&harbor());

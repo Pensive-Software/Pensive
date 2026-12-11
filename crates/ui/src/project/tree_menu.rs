@@ -38,9 +38,7 @@ impl TreeMenu {
     }
 }
 
-impl PopoverHost for ProjectView {
-    type Key = TreeMenu;
-
+impl PopoverHost<TreeMenu> for ProjectView {
     fn popover(&mut self) -> &mut Popover<TreeMenu> {
         &mut self.files_panel.menu
     }
@@ -77,7 +75,7 @@ impl ProjectView {
         }) else {
             return;
         };
-        self.close_popover(window, cx);
+        PopoverHost::<TreeMenu>::close_popover(self, window, cx);
         match item {
             (Item::NewFile, _, folder) => self.new_file_in(folder, window, cx),
             (Item::CopyPath, path, _) => {
@@ -98,8 +96,10 @@ impl ProjectView {
             .position(menu.position)
             .opened(opened)
             .on_pick(view_callback_with(cx, Self::pick))
-            .on_close(popover::dismiss(cx));
-        let menu = div().on_action(popover::close_on_escape(cx)).child(menu);
+            .on_close(popover::dismiss::<TreeMenu, _>(cx));
+        let menu = div()
+            .on_action(popover::close_on_escape::<TreeMenu, _>(cx))
+            .child(menu);
         Some(menu.into_any_element())
     }
 

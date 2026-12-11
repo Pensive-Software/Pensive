@@ -1,11 +1,14 @@
 //! The set-up, windows and input that ui's tests share.
 
-use std::time::Duration;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{AppContext, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext};
-use model::fixtures;
+use model::{
+    Projects,
+    fixtures::{self, FakeGit},
+};
 
-use crate::root::Tarkka;
+use crate::{project::ProjectView, root::Tarkka};
 
 /// The theme, keys and settings, set up as the app sets them up.
 pub(crate) fn init(cx: &mut TestAppContext) {
@@ -67,4 +70,25 @@ pub(crate) fn word(key: &str) -> String {
         "ctrl"
     };
     format!("{modifier}-{key}")
+}
+
+/// A window on the view of the sample worktree at `root`, in a repository that's trusted, so
+/// the view can change it.
+pub(crate) async fn project_window(
+    root: PathBuf,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<ProjectView>,
+    Entity<Projects>,
+    &mut VisualTestContext,
+) {
+    init(cx);
+    let projects = cx.new(|_| fixtures::trusting(Arc::new(FakeGit::default())));
+    let open = projects.update(cx, |projects, cx| projects.open(root.clone(), cx));
+    let project = open.await.unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ProjectView::new(projects.clone(), project, root, window, cx)
+    });
+    cx.run_until_parked();
+    (view, projects, cx)
 }

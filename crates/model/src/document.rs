@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use futures::channel::oneshot;
 use gpui::{Context, EventEmitter, Task};
 use language::{Comment, Registry, Selection};
 use text::{Rope, SourceId, SourceStamp, TextChange, TextEdit, TextSnapshot};
@@ -459,6 +460,22 @@ impl Document {
             },
             cx,
         );
+    }
+
+    /// [`Self::save`], then whether every edit is on disk once that's done. It isn't when the
+    /// file changed on disk, the write failed, or more was typed meanwhile.
+    pub fn saved(&mut self, cx: &mut Context<Self>) -> Task<bool> {
+        self.save(cx);
+        let (done, saved) = oneshot::channel();
+        self.saves.push(
+            async move |this, cx| {
+                let clean = this.read_with(cx, |this, _| !this.is_dirty());
+                done.send(clean.unwrap_or(false)).ok();
+            },
+            cx,
+        );
+        cx.background_executor()
+            .spawn(async move { saved.await.unwrap_or(false) })
     }
 
     /// Starts writing the text, unless it's saved or the file changed on disk. Returns the

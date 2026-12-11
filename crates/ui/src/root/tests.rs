@@ -799,7 +799,7 @@ fn the_mock_browser_opens_a_mock_and_puts_the_app_back(cx: &mut TestAppContext) 
     browser.update(cx, |browser, cx| browser.select_subject("project", cx));
     // The last project mock is the Dense one, which changes the density for the whole app.
     // Right stops at the last mock, however many there are.
-    cx.simulate_keystrokes(&["right"; 40].join(" "));
+    cx.simulate_keystrokes(&["right"; 80].join(" "));
     cx.simulate_keystrokes("enter");
     assert_eq!(mocks(cx), Some(true));
     assert_ne!(row_height(cx), calm);
@@ -1073,7 +1073,7 @@ fn a_conflict_hides_what_git_would_refuse(cx: &mut TestAppContext) {
     assert_eq!(shown(conflicted, cx), [false; 3]);
 }
 
-fn menu_open<V: PopoverHost>(view: &Entity<V>, cx: &mut VisualTestContext) -> bool {
+fn menu_open<K: 'static, V: PopoverHost<K>>(view: &Entity<V>, cx: &mut VisualTestContext) -> bool {
     view.update(cx, |view, _| view.popover().key().is_some())
 }
 

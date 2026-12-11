@@ -90,6 +90,11 @@ impl FileChange {
         self.index.or(self.worktree).unwrap_or(FileStatus::Modified)
     }
 
+    /// Whether no commit has it, so discarding its changes deletes it.
+    pub fn is_new(&self) -> bool {
+        matches!(self.status(), FileStatus::Added | FileStatus::Untracked)
+    }
+
     /// Whether it has a conflict left to resolve.
     pub fn is_conflicted(&self) -> bool {
         self.status() == FileStatus::Conflicted

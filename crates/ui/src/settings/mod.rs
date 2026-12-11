@@ -647,9 +647,7 @@ impl SettingsView {
     }
 }
 
-impl PopoverHost for SettingsView {
-    type Key = &'static str;
-
+impl PopoverHost<&'static str> for SettingsView {
     fn popover(&mut self) -> &mut Popover<&'static str> {
         &mut self.menus
     }
