@@ -3,6 +3,7 @@
 
 mod definition;
 mod display_line;
+mod find;
 mod hover;
 mod input;
 mod keys;
@@ -22,7 +23,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Subscription, Task, Window, px,
 };
 use hover::{HOVER_DELAY, HoverState};
-use model::{Document, LinesStamp, Rope, SyntaxViewport};
+use model::{Document, DocumentEvent, LinesStamp, Rope, SyntaxViewport};
 use settings::Scope;
 use theme::WindowTheme;
 
@@ -71,6 +72,8 @@ pub struct Editor {
     /// Whether the next frame scrolls to show the cursor.
     autoscroll: bool,
     layouts: Layouts,
+    /// The find field, while it's open.
+    find: Option<find::Find>,
     /// What the pointer rests on, for the hover card.
     hover: Option<HoverState>,
     /// The word under the pointer while Ctrl is held, which a click goes to the definition of.
@@ -81,7 +84,7 @@ pub struct Editor {
     /// The settings it reads, its project's.
     scope: Scope,
     focus_handle: FocusHandle,
-    _document: Option<Subscription>,
+    _document: Option<[Subscription; 2]>,
     _release: Subscription,
     _blur: [Subscription; 2],
 }
@@ -111,6 +114,7 @@ impl Editor {
             scroll_x: Pixels::ZERO,
             autoscroll: false,
             layouts: Layouts::default(),
+            find: None,
             hover: None,
             link: None,
             definition: None,
@@ -137,7 +141,7 @@ impl Editor {
         self.release_syntax_viewport(cx);
         self.clear_hover(cx);
         self._document = document.as_ref().map(|document| {
-            cx.observe(document, |this, _, cx| {
+            let observed = cx.observe(document, |this, _, cx| {
                 this.clamp_selection(cx);
                 this.follow_text_under_hover(cx);
                 if this.rows_from != this.lines_stamp(cx) {
@@ -145,7 +149,13 @@ impl Editor {
                 } else {
                     cx.notify();
                 }
-            })
+            });
+            let edited = cx.subscribe(document, |this, _, event, cx| {
+                if matches!(event, DocumentEvent::Changed(_)) {
+                    this.search(cx);
+                }
+            });
+            [observed, edited]
         });
         let first_change = document.as_ref().map_or(0, |document| {
             let document = document.read(cx);
@@ -173,6 +183,7 @@ impl Editor {
         self.rows_from = None;
         self.scroll.stop();
         self.list.reset(0);
+        self.search(cx);
         self.reveal_cursor(cx);
     }
 
@@ -648,7 +659,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::secondary;
+    use crate::test_support::{secondary, word};
 
     const PATH: &str = "crates/theme/src/colors.rs";
 
@@ -816,6 +827,69 @@ mod tests {
 
         editor.update_in(cx, |editor, window, cx| editor.undo(&Undo, window, cx));
         assert_eq!(text(&editor, cx), "// fn main() {\n//     run();\n}");
+    }
+
+    fn selected(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Range<usize> {
+        editor.read_with(cx, |editor, _| editor.selection.range.clone())
+    }
+
+    #[gpui::test]
+    async fn ctrl_f_selects_matches_as_the_query_is_typed_and_enter_steps_on(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, _, cx) = editor(cx).await;
+        let original = "one two\nONE\none two";
+        retype(original, cx);
+        cx.simulate_keystrokes(&secondary("home"));
+        cx.simulate_keystrokes(&secondary("f"));
+        cx.simulate_input("one");
+        assert_eq!(selected(&editor, cx), 0..3);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            selected(&editor, cx),
+            8..11,
+            "a query in small letters finds ONE"
+        );
+        cx.simulate_keystrokes("enter enter");
+        assert_eq!(
+            selected(&editor, cx),
+            0..3,
+            "the last match steps on to the first"
+        );
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(selected(&editor, cx), 12..15);
+        // Tab and typing stay in the field.
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text(&editor, cx), original);
+
+        cx.simulate_keystrokes("escape");
+        editor.update_in(cx, |editor, window, _| {
+            assert!(editor.find.is_none());
+            assert!(editor.focus_handle.is_focused(window));
+        });
+        // The match is still selected, so typing replaces it.
+        cx.simulate_input("1");
+        assert_eq!(text(&editor, cx), "one two\nONE\n1 two");
+    }
+
+    #[gpui::test]
+    async fn ctrl_f_searches_for_the_selected_text_and_follows_edits(cx: &mut TestAppContext) {
+        let (editor, _, cx) = editor(cx).await;
+        retype("beta alpha\nbeta", cx);
+        cx.simulate_keystrokes(&secondary("home"));
+        cx.simulate_keystrokes(&word("shift-right"));
+        cx.simulate_keystrokes(&secondary("f"));
+        // The selection is the first match, and Enter goes to the second.
+        assert_eq!(selected(&editor, cx), 0..4);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selected(&editor, cx), 11..15);
+
+        // Text typed into the file adds a match and moves the ones after it.
+        editor.update(cx, |editor, cx| editor.insert(Some(0..0), "beta ", cx));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selected(&editor, cx), 5..9);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selected(&editor, cx), 16..20);
     }
 
     #[gpui::test]

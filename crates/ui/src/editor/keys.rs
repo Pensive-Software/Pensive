@@ -23,10 +23,16 @@ actions!(
         Undo,
         Redo,
         Save,
+        OpenFind,
+        FindNext,
+        FindPrevious,
+        CloseFind,
     ]
 );
 
 pub(super) const CONTEXT: &str = "Editor";
+/// The find field's, which isn't inside the editor's, so the editor's keys don't reach the text.
+pub(super) const FIND_CONTEXT: &str = "EditorFind";
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -45,6 +51,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-z", Undo, Some(CONTEXT), cx),
         key_binding("secondary-shift-z", Redo, Some(CONTEXT), cx),
         key_binding("secondary-s", Save, Some(CONTEXT), cx),
+        key_binding("secondary-f", OpenFind, Some(CONTEXT), cx),
+        key_binding("escape", CloseFind, Some(CONTEXT), cx),
+        key_binding("secondary-f", OpenFind, Some(FIND_CONTEXT), cx),
+        key_binding("enter", FindNext, Some(FIND_CONTEXT), cx),
+        key_binding("shift-enter", FindPrevious, Some(FIND_CONTEXT), cx),
+        key_binding("escape", CloseFind, Some(FIND_CONTEXT), cx),
     ]);
     if cfg!(target_os = "macos") {
         cx.bind_keys([
