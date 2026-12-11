@@ -1,6 +1,7 @@
 //! The command palette's view: the query, tab, keyword and selection, and what the keys do.
 
 mod commands;
+mod deletion;
 mod items;
 mod keyword;
 mod lines;
@@ -11,12 +12,15 @@ mod worktrees;
 
 use std::path::PathBuf;
 
-use components::{CommandPalette, IconButton, IconName, PaletteSection};
+use components::{
+    Button, ButtonStyle, CommandPalette, IconButton, IconName, KeyHint, PaletteEntry,
+    PaletteSection,
+};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString,
     Subscription, WeakEntity, Window, actions, div, prelude::*,
 };
-use model::{Checkout, Desktop, ProjectId, Projects};
+use model::{Checkout, Desktop, Loss, ProjectId, Projects};
 use serde::{Deserialize, Serialize};
 use settings::{AnySetting, ControlState, Scope, Settings};
 
@@ -33,6 +37,7 @@ use crate::{
     text_input::{Changed, TextInput},
     view_callback, view_callback_with,
 };
+pub use deletion::{Deletion, Target};
 pub use keyword::Keyword;
 pub(crate) use options::{CATEGORY, OPEN_ON, declare as declare_settings, scrim};
 use results::{Item, Query, Results, SettingRow, results};
@@ -47,6 +52,7 @@ actions!(
         Confirm,
         ConfirmSecondary,
         CreateBranch,
+        DeleteRow,
         Dismiss,
     ]
 );
@@ -62,8 +68,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("enter", Confirm, Some(CONTEXT), cx),
         key_binding("secondary-enter", ConfirmSecondary, Some(CONTEXT), cx),
         key_binding("secondary-n", CreateBranch, Some(CONTEXT), cx),
+        key_binding("shift-delete", DeleteRow, Some(CONTEXT), cx),
         key_binding("escape", Dismiss, Some(CONTEXT), cx),
     ]);
+    // As Finder moves a file to the Trash. Bound last, so it's the one the row names.
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([key_binding("cmd-backspace", DeleteRow, Some(CONTEXT), cx)]);
+    }
 }
 
 /// The three fixed tabs. Plugins add keywords, not tabs.
@@ -228,6 +239,9 @@ pub enum PaletteEvent {
     Stashed(StashVerb, SharedString),
     /// Closes the palette and clones a repository or makes a new one.
     MakeRepository(NewRepository),
+    /// Deletes a worktree or a branch, losing work only as the `Loss` accepts. The palette stays
+    /// open on the list.
+    Delete(Deletion, Loss),
     Dismiss,
 }
 
@@ -244,8 +258,10 @@ pub struct PaletteView {
     scroll: SmoothScroll,
     /// The menu of the setting dropdown that's open, by the setting's key.
     menus: Popover<&'static str>,
+    /// The deletion the selected row is asking about, until it's confirmed or the row is left.
+    asking: Option<Deletion>,
     overlay: bool,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<PaletteEvent> for PaletteView {}
@@ -253,9 +269,11 @@ impl EventEmitter<PaletteEvent> for PaletteView {}
 impl PaletteView {
     pub fn new(projects: Entity<Projects>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(TextInput::new);
-        let subscription = cx.subscribe(&input, |palette, _, _: &Changed, cx| {
+        let typed = cx.subscribe(&input, |palette, _, _: &Changed, cx| {
             palette.query_changed(cx)
         });
+        // A row goes once its worktree or branch does, while the palette stays open.
+        let read = cx.observe(&projects, |_, _, cx| cx.notify());
         let mut palette = Self {
             projects,
             shown: None,
@@ -266,8 +284,9 @@ impl PaletteView {
             selected: 0,
             scroll: SmoothScroll::new(),
             menus: Popover::default(),
+            asking: None,
             overlay: false,
-            _subscription: subscription,
+            _subscriptions: [typed, read],
         };
         palette.update_placeholder(cx);
         palette
@@ -288,14 +307,22 @@ impl PaletteView {
         self.tab = tab;
         self.keyword = None;
         self.selected = 0;
+        self.asking = None;
         self.overlay = overlay;
         self.input.update(cx, |input, cx| input.set_text("", cx));
         self.update_placeholder(cx);
     }
 
+    /// The worktree list says which branches are merged, so it counts what the base lacks.
     pub fn set_keyword(&mut self, keyword: Option<Keyword>, cx: &mut Context<Self>) {
+        if let (Some(Keyword::Worktree), Some((project, _))) = (&keyword, &self.shown) {
+            self.projects
+                .update(cx, |projects, cx| projects.read_unmerged(*project, cx))
+                .detach();
+        }
         self.keyword = keyword;
         self.selected = 0;
+        self.asking = None;
         self.update_placeholder(cx);
         cx.notify();
     }
@@ -319,6 +346,7 @@ impl PaletteView {
         self.tab = tab;
         self.keyword = None;
         self.selected = 0;
+        self.asking = None;
         self.update_placeholder(cx);
         cx.notify();
     }
@@ -334,6 +362,7 @@ impl PaletteView {
             self.set_query(rest, cx);
         }
         self.selected = 0;
+        self.asking = None;
         self.scroll.jump_to(Pixels::ZERO);
         cx.notify();
     }
@@ -411,13 +440,20 @@ impl PaletteView {
 
     /// Moves the selection by `step` rows, wrapping around, and scrolls it into view.
     fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
-        let results = self.results(cx);
-        let sizes: Vec<usize> = results.sections.iter().map(|s| s.items.len()).collect();
-        let count = sizes.iter().sum::<usize>() as isize;
+        let count = self.results(cx).into_items().count() as isize;
         if count == 0 {
             return;
         }
         self.selected = (self.selected as isize + step).rem_euclid(count) as usize;
+        self.asking = None;
+        self.reveal_selected(cx);
+        cx.notify();
+    }
+
+    /// Scrolls the selected row into view, as it was last drawn.
+    fn reveal_selected(&mut self, cx: &mut Context<Self>) {
+        let results = self.results(cx);
+        let sizes = results.sections.iter().map(|s| s.items.len());
         let shown = CommandPalette::reveal(
             self.scroll.handle(),
             results.empty.is_some(),
@@ -426,8 +462,8 @@ impl PaletteView {
         );
         if let Some(to) = shown {
             self.scroll.jump_to(to);
+            cx.notify();
         }
-        cx.notify();
     }
 
     fn next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -450,8 +486,27 @@ impl PaletteView {
         self.set_tab(tab, cx);
     }
 
+    /// Enter on a row that's asking deletes what it asked about.
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.activate(self.selected, false, cx);
+        match self.take_asked(cx) {
+            Some(deletion) => self.delete(deletion, cx),
+            None => self.activate(self.selected, false, cx),
+        }
+    }
+
+    /// Whether the selected row still asks what it asked. It doesn't once the list has changed
+    /// under it, as when another file is saved in its worktree: what it would discard is no
+    /// longer what it said.
+    fn asks(&self, cx: &App) -> bool {
+        let selected = self.item(self.selected, cx);
+        let deletion = selected.and_then(|item| self.deletion(&item.action, cx));
+        self.asking.is_some() && deletion == self.asking
+    }
+
+    /// What the selected row is asking about, with the question taken back.
+    fn take_asked(&mut self, cx: &App) -> Option<Deletion> {
+        let asks = self.asks(cx);
+        self.asking.take().filter(|_| asks)
     }
 
     fn confirm_secondary(&mut self, _: &ConfirmSecondary, _: &mut Window, cx: &mut Context<Self>) {
@@ -473,8 +528,105 @@ impl PaletteView {
         }
     }
 
+    /// Esc takes back a row's question before it closes the palette.
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(PaletteEvent::Dismiss);
+        match self.take_asked(cx) {
+            Some(_) => cx.notify(),
+            None => cx.emit(PaletteEvent::Dismiss),
+        }
+    }
+
+    /// What the trash deletes on the row that does `action`. Only the worktree list has one.
+    fn deletion(&self, action: &Action, cx: &App) -> Option<Deletion> {
+        let listed = self.keyword == Some(Keyword::Worktree);
+        let shown = self.shown.as_ref();
+        let shown = shown.map(|(project, worktree)| (*project, worktree.as_path()));
+        Deletion::of(self.projects.read(cx), shown, action).filter(|_| listed)
+    }
+
+    fn delete_selected(&mut self, _: &DeleteRow, _: &mut Window, cx: &mut Context<Self>) {
+        self.delete_row(self.selected, cx);
+    }
+
+    /// Presses the trash of the row at `index`, if it has one.
+    pub(crate) fn delete_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let row = self.item(index, cx);
+        if let Some(deletion) = row.and_then(|item| self.deletion(&item.action, cx)) {
+            self.ask_or_delete(deletion, cx);
+        }
+    }
+
+    /// Selects the row at `index`, as the arrow keys would.
+    #[cfg(feature = "mocks")]
+    pub(crate) fn select(&mut self, index: usize) {
+        self.selected = index;
+    }
+
+    /// Deletes at once when nothing would be lost. Otherwise the row asks first, selected so
+    /// that Enter answers it, and a second press of the trash is not an answer.
+    fn ask_or_delete(&mut self, deletion: Deletion, cx: &mut Context<Self>) {
+        if deletion.loses.is_none() {
+            return self.delete(deletion, cx);
+        }
+        let mut items = self.results(cx).into_items();
+        let row =
+            items.position(|item| self.deletion(&item.action, cx).as_ref() == Some(&deletion));
+        if let Some(row) = row {
+            self.selected = row;
+            self.asking = Some(deletion);
+            cx.notify();
+        }
+    }
+
+    fn delete(&mut self, deletion: Deletion, cx: &mut Context<Self>) {
+        self.asking = None;
+        let loss = deletion.loss();
+        cx.emit(PaletteEvent::Delete(deletion, loss));
+        cx.notify();
+    }
+
+    /// A click on a row that's asking is no answer: its button is.
+    fn click(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index != self.selected || !self.asks(cx) {
+            self.activate(index, false, cx);
+        }
+    }
+
+    /// The row as the worktree list draws it: asking what its deletion would discard, or with
+    /// its trash.
+    fn deletable(
+        &self,
+        entry: PaletteEntry,
+        deletion: Deletion,
+        cx: &mut Context<Self>,
+    ) -> PaletteEntry {
+        if self.asking.as_ref() != Some(&deletion) {
+            let tooltip = match deletion.target {
+                Target::Worktree { .. } => "Delete worktree",
+                Target::Branch(_) => "Delete branch",
+            };
+            let delete = view_callback(cx, move |palette: &mut Self, _, cx| {
+                palette.ask_or_delete(deletion.clone(), cx)
+            });
+            let trash = IconButton::new("delete", IconName::Trash2).tooltip(tooltip);
+            return entry.hover_control(trash.on_click(delete));
+        }
+        let hint = |action: &dyn gpui::Action, label: &'static str| {
+            Some(KeyHint::new(crate::shortcut::shortcut(action, cx)?, label))
+        };
+        let hints = [hint(&Confirm, "Delete"), hint(&Dismiss, "Cancel")];
+        let confirm = view_callback(cx, move |palette: &mut Self, _, cx| {
+            if let Some(deletion) = palette.take_asked(cx) {
+                palette.delete(deletion, cx);
+            }
+        });
+        let button = Button::new("confirm-delete", "Delete")
+            .style(ButtonStyle::Danger)
+            .small()
+            .on_click(confirm);
+        (deletion.asking())
+            .hints(hints.into_iter().flatten())
+            .control(button)
     }
 
     fn activate(&mut self, index: usize, secondary: bool, cx: &mut Context<Self>) {
@@ -661,7 +813,12 @@ impl Focusable for PaletteView {
 }
 
 impl Render for PaletteView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A row that asks grows a line, and may be anywhere in the list when its trash is
+        // pressed, so it's brought into view once it's drawn at its new height.
+        if self.asking.is_some() {
+            cx.on_next_frame(window, |palette, _, cx| palette.reveal_selected(cx));
+        }
         let results = self.results(cx);
         let count = results
             .sections
@@ -676,7 +833,7 @@ impl Render for PaletteView {
             palette.set_tab(Tab::ALL[index], cx)
         });
         let on_activate = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {
-            palette.activate(index, false, cx)
+            palette.click(index, cx)
         });
 
         let tabs: &[&str] = if options::SHOW_TABS.get_in(self.scope(), cx) {
@@ -715,6 +872,9 @@ impl Render for PaletteView {
             let mut palette_section = PaletteSection::new(
                 section.label,
                 section.items.into_iter().map(|item| match item.action {
+                    ref action if let Some(deletion) = self.deletion(action, cx) => {
+                        self.deletable(item.entry, deletion, cx)
+                    }
                     Action::Stashed(_, sha) => item.entry.hover_control(drop_button(sha, cx)),
                     Action::Step(key) => match setting_control_for(self, key, &menus, cx) {
                         Some(control) => item.entry.control(control),
@@ -751,6 +911,7 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::confirm_secondary))
             .on_action(cx.listener(Self::confirm_create))
+            .on_action(cx.listener(Self::delete_selected))
             .on_action(cx.listener(Self::dismiss))
             .on_action(popover::close_on_escape(cx))
             .capture_action(cx.listener(Self::narrow))

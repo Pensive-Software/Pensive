@@ -13,7 +13,7 @@ pub enum Keyword {
     Branch,
     /// Every setting, each with its control.
     Setting,
-    /// Branches to check out in a new worktree of this window's project.
+    /// The worktrees of this window's project, and the branches to check out in a new one.
     Worktree,
     /// Local and remote branches to merge into the branch this window shows.
     Merge,

@@ -124,18 +124,6 @@ pub(crate) fn named_times(output: &[u8]) -> impl Iterator<Item = (String, System
 /// Only a restricted repository needs it.
 pub(crate) const NO_SUBMODULE_FILES: &str = "--ignore-submodules=dirty";
 
-pub(crate) const STATUS: &[&str] = &["status", "--porcelain=v1", "-z", "--no-renames"];
-
-/// The changed paths, relative to the worktree.
-pub(crate) fn status_paths(output: &[u8]) -> Vec<PathBuf> {
-    output
-        .split(|&byte| byte == 0)
-        .filter_map(|entry| entry.get(3..))
-        .filter(|path| !path.is_empty())
-        .map(path_from)
-        .collect()
-}
-
 pub(crate) const UNCOMMITTED: &[&str] = &[
     "status",
     "--porcelain=v2",
@@ -490,14 +478,5 @@ mod tests {
         assert_eq!(second[0].index, Some(FileStatus::Renamed));
         assert_eq!((second[1].added, second[1].removed), (2, 1));
         assert_eq!(commits[1].files[0].index, Some(FileStatus::Added));
-    }
-
-    #[test]
-    fn status_paths_keeps_spaces_in_names() {
-        let output = b" M src/a file.rs\0?? new/\0";
-        assert_eq!(
-            status_paths(output),
-            [PathBuf::from("src/a file.rs"), PathBuf::from("new/")]
-        );
     }
 }

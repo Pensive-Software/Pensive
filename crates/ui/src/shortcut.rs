@@ -47,6 +47,7 @@ fn label(keystroke: &Keystroke) -> String {
 fn key_name(key: &str) -> String {
     match key {
         "escape" => "Esc".into(),
+        "delete" => "Del".into(),
         "up" => "↑".into(),
         "down" => "↓".into(),
         "left" => "←".into(),

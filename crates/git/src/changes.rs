@@ -197,6 +197,18 @@ fn tracking(cli: &Runner<'_>, branch: &str) -> Result<Option<Tracking>> {
     }))
 }
 
+/// The base branch every branch of the repository is compared with, as [`base_refs`] gives it
+/// for a branch that tracks nothing: the one named `named` when the repository has it, or else
+/// the guess.
+pub(crate) fn repository_base(
+    cli: &Runner<'_>,
+    named: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    named
+        .and_then(|name| base_refs(cli, "origin", name))
+        .or_else(|| guessed_base(cli, "origin"))
+}
+
 /// The branch this one most likely started from, as [`base_refs`] gives it: the remote's default
 /// branch, or failing that `main` or `master`.
 fn guessed_base(cli: &Runner<'_>, remote: &str) -> Option<(String, Vec<String>)> {
@@ -333,7 +345,7 @@ fn blob(cli: &Runner<'_>, revision: &str, path: &Path) -> Result<Version> {
 }
 
 /// The lines of a command's output.
-fn lines(output: &[u8]) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn lines(output: &[u8]) -> impl Iterator<Item = String> + '_ {
     output
         .split(|&byte| byte == b'\n')
         .filter(|line| !line.is_empty())

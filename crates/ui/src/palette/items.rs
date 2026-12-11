@@ -14,7 +14,7 @@ use super::{
     commands::Command,
     merges::MergeFrom,
     results::{Item, Query, SettingRow, kbd},
-    worktrees::FreeBranch,
+    worktrees::{FreeBranch, ListedWorktree},
 };
 
 /// Something the query can match, turned into a row once its matches are known.
@@ -26,6 +26,8 @@ pub(super) enum Candidate<'a> {
     WorkAtPath(Work),
     Command(Command),
     Setting(&'a SettingRow),
+    /// A worktree of the window's project, with its path as the detail.
+    Worktree(ListedWorktree<'a>),
     /// A branch a new worktree can check out.
     FreeBranch(FreeBranch<'a>),
     /// A branch to merge into the window's.
@@ -43,6 +45,7 @@ impl Candidate<'_> {
             Self::WorkInProject(work) | Self::WorkAtPath(work) => &work.name,
             Self::Command(command) => &command.name,
             Self::Setting(row) => row.setting.name(),
+            Self::Worktree(worktree) => worktree.label(),
             Self::FreeBranch(branch) => branch.label(),
             Self::MergeFrom(branch) => branch.label(),
             Self::StashHere(stash) | Self::StashElsewhere(stash) => &stash.message,
@@ -54,6 +57,7 @@ impl Candidate<'_> {
     fn detail(&self) -> Option<&str> {
         match self {
             Self::StashElsewhere(stash) => stash.branch.as_deref(),
+            Self::Worktree(worktree) => Some(worktree.path()),
             _ => None,
         }
     }
@@ -88,6 +92,7 @@ impl Candidate<'_> {
                 }
             }
             Self::Setting(row) => setting_item(query, row, matches),
+            Self::Worktree(worktree) => worktree.item(query, matches),
             Self::FreeBranch(branch) => branch.item(query, matches),
             Self::MergeFrom(branch) => branch.item(query, matches),
             Self::StashHere(stash) => stash_item(query, stash, None, matches),
@@ -186,7 +191,11 @@ pub(super) fn branch_entry(
 /// lacks, with the Push and Pull buttons' arrows, or why there's nothing to compare. A branch with
 /// no upstream is only called unpushed when no remote has a branch of its name, and a repository
 /// with no remote branches says nothing at all.
-fn upstream_marks(query: &Query, project: ProjectId, branch: &Branch) -> Vec<TrailingText> {
+pub(super) fn upstream_marks(
+    query: &Query,
+    project: ProjectId,
+    branch: &Branch,
+) -> Vec<TrailingText> {
     match branch.upstream {
         Some(Tracking::Counts { ahead, behind }) => {
             let behind = (behind > 0).then(|| {
@@ -216,7 +225,7 @@ fn upstream_marks(query: &Query, project: ProjectId, branch: &Branch) -> Vec<Tra
     }
 }
 
-fn open_hints(query: &Query, verb: &str) -> Vec<KeyHint> {
+pub(super) fn open_hints(query: &Query, verb: &str) -> Vec<KeyHint> {
     [
         query.hint(&Confirm, verb.to_string()),
         query.hint(&ConfirmSecondary, "New window"),

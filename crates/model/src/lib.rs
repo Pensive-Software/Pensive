@@ -22,6 +22,7 @@ mod projects;
 mod queue;
 mod recent;
 mod toml_file;
+mod unmerged;
 mod worktree_files;
 
 pub use backend::{Backend, Failure};
@@ -61,4 +62,5 @@ pub use projects::{
 pub use recent::{RecentBackend, RecentProject};
 pub use text::Rope;
 pub use toml_file::TomlFile;
+pub use unmerged::{Loss, Unmerged};
 pub use worktree_files::WorktreeFiles;

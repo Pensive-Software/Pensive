@@ -156,7 +156,7 @@ pub(crate) fn commands(
                 Listed::Tab,
                 command(
                     IconName::FolderGit2,
-                    "New worktree…",
+                    "Worktrees…",
                     None,
                     "Git",
                     Action::Narrow(Keyword::Worktree),

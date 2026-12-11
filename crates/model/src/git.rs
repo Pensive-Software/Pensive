@@ -9,8 +9,8 @@ use anyhow::Result;
 use gpui::SharedString;
 
 use crate::{
-    Branch, Changes, FileKey, FileVersions, RemoteBranch, TomlFile, Trust, Version, Worktree,
-    WorktreeFiles,
+    Branch, Changes, FileKey, FileVersions, Loss, RemoteBranch, TomlFile, Trust, Unmerged, Version,
+    Worktree, WorktreeFiles,
 };
 
 /// Calls block, so models run them off the UI thread. Each call that runs Git takes the
@@ -121,6 +121,35 @@ pub trait GitBackend: Send + Sync + Debug {
         folder: &Path,
         checkout: &Checkout,
     ) -> Result<PathBuf>;
+
+    /// Deletes the linked worktree at `folder`, with the files in it, run from the worktree at
+    /// `worktree`. One with uncommitted changes or untracked files is refused, and so is one on a
+    /// detached head with commits no branch or tag has, unless `loss` accepts losing them. The
+    /// main worktree is always refused.
+    fn remove_worktree(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        folder: &Path,
+        loss: Loss,
+    ) -> Result<()>;
+
+    /// Deletes the local branch `branch`. It's refused while a worktree has it checked out, and
+    /// when it has commits the base lacks, counted as [`Self::unmerged`] counts them against
+    /// `base`, unless `loss` accepts losing them.
+    fn delete_branch(
+        &self,
+        worktree: &Path,
+        trust: Trust,
+        branch: &str,
+        base: Option<&str>,
+        loss: Loss,
+    ) -> Result<()>;
+
+    /// The commits each local branch has that the base branch lacks, in the repository that
+    /// contains `path`. The base is the branch named `base` when the repository has it, and
+    /// otherwise a guess, as in [`Self::changes`]. Its copies on `origin` count too.
+    fn unmerged(&self, path: &Path, trust: Trust, base: Option<&str>) -> Result<Unmerged>;
 
     /// Merges the local or remote branch `branch` into the worktree's, committing the merge with
     /// Git's message unless it stops on conflicts, which it leaves to resolve. Git refuses when
@@ -345,6 +374,8 @@ mod tests {
             path: path.into(),
             branch: None,
             last_change: std::time::SystemTime::UNIX_EPOCH,
+            uncommitted: 0,
+            commits_only_here: 0,
         };
         let repository = Repository {
             root: "/code/app".into(),
