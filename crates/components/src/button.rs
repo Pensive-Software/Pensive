@@ -1,5 +1,5 @@
-//! A labeled button in one of four emphases, with an optional icon and shortcut, that can show
-//! its work running.
+//! A labeled button in one of four emphases or as a warning that it discards work, with an
+//! optional icon and shortcut, that can show its work running.
 
 use gpui::{App, ElementId, FontWeight, Hsla, SharedString, Window, div, prelude::*};
 use strum::{IntoStaticStr, VariantArray};
@@ -20,6 +20,8 @@ pub enum ButtonStyle {
     Accent,
     /// A faint accent fill and edge, for actions on an accent-tinted surface such as a fold.
     Tinted,
+    /// The removed red on its edge and label, for an action that discards work.
+    Danger,
 }
 
 struct Tone {
@@ -73,6 +75,14 @@ impl ButtonStyle {
                 label: colors.accent_fg,
                 divider: colors.accent_border,
                 hint: colors.accent_fg,
+            },
+            ButtonStyle::Danger => Tone {
+                fill: colors.button_secondary,
+                hover: colors.surface_selected,
+                border: colors.error_outline,
+                label: colors.diff_removed,
+                divider: colors.border,
+                hint: colors.text_faint,
             },
         }
     }

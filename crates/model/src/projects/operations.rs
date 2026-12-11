@@ -92,6 +92,10 @@ pub enum Operation {
     Create { path: PathBuf },
     /// `work` in the worktree at `worktree`. Each runs once at a time in each worktree.
     Git { worktree: PathBuf, work: GitWork },
+    /// Deleting the linked worktree at `folder`.
+    RemoveWorktree { folder: PathBuf },
+    /// Deleting the branch `branch` of the repository at `root`.
+    DeleteBranch { root: PathBuf, branch: SharedString },
 }
 
 impl Operation {
@@ -108,6 +112,8 @@ impl Operation {
             Operation::Clone { path, .. } => format!("Cloned {}", folder_name(path)).into(),
             Operation::Create { path } => format!("Created {}", folder_name(path)).into(),
             Operation::Git { work, .. } => work.done().into(),
+            Operation::RemoveWorktree { .. } => "Worktree deleted".into(),
+            Operation::DeleteBranch { .. } => "Branch deleted".into(),
         };
         Notice::done(title, Origin::Git)
     }
@@ -122,12 +128,14 @@ impl Operation {
             Operation::Clone { url, .. } => format!("Couldn't clone {url}").into(),
             Operation::Create { path } => format!("Couldn't create {}", path.display()).into(),
             Operation::Git { work, .. } => work.failed().into(),
+            Operation::RemoveWorktree { .. } => "Couldn't delete worktree".into(),
+            Operation::DeleteBranch { .. } => "Couldn't delete branch".into(),
         }
     }
 }
 
 /// The last part of `path`, such as zed for ~/Projects/zed.
-fn folder_name(path: &Path) -> String {
+pub(super) fn folder_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -234,6 +242,8 @@ impl Projects {
             Operation::Git { worktree, work } => {
                 Failure::unless_claimed(title, &self.git_claims, (worktree.clone(), *work))
             }
+            // No control shows how a delete went, so a refused one toasts.
+            Operation::RemoveWorktree { .. } | Operation::DeleteBranch { .. } => title.into(),
         }
     }
 
@@ -248,6 +258,10 @@ impl Projects {
                 work.doing(),
                 worktree.display()
             )),
+            Operation::RemoveWorktree { folder } => {
+                Some(format!("Already deleting {}", folder.display()))
+            }
+            Operation::DeleteBranch { branch, .. } => Some(format!("Already deleting {branch}")),
         }
     }
 

@@ -32,6 +32,7 @@ pub enum IconName {
     Cloud,
     Command,
     Copy,
+    CornerDownRight,
     Download,
     Ellipsis,
     File,

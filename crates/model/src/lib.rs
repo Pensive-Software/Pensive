@@ -23,6 +23,7 @@ mod projects;
 mod queue;
 mod recent;
 mod toml_file;
+mod unmerged;
 mod worktree_files;
 
 pub use backend::{Backend, Failure};
@@ -45,7 +46,7 @@ pub use git::{
     Checkout, GitBackend, Identity, Merged, Prompts, Repository, Restore, Restored, remote_key,
 };
 pub use git_problem::{GitProblem, GitVersion, Platform};
-pub use language::{TokenRole, TokenSpan};
+pub use language::{Comment, TokenRole, TokenSpan};
 pub use language_server::{
     Definition, Diagnostic, DiagnosticSeverity, FileEvent, Hover, InlayHint, InlayHintKind,
     LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile, Stamped, Started,
@@ -63,4 +64,5 @@ pub use projects::{
 pub use recent::{RecentBackend, RecentProject};
 pub use text::Rope;
 pub use toml_file::TomlFile;
+pub use unmerged::{Loss, Unmerged};
 pub use worktree_files::WorktreeFiles;

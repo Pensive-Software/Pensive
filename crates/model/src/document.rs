@@ -16,7 +16,7 @@ use std::{
 };
 
 use gpui::{Context, EventEmitter, Task};
-use language::{Registry, Selection};
+use language::{Comment, Registry, Selection};
 use text::{Rope, SourceId, SourceStamp, TextChange, TextEdit, TextSnapshot};
 
 use crate::{
@@ -276,6 +276,13 @@ impl Document {
         }
     }
 
+    /// How the file's language writes a comment, if it has a way.
+    pub fn comment(&self) -> Option<Comment> {
+        let path = self.new_file.source.path.to_string_lossy();
+        self.languages
+            .comment(&self.languages.resolve(&path).language)
+    }
+
     pub(crate) fn set_languages(&mut self, languages: Arc<Registry>, cx: &mut Context<Self>) {
         self.languages = languages;
         self.invalidate_syntax(DocumentSide::Base);
@@ -333,6 +340,33 @@ impl Document {
         let (edit, change) = Edit::apply(&mut self.text, range, text);
         self.history.record(edit);
         self.changed(vec![change], cx);
+    }
+
+    /// Replaces each range with its text, as one undo step and one revision. The ranges are in
+    /// the text as it is before the call, in order and apart, and as valid as [`Self::edit`]'s.
+    pub fn edit_all(&mut self, edits: &[(Range<usize>, &str)], cx: &mut Context<Self>) {
+        if !self.is_editable() {
+            return;
+        }
+        let (mut step, mut changes) = (Vec::new(), Vec::new());
+        // How far the edits so far moved the text after them.
+        let (mut added, mut removed) = (0, 0);
+        for (range, text) in edits {
+            if range.is_empty() && text.is_empty() {
+                continue;
+            }
+            let moved = range.start + added - removed..range.end + added - removed;
+            text::validate_range(&self.text, &moved).expect("edits use valid UTF-8 byte ranges");
+            let (edit, change) = Edit::apply(&mut self.text, moved, text);
+            step.push(edit);
+            changes.push(change);
+            added += text.len();
+            removed += range.len();
+        }
+        if !step.is_empty() {
+            self.history.record_step(step);
+            self.changed(changes, cx);
+        }
     }
 
     /// Starts a new undo step with the next edit, as moving the cursor does.
@@ -1181,6 +1215,31 @@ mod tests {
             text::BytePoint { line: 1, column: 0 }
         );
         assert_eq!(text(&document, cx), "start\r\né😀end");
+    }
+
+    #[gpui::test]
+    fn several_edits_at_once_are_one_revision_and_one_undo_step(cx: &mut TestAppContext) {
+        let (document, _) = sample("    a\n\tb\nc", cx);
+        let changes = changes(&document, cx);
+        document.update(cx, |document, cx| {
+            document.edit(10..10, "!", cx);
+            document.edit_all(&[(0..4, ""), (6..7, "    "), (9..9, "é")], cx);
+            assert_eq!(document.text.to_string(), "a\n    b\néc!");
+            // Typing next to the last of them starts a step of its own.
+            document.edit(10..10, "?", cx);
+            document.undo(cx);
+            assert_eq!(document.text.to_string(), "a\n    b\néc!");
+            document.undo(cx);
+            assert_eq!(document.text.to_string(), "    a\n\tb\nc!");
+            document.redo(cx);
+            assert_eq!(document.text.to_string(), "a\n    b\néc!");
+        });
+        let changes = changes.borrow();
+        let edits = &changes[1].edits;
+        assert_eq!(changes[1].after, changes[1].before.next());
+        let old = edits.iter().map(|edit| edit.old.clone());
+        // Each range is in the text the edits before it left.
+        assert_eq!(old.collect::<Vec<_>>(), [0..4, 2..3, 8..8]);
     }
 
     #[gpui::test]
