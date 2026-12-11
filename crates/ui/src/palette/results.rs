@@ -7,14 +7,14 @@ use std::{
 
 use components::{IconName, KeyHint, PaletteEntry};
 use gpui::{Keymap, SharedString};
-use model::{Changes, Checkout, Desktop, ProjectId, Projects, Work};
+use model::{Changes, Checkout, Desktop, Document, ProjectId, Projects, Work};
 use settings::{AnySetting, ControlState};
 
 use super::{
     Action, Confirm, ConfirmSecondary, CreateBranch, Keyword, NewRepository, Tab,
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
-    merges,
+    lines, merges,
     options::days_label,
     worktrees,
 };
@@ -28,6 +28,8 @@ pub(crate) struct Query<'a> {
     pub projects: &'a Projects,
     /// The project open in this window, and the worktree of it shown.
     pub shown: Option<(ProjectId, &'a Path)>,
+    /// The file this window's editor shows.
+    pub file: Option<&'a Document>,
     /// The folder the current project's new worktrees go in, when one is picked.
     pub worktree_parent: Option<&'a Path>,
     /// For paths, written from the home folder.
@@ -143,6 +145,7 @@ pub(crate) fn results(query: &Query) -> Results {
             },
         },
         (Some(Keyword::New), _) => new_repository(query),
+        (Some(Keyword::Line), _) => lines::results(query),
         (Some(Keyword::Branch), _) => Results {
             empty: None,
             sections: [
@@ -180,7 +183,15 @@ pub(crate) fn results(query: &Query) -> Results {
     }
 }
 
-fn one_section(label: &str, items: Vec<Item>) -> Results {
+/// No rows, and what to say in their place.
+pub(super) fn empty(title: &str, detail: impl Into<SharedString>) -> Results {
+    Results {
+        empty: Some((title.to_string().into(), detail.into())),
+        sections: Vec::new(),
+    }
+}
+
+pub(super) fn one_section(label: &str, items: Vec<Item>) -> Results {
     Results {
         empty: None,
         sections: section(label, items).into_iter().collect(),
@@ -515,10 +526,6 @@ fn new_repository(query: &Query) -> Results {
         Some(folder) => format!("in {}/{name}", folder.shown),
         None => "in a folder you pick".into(),
     };
-    let empty = |title: &str, detail: String| Results {
-        empty: Some((title.to_string().into(), detail.into())),
-        sections: Vec::new(),
-    };
     if name.is_empty() {
         let detail = match query.projects_folder {
             Some(folder) => format!("Tarkka makes a folder with that name in {}", folder.shown),
@@ -536,7 +543,7 @@ fn new_repository(query: &Query) -> Results {
     if !plain || name.contains(['/', '\\', ':']) {
         return empty(
             "That can't be a folder's name",
-            "A name can't be . or .., or have /, \\ or : in it".into(),
+            "A name can't be . or .., or have /, \\ or : in it",
         );
     }
     let request = |into: Option<PathBuf>| {
@@ -688,6 +695,7 @@ mod tests {
         Query {
             projects,
             shown: Some((TARKKA, Path::new(fixtures::TARKKA_ROOT))),
+            file: None,
             worktree_parent: None,
             desktop: Box::leak(Box::default()),
             tab,
@@ -699,6 +707,15 @@ mod tests {
             keymap: Box::leak(Box::default()),
             projects_folder: None,
         }
+    }
+
+    #[test]
+    fn line_lists_nothing_while_no_file_is_open() {
+        let projects = fixtures::projects();
+        let results = results(&query(&projects, Tab::All, Some(&Keyword::Line), "12"));
+        assert!(results.sections.is_empty());
+        let (title, _) = results.empty.unwrap();
+        assert_eq!(title, "No file is open");
     }
 
     #[test]

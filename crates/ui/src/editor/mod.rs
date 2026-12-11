@@ -373,6 +373,16 @@ impl Editor {
         self.move_vertically(self.page(window, cx), false, window, cx);
     }
 
+    /// Puts the cursor at the start of `line`, counted from zero, or of the last line when the
+    /// file has fewer, and scrolls to it.
+    pub fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.text(cx) else {
+            return;
+        };
+        let line = line.min(text.len_lines().saturating_sub(1));
+        self.move_cursor(text.line_to_byte(line), false, window, cx);
+    }
+
     /// Replaces the selection, or the bytes in `range`, with `text`, and puts the cursor after
     /// it. Does nothing in a read-only document.
     fn insert(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {

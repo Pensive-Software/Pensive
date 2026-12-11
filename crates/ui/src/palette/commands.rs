@@ -7,7 +7,7 @@ use model::Changes;
 use super::{Action, Keyword};
 use crate::{
     project::Control,
-    root::{OpenFolder, OpenSettings, SwitchBranch},
+    root::{GoToLine, OpenFolder, OpenSettings, SwitchBranch},
     shortcut::shortcut_in,
 };
 
@@ -120,6 +120,16 @@ pub(crate) fn commands(
                     None,
                     "Files",
                     Action::NewFile,
+                ),
+            ),
+            (
+                Listed::Tab,
+                command(
+                    IconName::CornerDownRight,
+                    "Go to line…",
+                    Some(&GoToLine),
+                    "Editor",
+                    Action::Narrow(Keyword::Line),
                 ),
             ),
             (
