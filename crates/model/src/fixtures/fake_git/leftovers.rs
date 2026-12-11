@@ -96,6 +96,7 @@ impl Leftover {
                 title: format!("Step {}", number + 1).into(),
                 description: None,
                 pushed: false,
+                merge: false,
                 files: Arc::default(),
             },
             versions: Vec::new(),

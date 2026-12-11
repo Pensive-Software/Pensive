@@ -140,6 +140,27 @@ pub fn stashed_projects(uncommitted: fn(&mut Vec<FileChange>)) -> Projects {
     projects
 }
 
+/// The same projects, with tarkka's changes as `change` leaves them.
+pub fn changed_projects(change: fn(&mut Changes)) -> Projects {
+    let mut projects = projects();
+    let root = PathBuf::from(TARKKA_ROOT);
+    let mut changes = Changes::clone(projects.changes(&root).expect("the samples are read"));
+    change(&mut changes);
+    projects.insert_changes(root, Load::Ready(changes));
+    projects
+}
+
+/// The same projects, with tarkka's newest commit just amended under another title.
+pub fn amended_projects() -> Projects {
+    let mut projects = changed_projects(|changes| {
+        let amended = &mut changes.commits[0];
+        amended.title = "feat: open the palette with Ctrl K".into();
+        amended.sha = "9c41d07".into();
+    });
+    projects.show_amended(&PathBuf::from(TARKKA_ROOT), "5e35ea9");
+    projects
+}
+
 /// The same projects, with what `discarded` picks of tarkka's uncommitted files just discarded.
 pub fn discarded_projects(discarded: fn(&FileChange) -> bool) -> Projects {
     let mut projects = projects();

@@ -203,6 +203,7 @@ impl SampleCommit {
                 title: SharedString::from(title.to_string()),
                 description: None,
                 pushed,
+                merge: false,
                 files: Arc::default(),
             },
             files,

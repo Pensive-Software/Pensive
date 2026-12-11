@@ -11,7 +11,7 @@ use model::{
 use theme::DensityPreset;
 
 use super::{
-    Control, FileLayout, Panel, ProjectView, StashVerb,
+    Control, FileLayout, Panel, ProjectView, Rewrite, StashVerb,
     files_options::{FileIcons, ICONS},
 };
 use crate::{
@@ -224,6 +224,40 @@ pub(crate) fn mocks() -> Vec<Mock> {
         mock_window::fixed("project", "discarded_dense", |window, cx| {
             cx.set_global(DensityPreset::Dense.density());
             discarded(|file| file.name() == "palette.rs", window, cx)
+        }),
+        mock_window::mock("project", "commit_menu", |window, cx| {
+            framed(
+                |view, window, cx| {
+                    let at = at(window, 190., 388.);
+                    view.show_commit_menu(at, Some(0), window, cx)
+                },
+                window,
+                cx,
+            )
+        }),
+        mock_window::mock("project", "amending", |window, cx| {
+            framed(ProjectView::start_amend, window, cx)
+        }),
+        mock_window::fixed("project", "amending_dense", |window, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            framed(ProjectView::start_amend, window, cx)
+        }),
+        mock_window::mock("project", "amended", |window, cx| {
+            framed_on(fixtures::amended_projects(), untouched, window, cx)
+        }),
+        mock_window::mock("project", "amending_a_pushed_commit", |window, cx| {
+            let pushed = fixtures::changed_projects(|changes| {
+                changes.commits.iter_mut().for_each(|it| it.pushed = true)
+            });
+            framed_on(
+                pushed,
+                |view, window, cx| {
+                    view.start_amend(window, cx);
+                    view.show_rewrite_warning(Rewrite::Amend, window, cx)
+                },
+                window,
+                cx,
+            )
         }),
         mock_window::mock("project", "tree_layout", |window, cx| {
             framed(

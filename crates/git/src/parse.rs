@@ -282,11 +282,13 @@ pub(crate) const LOG: &[&str] = &[
     "--numstat",
     // `log.showSignature` would run the signing program on every commit and print what it says.
     "--no-show-signature",
-    "--format=%x1e%H%x1f%s%x1f%b",
+    "--format=%x1e%H%x1f%P%x1f%s%x1f%b",
 ];
 
 pub(crate) struct LoggedCommit {
     pub sha: String,
+    /// Whether it has more than one parent.
+    pub merge: bool,
     pub title: String,
     pub description: Option<String>,
     pub files: Vec<FileChange>,
@@ -309,10 +311,12 @@ pub(crate) fn log(output: &[u8]) -> Vec<LoggedCommit> {
                     .into()
             };
             let sha: Option<String> = text();
+            let parents: String = text()?;
             let title = text()?;
             let description: Option<String> = text().filter(|body: &String| !body.is_empty());
             Some(LoggedCommit {
                 sha: sha?,
+                merge: parents.split_ascii_whitespace().count() > 1,
                 title,
                 description,
                 files: logged_files(record.get(header_end + 1..).unwrap_or_default()),
@@ -459,12 +463,12 @@ mod tests {
 
     #[test]
     fn log_reads_each_commit_with_its_files() {
-        let output = b"\x1eaaaa\x1fsecond\x1fbody line\n\0\n\
+        let output = b"\x1eaaaa\x1fbbbb cccc\x1fsecond\x1fbody line\n\0\n\
             :100644 100644 587be6b 587be6b R100\0g\0h\0\
             :100644 100644 1111111 2222222 M\0f\0\
             0\t0\t\0g\0h\0\
             2\t1\tf\0\
-            \x1ebbbb\x1ffirst\x1f\0\n\
+            \x1ebbbb\x1f\x1ffirst\x1f\0\n\
             :000000 100644 0000000 de98044 A\0f\0\
             3\t0\tf\0";
         let commits = log(output);
@@ -472,6 +476,8 @@ mod tests {
         assert_eq!(commits[0].sha, "aaaa");
         assert_eq!(commits[0].description.as_deref(), Some("body line"));
         assert_eq!(commits[1].description, None);
+        assert!(commits[0].merge, "two parents aren't a merge");
+        assert!(!commits[1].merge, "a first commit is a merge");
         let second = &commits[0].files;
         assert_eq!(second[0].path, PathBuf::from("h"));
         assert_eq!(second[0].renamed_from, Some(PathBuf::from("g")));

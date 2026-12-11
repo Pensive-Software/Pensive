@@ -26,7 +26,7 @@ Navigation keeps to the top and left edges, so content is never boxed in from bo
 
 ## Nothing changes by accident
 
-Scrolling past a setting leaves it alone, because a control only takes the wheel after you rest on it. Saving stops if the file changed on disk, so Tarkka never overwrites work it hasn't seen. Discarding a file's changes sets them aside for a few seconds, and Undo brings them back.
+Scrolling past a setting leaves it alone, because a control only takes the wheel after you rest on it. Saving stops if the file changed on disk, so Tarkka never overwrites work it hasn't seen. Discarding a file's changes sets them aside for a few seconds, and Undo brings them back. A commit that's already pushed is only changed after a warning.
 
 ## Learn it once
 

@@ -167,6 +167,10 @@ pub(crate) enum Action {
     AbortMerge,
     /// Goes to the commit message.
     Commit,
+    /// Starts amending the newest commit in the commit box.
+    Amend,
+    /// Takes the newest commit off the branch, keeping its changes.
+    UndoCommit,
     /// Starts naming a new file in the Files panel.
     NewFile,
     /// Puts the editor's cursor on this line, counted from zero.
@@ -231,6 +235,10 @@ pub enum PaletteEvent {
     AbortMerge,
     /// Closes the palette on the project's commit message.
     Commit,
+    /// Closes the palette on the commit box, amending the newest commit.
+    Amend,
+    /// Closes the palette and takes the newest commit off the branch.
+    UndoCommit,
     /// Closes the palette on a row in the Files panel for naming a new file.
     NewFile,
     /// Closes the palette with the editor's cursor on this line, counted from zero.
@@ -699,6 +707,8 @@ impl PaletteView {
             Action::Merge { project, branch } => cx.emit(PaletteEvent::Merge { project, branch }),
             Action::AbortMerge => cx.emit(PaletteEvent::AbortMerge),
             Action::Commit => cx.emit(PaletteEvent::Commit),
+            Action::Amend => cx.emit(PaletteEvent::Amend),
+            Action::UndoCommit => cx.emit(PaletteEvent::UndoCommit),
             Action::NewFile => cx.emit(PaletteEvent::NewFile),
             Action::GoToLine(line) => cx.emit(PaletteEvent::GoToLine(line)),
             Action::Sync(control) => cx.emit(PaletteEvent::Sync(control)),

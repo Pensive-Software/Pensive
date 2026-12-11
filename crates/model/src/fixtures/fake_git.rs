@@ -640,6 +640,23 @@ impl GitBackend for FakeGit {
         self.in_worktree(worktree, |state| state.commit(sha, message))
     }
 
+    fn amend(&self, worktree: &Path, trust: Trust, message: &str) -> Result<String> {
+        trust.allow_write()?;
+        let sha = self.new_sha("a3e4");
+        let replaced = self.in_worktree(worktree, |state| state.amend(sha, message))?;
+        Ok(replaced.to_string())
+    }
+
+    fn undo_amend(&self, worktree: &Path, trust: Trust, sha: &str) -> Result<()> {
+        trust.allow_write()?;
+        self.in_worktree(worktree, |state| state.undo_amend(sha))
+    }
+
+    fn undo_commit(&self, worktree: &Path, trust: Trust) -> Result<()> {
+        trust.allow_write()?;
+        self.in_worktree(worktree, FakeWorktree::undo_commit)
+    }
+
     /// The samples' remotes have nothing new.
     fn fetch(&self, worktree: &Path, trust: Trust, prompts: Prompts) -> Result<bool> {
         trust.allow_write()?;
@@ -1035,6 +1052,23 @@ mod tests {
     #[test]
     fn keeps_the_git_contract_mid_merge() {
         contract::git(&FakeGit::default(), Path::new(HARBOR_ROOT));
+    }
+
+    /// Harbor's merge, committed once its conflicted file is staged.
+    #[test]
+    fn keeps_the_contract_for_a_merge_commit() {
+        let (git, harbor) = (FakeGit::default(), Path::new(HARBOR_ROOT));
+        let changes = git.changes(harbor, Trust::Trusted, 0, None).unwrap();
+        let conflicted = changes
+            .uncommitted
+            .iter()
+            .filter(|file| file.is_conflicted());
+        let conflicted: Vec<_> = conflicted.map(|file| file.path.clone()).collect();
+        git.set_staged(harbor, Trust::Trusted, &conflicted, true)
+            .unwrap();
+        git.commit(harbor, Trust::Trusted, "Merge the other branch")
+            .unwrap();
+        contract::merge_commit(&git, harbor);
     }
 
     #[test]

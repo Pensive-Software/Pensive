@@ -27,6 +27,11 @@ enum MenuOn {
     },
     /// The More button, for every uncommitted file.
     Uncommitted,
+    /// The row of the branch's newest commit.
+    NewestCommit {
+        /// Whether it can be undone, which a merge can't.
+        undo: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -35,6 +40,8 @@ enum Item {
     CopyPath,
     Stash,
     DiscardAll,
+    Amend,
+    UndoCommit,
 }
 
 impl ChangesMenu {
@@ -52,6 +59,12 @@ impl ChangesMenu {
                     (discard, "Discard all changes", Item::DiscardAll),
                 ]
             }
+            MenuOn::NewestCommit { undo } => {
+                let amend = IconName::GitCommitHorizontal;
+                let amend = (amend, "Amend commit…", Item::Amend);
+                let undo = undo.then_some((IconName::RotateCcw, "Undo commit", Item::UndoCommit));
+                [amend].into_iter().chain(undo).collect()
+            }
         }
     }
 
@@ -59,7 +72,7 @@ impl ChangesMenu {
     fn file(&self) -> Option<&Path> {
         match &self.on {
             MenuOn::File { path, .. } => Some(path),
-            MenuOn::Uncommitted => None,
+            MenuOn::Uncommitted | MenuOn::NewestCommit { .. } => None,
         }
     }
 }
@@ -104,6 +117,27 @@ impl ProjectView {
         }
     }
 
+    /// Opens the menu at `position` on the row of the branch's newest commit, while Git can
+    /// amend it or take it off.
+    pub(super) fn open_commit_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rewritable(cx).is_some() {
+            let undo = self.changes(cx).can_undo_commit();
+            let on = MenuOn::NewestCommit { undo };
+            self.open_popover(ChangesMenu { position, on }, window, cx);
+        }
+    }
+
+    /// Whether the menu is open on the newest commit, whose row stays filled meanwhile.
+    pub(super) fn commit_menu_open(&self) -> bool {
+        let menu = self.changes_panel.menu.key();
+        menu.is_some_and(|menu| matches!(menu.on, MenuOn::NewestCommit { .. }))
+    }
+
     /// Whether the menu is open on the file at `path`, whose row stays filled meanwhile.
     pub(super) fn file_menu_on(&self, path: &Path) -> bool {
         let menu = self.changes_panel.menu.key();
@@ -126,6 +160,8 @@ impl ProjectView {
             }
             (Item::Stash, _) => self.stash(cx),
             (Item::DiscardAll, _) => self.discard_all(cx),
+            (Item::Amend, _) => self.start_amend(window, cx),
+            (Item::UndoCommit, _) => self.undo_last_commit(window, cx),
             (Item::Discard | Item::CopyPath, None) => {}
         }
     }
@@ -167,6 +203,20 @@ impl ProjectView {
                 }));
             self.with_notice(Control::Stash, button, cx)
         })
+    }
+
+    /// Opens the newest commit's menu with `highlighted` filled, as if its row had been
+    /// right-clicked at `position` in the window.
+    #[cfg(feature = "mocks")]
+    pub fn show_commit_menu(
+        &mut self,
+        position: Point<Pixels>,
+        highlighted: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_commit_menu(position, window, cx);
+        self.changes_panel.menu.highlight(highlighted);
     }
 
     /// Opens the menu on the row of the uncommitted file at `path`, or the More button's with
@@ -263,6 +313,78 @@ mod tests {
         right_click_a_file(&view, cx);
         assert_eq!(labels(&view, cx), ["Copy path"]);
         assert!(cx.debug_bounds("Stash").is_none(), "More is offered");
+    }
+
+    #[gpui::test]
+    async fn the_newest_commit_alone_offers_amend_and_undo(cx: &mut TestAppContext) {
+        let (view, _, cx) = project_window(fixtures::TARKKA_ROOT.into(), cx).await;
+        let rem = cx.update(|window, _| window.rem_size());
+        let at = |y: f32| point(theme::dp(150.).to_pixels(rem), theme::dp(y).to_pixels(rem));
+        // Down the panel: the files' rows open their own menu, then the newest commit's opens,
+        // and under it the older commits' rows open none, so the last menu stays.
+        let mut opened_on_commit = Vec::new();
+        for step in 0..100 {
+            let position = at(step as f32 * 8.);
+            cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            if view.read_with(cx, |view, _| view.commit_menu_open()) {
+                opened_on_commit.push(step);
+                assert_eq!(labels(&view, cx), ["Amend commit…", "Undo commit"]);
+                view.update_in(cx, |view, window, cx| {
+                    PopoverHost::<ChangesMenu>::close_popover(view, window, cx)
+                });
+            }
+        }
+        let rows = opened_on_commit
+            .windows(2)
+            .filter(|steps| steps[1] != steps[0] + 1);
+        assert!(!opened_on_commit.is_empty(), "no commit opened the menu");
+        assert_eq!(rows.count(), 0, "more than one commit's row opened it");
+        assert!(opened_on_commit.len() <= 5, "a row is 30 dp tall");
+
+        view.update_in(cx, |view, window, cx| {
+            view.open_commit_menu(Point::default(), window, cx);
+            view.pick_changes_menu(0, window, cx)
+        });
+        assert!(view.read_with(cx, |view, cx| view.amending(cx).is_some()));
+    }
+
+    /// Harbor's merge, committed once its conflicted file is staged, is a merge commit. Undoing
+    /// it and committing again would make an ordinary commit.
+    #[gpui::test]
+    async fn a_merge_commit_offers_amend_but_not_undo(cx: &mut TestAppContext) {
+        let (view, projects, cx) = project_window("~/code/harbor".into(), cx).await;
+        let harbor = Path::new("~/code/harbor");
+        let conflicted = uncommitted(&view, cx).into_iter().find(|path| {
+            view.read_with(cx, |view, cx| {
+                let changes = view.changes(cx);
+                changes.file(path).is_some_and(|file| file.is_conflicted())
+            })
+        });
+        let conflicted = conflicted.expect("the sample has no conflict");
+        projects.update(cx, |projects, cx| {
+            projects.set_staged(harbor, &conflicted, true, cx)
+        });
+        let commit = projects.update(cx, |projects, cx| {
+            projects.commit(harbor, "Merge the other branch".into(), cx)
+        });
+        commit.await.unwrap();
+        cx.run_until_parked();
+        let merge = view.read_with(cx, |view, cx| view.changes(cx).commits[0].clone());
+        assert!(merge.merge);
+
+        view.update_in(cx, |view, window, cx| {
+            view.open_commit_menu(Point::default(), window, cx)
+        });
+        assert_eq!(labels(&view, cx), ["Amend commit…"]);
+        view.update_in(cx, |view, window, cx| {
+            PopoverHost::<ChangesMenu>::close_popover(view, window, cx);
+            view.undo_last_commit(window, cx)
+        });
+        cx.run_until_parked();
+        let newest = view.read_with(cx, |view, cx| view.changes(cx).commits[0].sha.clone());
+        assert_eq!(newest, merge.sha, "it undid the merge");
     }
 
     #[gpui::test]

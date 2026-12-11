@@ -1,23 +1,17 @@
 //! Discarding files' uncommitted changes with a way back: Git sets them aside as a stash, Undo
 //! pops it for a while, and then the stash is dropped.
 
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 use futures::channel::oneshot;
 use gpui::{Context, SharedString, Task, WeakEntity};
 
-use super::{Projects, writes::stash_message};
+use super::{Projects, UNDO_FOR, writes::stash_message};
 use crate::{
     Changes, Failure, FileChange, FileKey, FileStatus, Notice, Notices, Origin, Restore, Restored,
     Source, stash_conflicted,
 };
-
-/// How long a discard can be undone once nothing holds it.
-pub const UNDO_DISCARD_FOR: Duration = Duration::from_secs(8);
 
 /// Changes that were discarded and can still come back.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,7 +83,7 @@ impl Projects {
     }
 
     /// Discards the uncommitted changes to the files at `paths` in `worktree`, leaving each as
-    /// the last commit has it, and offers them back for [`UNDO_DISCARD_FOR`]. Open files with
+    /// the last commit has it, and offers them back for [`UNDO_FOR`]. Open files with
     /// edits that aren't saved are saved first, so what's set aside is what the editor showed,
     /// and the discard stops if one can't be. A failure toasts, since the rows are gone.
     pub fn discard(
@@ -228,7 +222,7 @@ impl Projects {
         }
     }
 
-    /// Ends the discard whose stash is at `sha` once [`UNDO_DISCARD_FOR`] passes, by dropping the
+    /// Ends the discard whose stash is at `sha` once [`UNDO_FOR`] passes, by dropping the
     /// stash. Dropping the task keeps it.
     fn expire_discarded(
         &mut self,
@@ -238,7 +232,7 @@ impl Projects {
     ) -> Task<()> {
         let worktree = worktree.to_path_buf();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(UNDO_DISCARD_FOR).await;
+            cx.background_executor().timer(UNDO_FOR).await;
             this.update(cx, |this, cx| {
                 if this.take_discarded(&worktree, &sha).is_none() {
                     return;
@@ -279,7 +273,7 @@ impl Projects {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use gpui::{AppContext as _, Entity, TestAppContext};
 
