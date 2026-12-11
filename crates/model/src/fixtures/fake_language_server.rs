@@ -7,6 +7,9 @@
 //! hover with its signature and doc comment, and is where a name of it is defined. Outside
 //! comments, every word that names a function or constant declared in the file, a function's
 //! first parameter or a `let` binding is colored as one.
+//!
+//! It also offers two Java servers, so Settings shows a language with a choice of servers and a
+//! server with options. They answer the same way.
 
 use std::{
     collections::HashSet,
@@ -25,12 +28,15 @@ use text::TextSnapshot;
 
 use crate::{
     Definition, Diagnostic, DiagnosticSeverity, FileEvent, FixtureGap, Hover, InlayHint,
-    InlayHintKind, LanguageServerBackend, LanguageSession, Reply, ServerProvider, SessionFile,
-    Stamped, Started, Starting, TokenRole, TokenSpan,
+    InlayHintKind, LanguageGroup, LanguageServerBackend, LanguageSession, Reply, ServerOption,
+    ServerOptions, ServerProvider, SessionFile, Stamped, Started, Starting, TokenRole, TokenSpan,
 };
 
-/// Its one server's provider ID.
+/// Its Rust server's provider ID.
 pub const FAKE_SERVER: &str = "sample-rust-analyzer";
+
+/// Its Java servers' provider IDs, the default first. Only the second has options.
+pub const FAKE_JAVA_SERVERS: [&str; 2] = ["sample-jdtls", "sample-java-next"];
 
 /// Names it reports as unresolved, as a misspelling would be.
 const UNRESOLVED: &[&str] = &["nme"];
@@ -40,15 +46,49 @@ pub struct FakeLanguageServers;
 
 impl LanguageServerBackend for FakeLanguageServers {
     fn providers(&self) -> Vec<ServerProvider> {
-        vec![ServerProvider {
-            id: FAKE_SERVER.into(),
-            label: "rust-analyzer".into(),
-            languages: vec!["rust".into()],
-        }]
+        let group = |id: &str, name: &str| LanguageGroup {
+            id: id.into(),
+            name: name.into(),
+        };
+        let java = group("java", "Java");
+        let [jdtls, java_next] = FAKE_JAVA_SERVERS;
+        vec![
+            ServerProvider {
+                id: FAKE_SERVER.into(),
+                label: "rust-analyzer".into(),
+                languages: vec!["rust".into()],
+                group: group("rust", "Rust"),
+                options: Vec::new(),
+            },
+            ServerProvider {
+                id: jdtls.into(),
+                label: "jdtls".into(),
+                languages: vec!["java".into()],
+                group: java.clone(),
+                options: Vec::new(),
+            },
+            ServerProvider {
+                id: java_next.into(),
+                label: "java-next".into(),
+                languages: vec!["java".into()],
+                group: java,
+                options: vec![ServerOption {
+                    key: "indexing".into(),
+                    name: "Indexing".into(),
+                    description: "Light reads the files you open and what they import. Full \
+                                  reads the whole worktree, which takes longer the first time"
+                        .into(),
+                    choices: vec![
+                        ("light".into(), "Light".into()),
+                        ("full".into(), "Full".into()),
+                    ],
+                }],
+            },
+        ]
     }
 
-    fn start(&self, _worktree: &Path, provider: &str) -> Starting {
-        if provider != FAKE_SERVER {
+    fn start(&self, _worktree: &Path, provider: &str, _options: &ServerOptions) -> Starting {
+        if provider != FAKE_SERVER && !FAKE_JAVA_SERVERS.contains(&provider) {
             return future::ready(Err(FixtureGap(format!(
                 "FakeLanguageServers has no server called {provider}"
             ))

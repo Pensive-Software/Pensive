@@ -3,7 +3,7 @@
 
 use gpui::{AnyView, App, AppContext, Entity, Window};
 use mock::Mock;
-use model::{ProjectId, Projects, fixtures};
+use model::{LanguageServerBackend, ProjectId, Projects, fixtures};
 
 use crate::root::Tarkka;
 
@@ -25,6 +25,8 @@ pub(crate) fn tarkka_on(
     cx: &mut App,
 ) -> Entity<Tarkka> {
     crate::declare_settings(cx);
+    // The servers the demo offers.
+    crate::languages::declare_settings(&fixtures::FakeLanguageServers.providers(), cx);
     let projects = cx.new(|_| projects);
     crate::project::base_branch::list_branches_unless_listed(projects.clone(), cx);
     cx.new(|cx| Tarkka::new(projects, project, window, cx))

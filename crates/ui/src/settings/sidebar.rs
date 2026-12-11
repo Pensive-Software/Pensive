@@ -286,7 +286,11 @@ mod tests {
     };
 
     fn category() -> Category {
-        let page = |name, settings: Vec<&'static dyn AnySetting>| Page { name, settings };
+        let page = |name, settings: Vec<&'static dyn AnySetting>| Page {
+            name,
+            settings,
+            cards: Vec::new(),
+        };
         Category {
             name: "Category",
             icon: IconName::Settings,

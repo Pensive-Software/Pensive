@@ -19,10 +19,12 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::{FutureExt, channel::oneshot, future};
-use model::{LanguageServerBackend, ServerProvider, Started, Starting};
+use model::{
+    LanguageGroup, LanguageServerBackend, ServerOptions, ServerProvider, Started, Starting,
+};
 
 use install::Installs;
-use servers::ServerKind;
+use servers::{ServerCommand, ServerKind};
 use session::Session;
 
 #[derive(Debug, Default)]
@@ -61,13 +63,19 @@ impl LanguageServerBackend for LanguageServers {
                 id: kind.program().into(),
                 label: kind.program().into(),
                 languages: kind.languages().iter().map(|&id| id.into()).collect(),
+                group: LanguageGroup {
+                    id: kind.group().into(),
+                    name: kind.group_name().into(),
+                },
+                options: Vec::new(),
             })
             .collect()
     }
 
     /// Installing can wait minutes for a download or another Tarkka's install, so it runs on a
     /// thread of its own rather than holding one other work needs.
-    fn start(&self, worktree: &Path, provider: &str) -> Starting {
+    /// None of its servers has options yet.
+    fn start(&self, worktree: &Path, provider: &str, _options: &ServerOptions) -> Starting {
         let Some(kind) = ServerKind::named(provider) else {
             return future::ready(Err(anyhow!(
                 "Tarkka doesn't know a language server called {provider}"
@@ -79,7 +87,15 @@ impl LanguageServerBackend for LanguageServers {
         let spawned = thread::Builder::new()
             .name(format!("{} start", kind.program()))
             .spawn(move || {
-                answer.send(start(kind, &worktree, folder)).ok();
+                let installed = install(kind, folder);
+                // Tarkka stopped waiting, as when the language was turned off while this
+                // installed, so the server isn't run only to be stopped.
+                if answer.is_canceled() {
+                    return;
+                }
+                answer
+                    .send(installed.and_then(|command| run(kind, &worktree, command)))
+                    .ok();
             });
         if let Err(error) = spawned {
             return future::ready(Err(error.into())).boxed();
@@ -93,18 +109,22 @@ impl LanguageServerBackend for LanguageServers {
     }
 }
 
-/// Installs `kind` into `folder` when it isn't there, and starts it for `worktree`.
-fn start(kind: ServerKind, worktree: &Path, folder: Option<PathBuf>) -> Result<Started> {
-    let root_uri = uri::folder_uri(worktree)?;
+/// Installs `kind` into `folder` when it isn't there, and says how to run it.
+fn install(kind: ServerKind, folder: Option<PathBuf>) -> Result<ServerCommand> {
     let Some(folder) = folder else {
         bail!(
             "There's no folder to install {} in. Set cache.folder in settings.toml to choose one",
             kind.program()
         );
     };
-    let command = Installs::new(folder)
+    Installs::new(folder)
         .install_for(kind)
-        .with_context(|| format!("Couldn't set up {} support", kind.label()))?;
+        .with_context(|| format!("Couldn't set up {} support", kind.label()))
+}
+
+/// Starts `kind` for `worktree` with `command`.
+fn run(kind: ServerKind, worktree: &Path, command: ServerCommand) -> Result<Started> {
+    let root_uri = uri::folder_uri(worktree)?;
     let mut process = Command::new(&command.program);
     process
         .args(&command.args)

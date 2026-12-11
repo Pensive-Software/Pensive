@@ -9,8 +9,8 @@ use std::{
 use anyhow::bail;
 use futures::{StreamExt, channel::mpsc::TryRecvError, executor::block_on};
 use model::{
-    Definition, FileEvent, LanguageServerBackend, LanguageSession, ServerProvider, SessionFile,
-    Started, TokenRole, fixtures::contract,
+    Definition, FileEvent, LanguageGroup, LanguageServerBackend, LanguageSession, ServerOptions,
+    ServerProvider, SessionFile, Started, TokenRole, fixtures::contract,
 };
 use serde_json::{Value, json};
 use text::{Rope, SourceId, SourceStamp, TextSnapshot};
@@ -522,10 +522,15 @@ impl LanguageServerBackend for PipedServers {
             id: "piped".into(),
             label: "piped".into(),
             languages: vec!["rust".into()],
+            group: LanguageGroup {
+                id: "rust".into(),
+                name: "Rust".into(),
+            },
+            options: Vec::new(),
         }]
     }
 
-    fn start(&self, worktree: &Path, provider: &str) -> Starting {
+    fn start(&self, worktree: &Path, provider: &str, _options: &ServerOptions) -> Starting {
         futures::future::ready(self.start_now(worktree, provider)).boxed()
     }
 }
@@ -578,8 +583,10 @@ fn the_backend_offers_each_server_for_its_languages_and_no_other() {
     assert_eq!(ids, ["rust-analyzer", "tsgo"]);
     assert_eq!(providers[1].languages, ["typescript", "tsx", "javascript"]);
     let worktree = tempfile::tempdir().unwrap();
-    assert!(block_on(backend.start(worktree.path(), "no-such-server")).is_err());
-    let error = block_on(backend.start(worktree.path(), "rust-analyzer"))
+    let options = ServerOptions::new();
+    assert!(block_on(backend.start(worktree.path(), "no-such-server", &options)).is_err());
+    assert_eq!(providers[1].group.name, "JavaScript and TypeScript");
+    let error = block_on(backend.start(worktree.path(), "rust-analyzer", &options))
         .err()
         .unwrap();
     assert!(
@@ -649,7 +656,8 @@ fn real_servers_report_problems_hints_hovers_and_definitions() {
             .unwrap();
         }
         std::fs::write(root.join(path), source).unwrap();
-        let Started { session, .. } = block_on(backend.start(&root, provider)).unwrap();
+        let Started { session, .. } =
+            block_on(backend.start(&root, provider, &ServerOptions::new())).unwrap();
         let text = snapshot(&SourceId::default(), 0, source);
         let (file, mut events) = session.open(Path::new(path), language, text).unwrap();
         let wrong = source.find("wrong").unwrap();

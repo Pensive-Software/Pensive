@@ -2,7 +2,7 @@
 //! matches.
 
 use components::{
-    Card, CategoryHeading, Icon, IconName, NavItem, NavList, PageHeading, SettingRow,
+    Card, CardLabel, CategoryHeading, Icon, IconName, NavItem, NavList, PageHeading, SettingRow,
 };
 use gpui::{AnyElement, App, Context, SharedString, div, prelude::*};
 use model::Desktop;
@@ -174,12 +174,25 @@ impl SettingsView {
                     page: index,
                 };
                 let tracked = category == self.current.category;
-                let rows = page.settings.iter().enumerate().map(|(place, setting)| {
-                    div()
-                        .relative()
-                        .child(self.row(*setting, None, &menus, cx))
-                        .when(tracked, |row| row.child(self.setting_marker(spot, place)))
-                });
+                let cards =
+                    page.card_ranges()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(card, (label, range))| {
+                            let rows = range.map(|place| {
+                                div()
+                                    .relative()
+                                    .child(self.row(page.settings[place], None, &menus, cx))
+                                    .when(tracked, |row| {
+                                        row.child(self.setting_marker(spot, place))
+                                    })
+                            });
+                            let id = ("page", (category * 100 + index) * 10 + card);
+                            div()
+                                .children(label.map(CardLabel::new))
+                                .when(label.is_none(), |card| card.mt_1p5())
+                                .child(Card::new(id).rows(rows))
+                        });
                 let block = div()
                     .when(index == 0, |block| {
                         block.child(CategoryHeading::new(
@@ -192,11 +205,7 @@ impl SettingsView {
                         0 => PageHeading::new(page.name).first(),
                         _ => PageHeading::new(page.name),
                     })
-                    .child(
-                        div()
-                            .mt_1p5()
-                            .child(Card::new(("page", category * 100 + index)).rows(rows)),
-                    )
+                    .children(cards)
                     .into_any_element();
                 (Anchor::Page(spot), block)
             })

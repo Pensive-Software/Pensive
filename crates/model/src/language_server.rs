@@ -5,6 +5,7 @@
 //! bytes in the snapshot a result is stamped with, never the server's own coordinates.
 
 use std::{
+    collections::BTreeMap,
     fmt::Debug,
     future::Future,
     ops::Range,
@@ -32,7 +33,42 @@ pub struct ServerProvider {
     pub label: String,
     /// The canonical IDs or aliases of the languages it analyzes.
     pub languages: Vec<String>,
+    /// The languages it analyzes as the user knows them. Servers for the same group are
+    /// alternatives, and one at a time analyzes it.
+    pub group: LanguageGroup,
+    /// What the user can choose about how it runs, such as how much it indexes.
+    pub options: Vec<ServerOption>,
 }
+
+/// Languages that share their servers, such as JavaScript and TypeScript, which Settings lists
+/// on one page.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LanguageGroup {
+    /// Its key in settings, such as `typescript`.
+    pub id: String,
+    /// Its name, such as "JavaScript and TypeScript".
+    pub name: String,
+}
+
+/// One choice about how a server runs, given to it as it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerOption {
+    /// Its key, such as `indexing`.
+    pub key: String,
+    pub name: String,
+    pub description: String,
+    /// Its values with their labels, the default first.
+    pub choices: Vec<(String, String)>,
+}
+
+impl ServerOption {
+    pub fn default_value(&self) -> &str {
+        self.choices.first().map_or("", |(value, _)| value)
+    }
+}
+
+/// The value of each of a server's options, by key.
+pub type ServerOptions = BTreeMap<String, String>;
 
 /// Nothing it does blocks: starting a server answers once it's running, and a running session's
 /// replies and events arrive on channels.
@@ -40,10 +76,11 @@ pub trait LanguageServerBackend: Send + Sync + Debug {
     /// Every server it can start.
     fn providers(&self) -> Vec<ServerProvider>;
 
-    /// Starts the server `provider` names for the worktree at `worktree`, answering once it's
-    /// installed, which can take minutes the first time, and its process runs. It then
-    /// initializes in the background, and files opened meanwhile wait for it.
-    fn start(&self, worktree: &Path, provider: &str) -> Starting;
+    /// Starts the server `provider` names for the worktree at `worktree`, with `options` holding
+    /// a value for each of its options, answering once it's installed, which can take minutes
+    /// the first time, and its process runs. It then initializes in the background, and files
+    /// opened meanwhile wait for it.
+    fn start(&self, worktree: &Path, provider: &str, options: &ServerOptions) -> Starting;
 }
 
 /// A server starting.

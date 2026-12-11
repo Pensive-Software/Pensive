@@ -24,6 +24,8 @@ use gpui::{
 #[cfg(feature = "mocks")]
 pub(crate) use mocks::mocks;
 use model::{Claim, Claims, ConfigFiles, Notice, Origin};
+#[cfg(test)]
+pub(crate) use outline::outline as outline_for_tests;
 use outline::{Category, outline};
 use search::search;
 use settings::{Scope, Settings};

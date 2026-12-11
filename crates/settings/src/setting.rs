@@ -38,16 +38,30 @@ impl Category {
     }
 }
 
-/// Where a setting is listed: a category, such as Appearance, and a page within it, such as Fonts.
+/// Where a setting is listed: a category, such as Appearance, and a page within it, such as Fonts,
+/// and the card on that page when it has more than one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
     pub category: &'static Category,
     pub name: &'static str,
+    /// The label over a card of its own, such as the settings of one server, or `None` for the
+    /// page's first card.
+    pub card: Option<&'static str>,
 }
 
 impl Page {
     pub const fn new(category: &'static Category, name: &'static str) -> Self {
-        Self { category, name }
+        Self {
+            category,
+            name,
+            card: None,
+        }
+    }
+
+    /// Lists the settings on this page in a card of their own, under `label`.
+    pub const fn card(mut self, label: &'static str) -> Self {
+        self.card = Some(label);
+        self
     }
 }
 
@@ -77,6 +91,13 @@ pub enum Control<T: 'static> {
     Select(fn(Scope, &App) -> Vec<Choice<T>>),
     /// Ordered choices stepped through one at a time, stopping at either end.
     Stepper(fn(Scope, &App) -> Vec<Choice<T>>),
+    /// [`Control::Segmented`] with choices known when a setting is made at runtime, such as one
+    /// for each value a server's option takes.
+    SegmentedList(Vec<Choice<T>>),
+    /// [`Control::Select`] with choices known when a setting is made at runtime, such as one for
+    /// each server a language has. Since every choice is known, the file can only hold one of
+    /// them.
+    SelectList(Vec<Choice<T>>),
     /// A folder, picked with the system's folder dialog. `pick` makes the value for the folder
     /// picked, and `unset` names what the default stands for in a scope, such as the folder it
     /// falls back to. The file can hold any value of the setting's type.
@@ -133,6 +154,7 @@ impl Control<bool> {
         Self::Switch(|_, _| [Choice::new(false, "Off"), Choice::new(true, "On")]);
 }
 
+#[derive(Clone)]
 pub struct Choice<T> {
     pub value: T,
     pub label: SharedString,
@@ -301,11 +323,12 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> Setting<T> {
     }
 
     fn choices(&self, scope: Scope, cx: &App) -> Vec<Choice<T>> {
-        match self.control {
+        match &self.control {
             Control::Switch(choices) => choices(scope, cx).into(),
             Control::Segmented(choices) | Control::Select(choices) | Control::Stepper(choices) => {
                 choices(scope, cx)
             }
+            Control::SegmentedList(choices) | Control::SelectList(choices) => choices.clone(),
             Control::Folder { .. } => Vec::new(),
         }
     }
@@ -374,6 +397,79 @@ pub trait AnySetting: Sync {
     fn reset(&self, cx: &mut App);
     /// Whether `scope`'s file can give this setting `value`, and why not.
     fn check(&self, value: &toml::Value, scope: Scope, cx: &App) -> Result<(), String>;
+    /// Whether the settings view and the palette list it in `scope`, which a setting that only
+    /// matters while another holds a value, such as a server's options while it's chosen, isn't
+    /// otherwise. Its value still reads and checks the same.
+    fn shown(&self, _scope: Scope, _cx: &App) -> bool {
+        true
+    }
+}
+
+/// Whether a setting shows in a scope.
+pub type ShownIn = Box<dyn Fn(Scope, &App) -> bool + Send + Sync>;
+
+/// A setting the settings view and the palette only list while `when` holds in a scope.
+pub struct ShownWhen<S: 'static> {
+    pub setting: &'static S,
+    pub when: ShownIn,
+}
+
+impl<S: AnySetting> AnySetting for ShownWhen<S> {
+    fn key(&self) -> &'static str {
+        self.setting.key()
+    }
+
+    fn name(&self) -> &'static str {
+        self.setting.name()
+    }
+
+    fn description(&self) -> &'static str {
+        self.setting.description()
+    }
+
+    fn state(&self, scope: Scope, cx: &App) -> ControlState {
+        self.setting.state(scope, cx)
+    }
+
+    fn step(&self, step: isize, scope: Scope, cx: &mut App) {
+        self.setting.step(step, scope, cx)
+    }
+
+    fn step_clamped(&self, step: isize, scope: Scope, cx: &mut App) {
+        self.setting.step_clamped(step, scope, cx)
+    }
+
+    fn choose(&self, index: usize, scope: Scope, cx: &mut App) {
+        self.setting.choose(index, scope, cx)
+    }
+
+    fn pick_folder(&self, folder: PathBuf, cx: &mut App) {
+        self.setting.pick_folder(folder, cx)
+    }
+
+    fn changed_from(&self, scope: Scope, cx: &App) -> Option<SharedString> {
+        self.setting.changed_from(scope, cx)
+    }
+
+    fn note(&self, scope: Scope, cx: &App) -> Option<Note> {
+        self.setting.note(scope, cx)
+    }
+
+    fn run_action(&self, index: usize, scope: Scope, cx: &mut App) {
+        self.setting.run_action(index, scope, cx)
+    }
+
+    fn reset(&self, cx: &mut App) {
+        self.setting.reset(cx)
+    }
+
+    fn check(&self, value: &toml::Value, scope: Scope, cx: &App) -> Result<(), String> {
+        self.setting.check(value, scope, cx)
+    }
+
+    fn shown(&self, scope: Scope, cx: &App) -> bool {
+        (self.when)(scope, cx) && self.setting.shown(scope, cx)
+    }
 }
 
 impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for Setting<T> {
@@ -395,11 +491,11 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + Sync> AnySetting for 
         let selected = choices.iter().position(|choice| choice.holds(&value));
         match self.control {
             Control::Switch(_) => ControlState::Toggle(selected == Some(1)),
-            Control::Segmented(_) => ControlState::Segmented {
+            Control::Segmented(_) | Control::SegmentedList(_) => ControlState::Segmented {
                 labels: choices.into_iter().map(|choice| choice.label).collect(),
                 selected,
             },
-            Control::Select(_) => ControlState::Select {
+            Control::Select(_) | Control::SelectList(_) => ControlState::Select {
                 label: self.label(&value, scope, cx),
                 sections: sections(&choices),
                 options: choices.into_iter().map(|choice| choice.label).collect(),
@@ -686,6 +782,36 @@ mod tests {
             assert_eq!(SHOWN.changed_from(Scope::Everywhere, cx), Some("On".into()));
             SHOWN.step(-1, Scope::Everywhere, cx);
             assert!(SHOWN.get_in(Scope::Everywhere, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_listed_select_takes_only_its_choices_and_shows_while_told(cx: &mut TestAppContext) {
+        let server: &'static Setting<String> = Box::leak(Box::new(Setting {
+            key: "server",
+            name: "Server",
+            description: "",
+            default: "one".into(),
+            control: Control::SelectList(vec![
+                Choice::new("one".into(), "One"),
+                Choice::new("two".into(), "Two"),
+            ]),
+        }));
+        let listed = ShownWhen {
+            setting: server,
+            when: Box::new(|scope, cx| SHOWN.get_in(scope, cx)),
+        };
+        cx.update(|cx| {
+            assert!(listed.check(&"two".into(), Scope::Everywhere, cx).is_ok());
+            assert_eq!(
+                listed.check(&"three".into(), Scope::Everywhere, cx),
+                Err(r#"expected one of "one", "two""#.to_string())
+            );
+            listed.choose(1, Scope::Everywhere, cx);
+            assert_eq!(server.get_in(Scope::Everywhere, cx), "two");
+            assert!(listed.shown(Scope::Everywhere, cx));
+            SHOWN.set(false, cx);
+            assert!(!listed.shown(Scope::Everywhere, cx));
         });
     }
 

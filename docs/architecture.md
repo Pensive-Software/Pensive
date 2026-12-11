@@ -61,7 +61,12 @@ project settings follow, since a fork or a copied folder can match that. Each en
 a hash of a key Tarkka keeps in that repository's own Git config when the user trusts it. A
 clone never copies Git config, so another repository later put at the same path has no key and
 is asked about again. A server that fails to start or stops isn't tried again until Tarkka
-restarts. `Document` opens its new side in the session while the file is on disk, sends each
+restarts, or until a project's choice of servers changes. Each server belongs to a group of
+languages, such as JavaScript and TypeScript, whose servers are alternatives. `ui` makes the
+Languages settings from the backend's servers before the settings file loads: whether a group
+has a server, which one when it has several, and each server's options. It gives each project
+its `ServerChoices`, and a change stops the servers no longer wanted, or wanted with other
+options, and moves documents to the ones that are. `Document` opens its new side in the session while the file is on disk, sends each
 revision as the server's copy, and keeps what comes back: diagnostics, each viewport's inlay
 hints and semantic tokens, and hovers. Every result is stamped with the snapshot its byte
 offsets are in, follows edits made since, and is dropped once those edits are no longer kept.
