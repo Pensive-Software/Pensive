@@ -15,7 +15,7 @@ use std::{
 };
 
 use anyhow::Result;
-use gpui::{Context, Entity, WeakEntity};
+use gpui::{Context, Entity, Task, WeakEntity};
 use language::{Capability, ProviderRegistration, Registry};
 
 use super::{ProjectId, Projects, Trust};
@@ -46,8 +46,12 @@ pub struct ServerChoices {
 }
 
 enum Slot {
-    /// With the documents waiting for it.
-    Starting(Vec<WeakEntity<Document>>),
+    /// With the documents waiting for it. Dropping the slot drops `start`, so a start that was
+    /// stopped or replaced never fills the slot that follows it, and its failure goes unreported.
+    Starting {
+        waiting: Vec<WeakEntity<Document>>,
+        start: Task<()>,
+    },
     Running(Arc<dyn LanguageSession>),
     /// It failed to start or stopped.
     Failed,
@@ -95,21 +99,25 @@ impl Projects {
         Arc::new(registry)
     }
 
-    /// Chooses the servers that analyze `project` and the options they start with, from now on.
-    /// A server it no longer chooses, or now starts with other options, stops, and each document
-    /// moves to the server it now wants.
+    /// Chooses the servers that analyze each project and the options they start with, from now
+    /// on. A server a project no longer chooses, or now starts with other options, stops, and
+    /// each document moves to the server it now wants.
     pub fn set_server_choices(
         &mut self,
-        project: ProjectId,
-        choices: ServerChoices,
+        choices: impl IntoIterator<Item = (ProjectId, ServerChoices)>,
         cx: &mut Context<Self>,
     ) {
-        if self.server_choices.get(&project) == Some(&choices) {
-            return;
+        let mut changed = false;
+        for (project, choices) in choices {
+            if self.server_choices.get(&project) != Some(&choices) {
+                self.server_choices.insert(project, choices);
+                changed = true;
+            }
         }
-        self.server_choices.insert(project, choices);
-        self.restart_changed_language_servers(cx);
-        cx.notify();
+        if changed {
+            self.restart_changed_language_servers(cx);
+            cx.notify();
+        }
     }
 
     /// The choices for the project `worktree` is in, once settings made them.
@@ -252,7 +260,14 @@ impl Projects {
                     document.attach_language_server(&provider, &session, cx)
                 });
             }
-            Some(Slot::Starting(waiting)) => waiting.push(document.downgrade()),
+            Some(Slot::Starting { waiting, .. }) => {
+                if !waiting
+                    .iter()
+                    .any(|waits| waits.entity_id() == document.entity_id())
+                {
+                    waiting.push(document.downgrade());
+                }
+            }
             Some(Slot::Failed) => {}
             // Never started, or stopped without telling yet.
             Some(Slot::Running(_)) | None => self.start_language_server(key, document, cx),
@@ -302,24 +317,27 @@ impl Projects {
             .iter()
             .find(|provider| provider.id == key.1)
             .map_or_else(|| key.1.clone(), |provider| provider.label.clone());
-        servers
-            .sessions
-            .insert(key.clone(), Slot::Starting(vec![document.downgrade()]));
         servers.started_with.insert(key.clone(), options.clone());
         let (worktree, provider) = key.clone();
-        let start = servers.backend.wait(
+        let started = servers.backend.wait(
             format!("Couldn't start {label}"),
             |backend| backend.start(&worktree, &provider, &options),
             cx,
         );
-        cx.spawn(async move |this, cx| {
-            let started = start.await;
-            this.update(cx, |this, cx| {
-                this.language_server_started(key, label, started, cx)
-            })
-            .ok();
-        })
-        .detach();
+        let start = cx.spawn({
+            let key = key.clone();
+            async move |this, cx| {
+                let started = started.await;
+                this.update(cx, |this, cx| {
+                    this.language_server_started(key, label, started, cx)
+                })
+                .ok();
+            }
+        });
+        let waiting = vec![document.downgrade()];
+        servers
+            .sessions
+            .insert(key, Slot::Starting { waiting, start });
     }
 
     fn language_server_started(
@@ -333,7 +351,11 @@ impl Projects {
             return;
         };
         let waiting = match servers.sessions.remove(&key) {
-            Some(Slot::Starting(waiting)) => waiting,
+            // This is `start` finishing, so it has nothing left to cancel.
+            Some(Slot::Starting { waiting, start }) => {
+                start.detach();
+                waiting
+            }
             // Replaced meanwhile, as by a new backend.
             Some(slot) => {
                 servers.sessions.insert(key, slot);
@@ -579,7 +601,7 @@ mod tests {
                 options: HashMap::from([(java_next.into(), indexing(value))]),
             };
             projects.update(cx, |projects, cx| {
-                projects.set_server_choices(TARKKA, choices, cx)
+                projects.set_server_choices([(TARKKA, choices)], cx)
             });
             cx.run_until_parked();
         };
@@ -602,5 +624,67 @@ mod tests {
                 (java_next.into(), indexing("full")),
             ]
         );
+    }
+    #[gpui::test]
+    async fn a_start_chosen_away_from_while_starting_leaves_the_one_after_it_alone(
+        cx: &mut TestAppContext,
+    ) {
+        let servers = Arc::new(Controlled::default());
+        let projects = cx.new(|_| fixtures::trusting(Arc::default()));
+        projects.update(cx, |projects, cx| {
+            projects.set_language_servers(servers.clone(), cx)
+        });
+        let key = FileKey {
+            source: Source::Uncommitted,
+            path: SYNTAX_SAMPLE.into(),
+        };
+        projects
+            .update(cx, |projects, cx| {
+                projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let document = projects.read_with(cx, |projects, _| {
+            let document = projects.document(Path::new(TARKKA_ROOT), &key);
+            document.unwrap().clone()
+        });
+        let [_, java_next] = FAKE_JAVA_SERVERS;
+        let choose = |indexing: &str, cx: &mut TestAppContext| {
+            let choices = ServerChoices {
+                servers: HashMap::from([("java".into(), Some(java_next.into()))]),
+                options: HashMap::from([(
+                    java_next.into(),
+                    ServerOptions::from([("indexing".into(), indexing.into())]),
+                )]),
+            };
+            projects.update(cx, |projects, cx| {
+                projects.set_server_choices([(TARKKA, choices)], cx)
+            });
+            cx.run_until_parked();
+        };
+        // jdtls, then java-next with light indexing, are both still starting when full indexing
+        // is chosen.
+        choose("light", cx);
+        choose("full", cx);
+        let mut gates = std::mem::take(&mut *servers.gates.lock().unwrap());
+        assert_eq!(gates.len(), 3);
+        let latest = gates.pop().unwrap();
+        // The earlier starts were dropped, so nobody waits at their gates.
+        for gate in gates {
+            gate.send(()).ok();
+        }
+        cx.run_until_parked();
+        document.read_with(cx, |document, _| {
+            assert_eq!(document.language_server(), None)
+        });
+
+        latest.send(()).unwrap();
+        cx.run_until_parked();
+        document.read_with(cx, |document, _| {
+            assert_eq!(document.language_server(), Some(java_next));
+        });
+        let notices = cx.update(Notices::global);
+        notices.read_with(cx, |notices, _| assert_eq!(notices.held().len(), 0));
     }
 }

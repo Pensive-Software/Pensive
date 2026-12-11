@@ -37,7 +37,10 @@ use theme::{Dp, dp};
 
 #[cfg(feature = "mocks")]
 pub use demo_window::open_demo_window;
-pub use languages::{declare_settings as declare_language_settings, follow_language_servers};
+pub use languages::{
+    apply as apply_language_settings, declare_settings as declare_language_settings,
+    follow_language_servers,
+};
 #[cfg(feature = "mocks")]
 pub use mock_browser::MockThumbnails;
 pub use palette::{Keyword, NewRepository, PaletteEvent, PaletteView, Tab};

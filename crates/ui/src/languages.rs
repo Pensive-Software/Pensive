@@ -188,7 +188,10 @@ pub fn follow_language_servers(projects: Entity<Projects>, cx: &mut App) {
         .detach();
 }
 
-fn apply(projects: &Entity<Projects>, cx: &mut App) {
+/// Chooses each open project's servers and their options from its settings now, as
+/// [`follow_language_servers`] does whenever they change. Call it where servers might start
+/// before that hears of settings just loaded.
+pub fn apply(projects: &Entity<Projects>, cx: &mut App) {
     let Some(made) = cx.try_global::<LanguageSettings>() else {
         return;
     };
@@ -198,11 +201,7 @@ fn apply(projects: &Entity<Projects>, cx: &mut App) {
         .iter()
         .map(|project| (project.id, made.choices(Scope::Project(project.id.0), cx)))
         .collect();
-    projects.update(cx, |projects, cx| {
-        for (project, choices) in chosen {
-            projects.set_server_choices(project, choices, cx);
-        }
-    });
+    projects.update(cx, |projects, cx| projects.set_server_choices(chosen, cx));
 }
 
 /// `text` for as long as the app runs, which a setting made at runtime names itself with.
