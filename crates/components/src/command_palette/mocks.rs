@@ -4,7 +4,7 @@ use std::iter::once;
 
 use gpui::{AnyElement, AnyView, App, div, prelude::*};
 use mock::Mock;
-use theme::DensityPreset;
+use theme::{DensityPreset, dp};
 
 use super::{CommandPalette, KeyHint, PaletteChip, PaletteEntry, PaletteSection, TrailingText};
 use crate::{Button, ButtonStyle, IconButton, IconName, SegmentedControl, Select, Toggle};
@@ -31,6 +31,7 @@ pub(crate) fn mocks() -> Vec<Mock> {
         calm("find_settings", || framed(find_settings())),
         calm("trailing", || framed(trailing())),
         calm("asking", || framed(asking())),
+        calm("menu", || framed(menu())),
         dense("project_dense", |_, cx| in_dense(cx, || framed(project()))),
         dense("settings_dense", |_, cx| {
             in_dense(cx, || framed(settings()))
@@ -518,6 +519,51 @@ fn asking() -> CommandPalette {
             .aside("Compared with master"),
         )
         .selected(1)
+}
+
+/// As a menu under the control that opened it: a short field, a few rows, and its commands under
+/// a rule.
+pub(crate) fn menu() -> CommandPalette {
+    let branch = |name: &str, when: &str| {
+        PaletteEntry::new(name.to_string())
+            .icon(IconName::GitBranch)
+            .code()
+            .when(when.to_string())
+    };
+    let remote = |name: &str, when: &str| branch(name, when).icon(IconName::Cloud);
+    CommandPalette::new()
+        .menu(dp(460.))
+        .placeholder("Search branches")
+        .section(PaletteSection::new(
+            "Local",
+            [
+                branch("morgan/gui-tooltips", "1d").trailing(
+                    TrailingText::new("2")
+                        .icon(IconName::ArrowUpFromLine)
+                        .color(|colors| colors.diff_added),
+                ),
+                branch("fix/crash-on-resize", "1w").trailing(TrailingText::new("Remote deleted")),
+                branch("master", "2w").trailing(
+                    TrailingText::new("12")
+                        .icon(IconName::ArrowDownToLine)
+                        .color(|colors| colors.accent_fg),
+                ),
+            ],
+        ))
+        .section(
+            PaletteSection::new(
+                "Remote",
+                [
+                    remote("origin/release/1.9", "2d"),
+                    remote("origin/agent/color-roles", "1w"),
+                ],
+            )
+            .aside("Fetched 4m ago"),
+        )
+        .section(PaletteSection::ruled([
+            PaletteEntry::new("New branch…").icon(IconName::Plus)
+        ]))
+        .selected(0)
 }
 
 /// What a scope can put before the time. Only the gray time is the default.

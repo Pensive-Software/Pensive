@@ -186,6 +186,8 @@ struct ProjectState {
     themes: Option<Vec<TomlFile>>,
     /// When a background fetch last started.
     fetched: Option<SystemTime>,
+    /// When a fetch last finished, the user's or a background one.
+    fetch_finished: Option<SystemTime>,
     /// The last background fetch, which says whether a remote branch moved, at once once done.
     fetching: Option<Shared<Task<bool>>>,
     /// The commits the base lacks of each branch. None until read.

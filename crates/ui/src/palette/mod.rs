@@ -1,9 +1,11 @@
-//! The command palette's view: the query, tab, keyword and selection, and what the keys do.
+//! The command palette's view: the query, tab, keyword and selection, and what the keys do. It
+//! also shows as a menu under the title bar, which lists in place of a tab or keyword.
 
 mod commands;
 mod deletion;
 mod items;
 mod keyword;
+mod menu;
 mod merges;
 mod options;
 mod results;
@@ -37,6 +39,7 @@ use crate::{
 };
 pub use deletion::{Deletion, Target};
 pub use keyword::Keyword;
+pub use menu::TitleMenu;
 pub(crate) use options::{CATEGORY, OPEN_ON, declare as declare_settings, scrim};
 use results::{Item, Query, Results, SettingRow, results};
 
@@ -244,6 +247,8 @@ pub struct PaletteView {
     input: Entity<TextInput>,
     tab: Tab,
     keyword: Option<Keyword>,
+    /// The title bar menu it's shown as, until a row of it goes on to one of the palette's lists.
+    menu: Option<TitleMenu>,
     selected: usize,
     scroll: SmoothScroll,
     /// The menu of the setting dropdown that's open, by the setting's key.
@@ -270,6 +275,7 @@ impl PaletteView {
             input,
             tab: Tab::All,
             keyword: None,
+            menu: None,
             selected: 0,
             scroll: SmoothScroll::new(),
             menus: Popover::default(),
@@ -293,6 +299,7 @@ impl PaletteView {
         self.shown = shown;
         self.tab = tab;
         self.keyword = None;
+        self.menu = None;
         self.selected = 0;
         self.asking = None;
         self.overlay = overlay;
@@ -300,14 +307,42 @@ impl PaletteView {
         self.update_placeholder(cx);
     }
 
-    /// The worktree list says which branches are merged, so it counts what the base lacks.
-    pub fn set_keyword(&mut self, keyword: Option<Keyword>, cx: &mut Context<Self>) {
-        if let (Some(Keyword::Worktree), Some((project, _))) = (&keyword, &self.shown) {
+    /// Starts over as `menu`, for the project and worktree open in this window.
+    pub fn open_menu(
+        &mut self,
+        shown: Option<(ProjectId, PathBuf)>,
+        menu: TitleMenu,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset(shown, Tab::All, true, cx);
+        self.menu = Some(menu);
+        self.update_placeholder(cx);
+        if menu == TitleMenu::Worktrees {
+            self.read_unmerged(cx);
+        }
+    }
+
+    /// The title bar menu it's shown as, if it is.
+    pub fn menu(&self) -> Option<TitleMenu> {
+        self.menu
+    }
+
+    /// A list of worktrees says which branches are merged, so it counts what the base lacks.
+    fn read_unmerged(&self, cx: &mut Context<Self>) {
+        if let Some((project, _)) = self.shown {
             self.projects
-                .update(cx, |projects, cx| projects.read_unmerged(*project, cx))
+                .update(cx, |projects, cx| projects.read_unmerged(project, cx))
                 .detach();
         }
+    }
+
+    /// A keyword set from a menu's row leaves the menu for the palette's list.
+    pub fn set_keyword(&mut self, keyword: Option<Keyword>, cx: &mut Context<Self>) {
+        if keyword == Some(Keyword::Worktree) {
+            self.read_unmerged(cx);
+        }
         self.keyword = keyword;
+        self.menu = None;
         self.selected = 0;
         self.asking = None;
         self.update_placeholder(cx);
@@ -338,10 +373,11 @@ impl PaletteView {
         cx.notify();
     }
 
-    /// Turns a keyword typed at the start of the query into its chip or tab.
+    /// Turns a keyword typed at the start of the query into its chip or tab. A menu has neither,
+    /// so there it's searched for as typed.
     fn query_changed(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().clone();
-        if let Some((typed, rest)) = Typed::parse(&text) {
+        if let Some((typed, rest)) = Typed::parse(&text).filter(|_| self.menu.is_none()) {
             match typed {
                 Typed::Tab(tab) => self.set_tab(tab, cx),
                 Typed::Keyword(keyword) => self.set_keyword(Some(keyword), cx),
@@ -355,9 +391,10 @@ impl PaletteView {
     }
 
     fn update_placeholder(&mut self, cx: &mut Context<Self>) {
-        let placeholder = match &self.keyword {
-            Some(keyword) => keyword.placeholder(),
-            None => self.tab.placeholder(),
+        let placeholder = match (self.menu, &self.keyword) {
+            (Some(menu), _) => menu.placeholder(),
+            (None, Some(keyword)) => keyword.placeholder(),
+            (None, None) => self.tab.placeholder(),
         };
         self.input
             .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
@@ -401,6 +438,7 @@ impl PaletteView {
             desktop: &Desktop::global(cx),
             tab: self.tab,
             keyword: self.keyword.as_ref(),
+            menu: self.menu,
             text,
             settings: &setting_rows,
             active_days: options::ACTIVE_DAYS.get_in(shown, cx).max(1),
@@ -457,7 +495,11 @@ impl PaletteView {
     }
 
     /// Moves `step` tabs over, wrapping around. With a keyword set, Tab drops it and goes to All.
+    /// A menu has no tabs.
     fn cycle_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            return;
+        }
         let tab = match self.keyword {
             Some(_) => Tab::All,
             None => {
@@ -518,9 +560,11 @@ impl PaletteView {
         }
     }
 
-    /// What the trash deletes on the row that does `action`. Only the worktree list has one.
+    /// What the trash deletes on the row that does `action`. Only the worktree list and the
+    /// worktree menu have one.
     fn deletion(&self, action: &Action, cx: &App) -> Option<Deletion> {
-        let listed = self.keyword == Some(Keyword::Worktree);
+        let listed =
+            self.keyword == Some(Keyword::Worktree) || self.menu == Some(TitleMenu::Worktrees);
         let shown = self.shown.as_ref();
         let shown = shown.map(|(project, worktree)| (*project, worktree.as_path()));
         Deletion::of(self.projects.read(cx), shown, action).filter(|_| listed)
@@ -567,10 +611,11 @@ impl PaletteView {
         cx.notify();
     }
 
-    /// A click on a row that's asking is no answer: its button is.
-    fn click(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// A click on a row that's asking is no answer: its button is. `secondary` is a click with
+    /// Ctrl held, or Cmd on macOS, which does what those do with Enter.
+    fn click(&mut self, index: usize, secondary: bool, cx: &mut Context<Self>) {
         if index != self.selected || !self.asks(cx) {
-            self.activate(index, false, cx);
+            self.activate(index, secondary, cx);
         }
     }
 
@@ -717,7 +762,7 @@ impl PaletteView {
         if self.change_choice(1, cx) {
             return;
         }
-        let at_end = self.input.read(cx).cursor_at_end();
+        let at_end = self.input.read(cx).cursor_at_end() && self.menu.is_none();
         let narrow = at_end
             .then(|| self.item(self.selected, cx))
             .flatten()
@@ -813,8 +858,8 @@ impl Render for PaletteView {
         let on_tab = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {
             palette.set_tab(Tab::ALL[index], cx)
         });
-        let on_activate = view_callback_with(cx, |palette: &mut Self, index: usize, _, cx| {
-            palette.click(index, cx)
+        let on_activate = view_callback_with(cx, |palette: &mut Self, index: usize, window, cx| {
+            palette.click(index, window.modifiers().secondary(cx), cx)
         });
 
         let tabs: &[&str] = if options::SHOW_TABS.get_in(self.scope(), cx) {
@@ -823,7 +868,6 @@ impl Render for PaletteView {
             &[]
         };
         let mut palette = CommandPalette::new()
-            .fill()
             .input(self.input.clone())
             .scroll(self.scroll.handle().clone())
             .on_wheel({
@@ -834,14 +878,23 @@ impl Render for PaletteView {
                     wheel(event, window, cx)
                 }
             })
-            .tabs(tabs.iter().copied(), tab)
-            .on_tab(on_tab)
-            .on_activate(on_activate)
-            .on_settings(view_callback(cx, |_: &mut Self, _, cx| {
-                cx.emit(PaletteEvent::OpenSettings {
-                    at: Some(Place::Category(&CATEGORY)),
-                })
-            }));
+            .on_activate(on_activate);
+        palette = match self.menu {
+            Some(menu) => palette
+                .menu(menu.width())
+                .on_click_out(view_callback(cx, |_: &mut Self, _, cx| {
+                    cx.emit(PaletteEvent::Dismiss)
+                })),
+            None => palette
+                .fill()
+                .tabs(tabs.iter().copied(), tab)
+                .on_tab(on_tab)
+                .on_settings(view_callback(cx, |_: &mut Self, _, cx| {
+                    cx.emit(PaletteEvent::OpenSettings {
+                        at: Some(Place::Category(&CATEGORY)),
+                    })
+                })),
+        };
         if let Some(chip) = chip {
             palette = palette.chip(chip);
         }
@@ -850,20 +903,21 @@ impl Render for PaletteView {
         }
         let menus = SettingMenus::new(&self.menus, cx);
         for section in results.sections {
-            let mut palette_section = PaletteSection::new(
-                section.label,
-                section.items.into_iter().map(|item| match item.action {
-                    ref action if let Some(deletion) = self.deletion(action, cx) => {
-                        self.deletable(item.entry, deletion, cx)
-                    }
-                    Action::Stashed(_, sha) => item.entry.hover_control(drop_button(sha, cx)),
-                    Action::Step(key) => match setting_control_for(self, key, &menus, cx) {
-                        Some(control) => item.entry.control(control),
-                        None => item.entry,
-                    },
-                    _ => item.entry,
-                }),
-            );
+            let entries = section.items.into_iter().map(|item| match item.action {
+                ref action if let Some(deletion) = self.deletion(action, cx) => {
+                    self.deletable(item.entry, deletion, cx)
+                }
+                Action::Stashed(_, sha) => item.entry.hover_control(drop_button(sha, cx)),
+                Action::Step(key) => match setting_control_for(self, key, &menus, cx) {
+                    Some(control) => item.entry.control(control),
+                    None => item.entry,
+                },
+                _ => item.entry,
+            });
+            let mut palette_section = match section.label {
+                Some(label) => PaletteSection::new(label, entries),
+                None => PaletteSection::ruled(entries),
+            };
             if let Some(aside) = section.aside {
                 palette_section = palette_section.aside(aside);
             }
@@ -872,7 +926,7 @@ impl Render for PaletteView {
         if count > 0 {
             palette = palette.selected(selected);
         }
-        if self.overlay {
+        if self.overlay && self.menu.is_none() {
             palette =
                 palette
                     .overlay()

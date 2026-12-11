@@ -4,7 +4,9 @@ use std::{ops::Range, path::PathBuf, time::SystemTime};
 
 use components::{IconName, KeyHint, Leading, PaletteEntry, TrailingText};
 use gpui::SharedString;
-use model::{Branch, Checkout, Project, ProjectId, RemoteBranch, Stash, Tracking, Work, WorkKind};
+use model::{
+    Branch, Checkout, Project, ProjectId, RemoteBranch, Repository, Stash, Tracking, Work, WorkKind,
+};
 use settings::ControlState;
 
 use crate::{age::age, fuzzy::Fuzzy, project::StashVerb};
@@ -30,6 +32,8 @@ pub(super) enum Candidate<'a> {
     Worktree(ListedWorktree<'a>),
     /// A branch a new worktree can check out.
     FreeBranch(FreeBranch<'a>),
+    /// A remote branch of the project, to check out in the worktree the window shows.
+    RemoteBranch(ProjectId, &'a RemoteBranch),
     /// A branch to merge into the window's.
     MergeFrom(MergeFrom<'a>),
     /// A stash made on the branch the window shows.
@@ -47,6 +51,7 @@ impl Candidate<'_> {
             Self::Setting(row) => row.setting.name(),
             Self::Worktree(worktree) => worktree.label(),
             Self::FreeBranch(branch) => branch.label(),
+            Self::RemoteBranch(_, branch) => branch.full_name(),
             Self::MergeFrom(branch) => branch.label(),
             Self::StashHere(stash) | Self::StashElsewhere(stash) => &stash.message,
         }
@@ -94,6 +99,18 @@ impl Candidate<'_> {
             Self::Setting(row) => setting_item(query, row, matches),
             Self::Worktree(worktree) => worktree.item(query, matches),
             Self::FreeBranch(branch) => branch.item(query, matches),
+            Self::RemoteBranch(project, branch) => {
+                let branch = ListedBranch::Remote(branch);
+                Item {
+                    entry: branch_entry(query, project, branch, matches),
+                    action: Action::CheckOut {
+                        project,
+                        checkout: branch.checkout(),
+                    },
+                    secondary: Action::None,
+                    narrow: None,
+                }
+            }
             Self::MergeFrom(branch) => branch.item(query, matches),
             Self::StashHere(stash) => stash_item(query, stash, None, matches),
             Self::StashElsewhere(stash) => {
@@ -163,6 +180,35 @@ impl<'a> ListedBranch<'a> {
             Self::Remote(branch) => branch.last_commit,
         }
     }
+
+    /// How it's checked out: a remote branch as a new local one that tracks it.
+    pub fn checkout(self) -> Checkout {
+        match self {
+            Self::Local(branch) => Checkout::Existing(branch.name.clone()),
+            Self::Remote(branch) => Checkout::Track {
+                branch: branch.name().to_owned().into(),
+                upstream: branch.full_name().clone(),
+            },
+        }
+    }
+}
+
+/// The remote branches with no local branch of their name. Of several remotes' copies of one
+/// branch, the newest is listed.
+pub(super) fn remote_only(repository: &Repository) -> Vec<&RemoteBranch> {
+    let local_exists = |name: &str| repository.branches.iter().any(|it| it.name == name);
+    let mut remote: Vec<&RemoteBranch> = Vec::new();
+    for branch in &repository.remote_branches {
+        if local_exists(branch.name()) {
+            continue;
+        }
+        match remote.iter_mut().find(|it| it.name() == branch.name()) {
+            Some(listed) if listed.last_commit < branch.last_commit => *listed = branch,
+            Some(_) => {}
+            None => remote.push(branch),
+        }
+    }
+    remote
 }
 
 /// A local or remote branch of `project`, with its last commit's age. A local one also says how

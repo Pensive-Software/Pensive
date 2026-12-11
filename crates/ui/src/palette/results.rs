@@ -14,6 +14,7 @@ use super::{
     Action, Confirm, ConfirmSecondary, CreateBranch, Keyword, NewRepository, Tab,
     commands::{Command, Listed, commands},
     items::{Candidate, project_item, rank},
+    menu::{self, TitleMenu},
     merges,
     options::days_label,
     worktrees,
@@ -34,6 +35,8 @@ pub(crate) struct Query<'a> {
     pub desktop: &'a Desktop,
     pub tab: Tab,
     pub keyword: Option<&'a Keyword>,
+    /// The title bar menu the palette is shown as, which lists in place of a tab or keyword.
+    pub menu: Option<TitleMenu>,
     pub text: &'a str,
     pub settings: &'a [SettingRow],
     /// How far back the Active tab looks.
@@ -67,7 +70,7 @@ impl Query<'_> {
     }
 
     /// The changes in the worktree this window shows, once they're read.
-    fn changes(&self) -> Option<&Changes> {
+    pub fn changes(&self) -> Option<&Changes> {
         let changes = self
             .shown_worktree()
             .and_then(|it| self.projects.changes(it));
@@ -101,7 +104,8 @@ pub(crate) struct Item {
 }
 
 pub(crate) struct Section {
-    pub label: SharedString,
+    /// `None` for the commands that end a menu, under a rule.
+    pub label: Option<SharedString>,
     pub aside: Option<SharedString>,
     pub items: Vec<Item>,
 }
@@ -119,6 +123,9 @@ impl Results {
 }
 
 pub(crate) fn results(query: &Query) -> Results {
+    if let Some(menu) = query.menu {
+        return menu::results(query, menu);
+    }
     match (query.keyword, query.tab) {
         (Some(Keyword::Project(Some(id))), _) => in_project(query, *id),
         (Some(Keyword::Project(None)), _) => one_section(
@@ -190,7 +197,7 @@ fn one_section(label: &str, items: Vec<Item>) -> Results {
 /// A section, or nothing when it has no rows.
 pub(super) fn section(label: &str, items: Vec<Item>) -> Option<Section> {
     (!items.is_empty()).then(|| Section {
-        label: label.to_string().into(),
+        label: Some(label.to_string().into()),
         aside: None,
         items,
     })
@@ -675,7 +682,10 @@ mod tests {
         results
             .sections
             .into_iter()
-            .map(|section| format!("{} ({})", section.label, section.items.len()))
+            .map(|section| {
+                let label = section.label.unwrap_or_default();
+                format!("{label} ({})", section.items.len())
+            })
             .collect()
     }
 
@@ -692,6 +702,7 @@ mod tests {
             desktop: Box::leak(Box::default()),
             tab,
             keyword,
+            menu: None,
             text,
             settings: &[],
             active_days: 7,

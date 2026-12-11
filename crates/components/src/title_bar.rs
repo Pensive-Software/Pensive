@@ -1,17 +1,19 @@
-//! The title bar Tarkka draws: project › branch on the left, and background work, the notice
-//! badge, the Run button and the window
+//! The title bar Tarkka draws: project › branch and the worktree count on the left, each opening
+//! a menu under it, and background work, the notice badge, the Run button and the window
 //! controls, with the empty space dragging the window.
 
 use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Div, ElementId, Entity, MouseButton, Pixels, Point,
-    SharedString, Stateful, Window, WindowControlArea, div, ease_out_quint, point, prelude::*, px,
+    SharedString, Stateful, Window, WindowControlArea, anchored, deferred, div, ease_out_quint,
+    point, prelude::*, px,
 };
 use theme::{ActiveTheme, Dp, HAIRLINE, IconSize, Typeset, dp, faded};
 
 use crate::{
     Breadcrumb, Callback, Icon, IconButton, IconName, Tone, callback,
+    tooltip::text_tooltip,
     transition::{mix, transition},
 };
 
@@ -26,6 +28,8 @@ const TRAFFIC_LIGHTS_WIDTH: Dp = dp(76.);
 const TILE: Dp = dp(20.);
 /// Inside a crumb, either side of what it holds.
 const CRUMB_PADDING: Dp = dp(6.);
+/// Kept between a crumb's menu and the window's edges.
+const MENU_MARGIN: Dp = dp(8.);
 
 /// The project shown in the title bar.
 pub struct TitleBarProject {
@@ -33,6 +37,16 @@ pub struct TitleBarProject {
     pub initial: SharedString,
     pub name: SharedString,
     pub branch: Option<SharedString>,
+    /// How many worktrees it has. Past its main one, a button after the branch says so.
+    pub worktrees: usize,
+}
+
+/// A part of the title bar that opens a menu under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleBarCrumb {
+    Project,
+    Branch,
+    Worktrees,
 }
 
 #[derive(IntoElement)]
@@ -46,6 +60,8 @@ pub struct TitleBar {
     controls: bool,
     on_project: Option<Callback<()>>,
     on_branch: Option<Callback<()>>,
+    on_worktrees: Option<Callback<()>>,
+    menu: Option<(TitleBarCrumb, AnyElement)>,
     restricted: bool,
     on_restricted: Option<Callback<()>>,
     activity: Option<AnyElement>,
@@ -74,6 +90,8 @@ impl TitleBar {
             controls: false,
             on_project: None,
             on_branch: None,
+            on_worktrees: None,
+            menu: None,
             restricted: false,
             on_restricted: None,
             activity: None,
@@ -124,6 +142,18 @@ impl TitleBar {
         self
     }
 
+    pub fn on_worktrees(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_worktrees = Some(callback(handler));
+        self
+    }
+
+    /// The menu open under `crumb`, which draws pressed and takes no click while it is: a click
+    /// there is outside the menu, which closes it.
+    pub fn menu(mut self, crumb: TitleBarCrumb, menu: impl IntoElement) -> Self {
+        self.menu = Some((crumb, menu.into_any_element()));
+        self
+    }
+
     /// Says after the crumbs that the project's repository isn't trusted, so its language
     /// servers and Run are off.
     pub fn restricted(mut self, restricted: bool) -> Self {
@@ -167,24 +197,37 @@ impl RenderOnce for TitleBar {
                 .id(id)
                 .debug_selector(|| id.into())
                 .occlude()
+                .relative()
                 .flex()
                 .items_center()
                 .gap_2()
                 .h(dp(28.))
                 .px(CRUMB_PADDING)
                 .rounded(density.radius_md)
-                .hover(|crumb| crumb.bg(colors.surface_raised))
+        };
+        let bar_height = density.row_height + dp(12.);
+        let mut menu = self.menu;
+        let open = menu.as_ref().map(|(crumb, _)| *crumb);
+        // `crumb` with its menu under it while that's open, or else taking a click, which
+        // `on_click` answers by opening it.
+        let mut opening = |crumb: Stateful<Div>, opens, on_click: Option<Callback<()>>| {
+            let menu = menu.take_if(|(open, _)| *open == opens);
+            match menu {
+                Some((_, menu)) => crumb
+                    .bg(colors.surface_selected)
+                    .child(menu_under(menu, bar_height, window)),
+                None => clicked(crumb, on_click, colors),
+            }
         };
 
         let mut settings = self.settings_open.then(|| {
-            crumb("settings-crumb")
-                .child(
-                    div()
-                        .typeset(density.body)
-                        .text_color(colors.text_strong)
-                        .child("Settings"),
-                )
-                .into_any_element()
+            let settings = crumb("settings-crumb").child(
+                div()
+                    .typeset(density.body)
+                    .text_color(colors.text_strong)
+                    .child("Settings"),
+            );
+            clicked(settings, None, colors).into_any_element()
         });
         let location = self.project.map(|project| {
             let name = crumb("project")
@@ -205,15 +248,17 @@ impl RenderOnce for TitleBar {
                         .typeset(density.body)
                         .text_color(colors.text_strong)
                         .child(project.name),
-                )
-                .when_some(self.on_project, |crumb, handler| {
-                    crumb.on_click(move |_, window, cx| handler((), window, cx))
-                });
+                );
+            let name = match self.settings_open {
+                // There the project's crumb goes back to the project.
+                true => clicked(name, self.on_project, colors),
+                false => opening(name, TitleBarCrumb::Project, self.on_project),
+            };
             let branch = project
                 .branch
                 .filter(|_| !self.settings_open)
                 .map(|branch| {
-                    crumb("branch")
+                    let branch = crumb("branch")
                         .gap_1p5()
                         .child(
                             Icon::new(IconName::GitBranch)
@@ -226,11 +271,29 @@ impl RenderOnce for TitleBar {
                                 .typeset(density.small)
                                 .text_color(colors.text)
                                 .child(branch),
-                        )
-                        .when_some(self.on_branch, |crumb, handler| {
-                            crumb.on_click(move |_, window, cx| handler((), window, cx))
-                        })
+                        );
+                    opening(branch, TitleBarCrumb::Branch, self.on_branch)
                 });
+            let worktrees = (project.worktrees > 1 && !self.settings_open).then(|| {
+                let worktrees = crumb("worktrees")
+                    .gap_1p5()
+                    .ml_0p5()
+                    .child(
+                        Icon::new(IconName::FolderGit2)
+                            .size(IconSize::Medium)
+                            .color(colors.text_muted),
+                    )
+                    .child(
+                        div()
+                            .typeset(density.small)
+                            .text_color(colors.text)
+                            .child(project.worktrees.to_string()),
+                    )
+                    .when(open != Some(TitleBarCrumb::Worktrees), |worktrees| {
+                        worktrees.tooltip(text_tooltip("Worktrees".into()))
+                    });
+                opening(worktrees, TitleBarCrumb::Worktrees, self.on_worktrees)
+            });
             let restricted = self.restricted.then(|| {
                 div()
                     .id("restricted")
@@ -261,14 +324,18 @@ impl RenderOnce for TitleBar {
                 .flex()
                 .items_center()
                 .min_w_0()
+                // The crumbs keep their width, so what follows them never draws over the branch.
                 .child(
-                    Breadcrumb::new(
-                        std::iter::once(name.into_any_element())
-                            .chain(branch.map(IntoElement::into_any_element))
-                            .chain(settings.take()),
-                    )
-                    .chevron_size(IconSize::Medium),
+                    div().flex_none().child(
+                        Breadcrumb::new(
+                            std::iter::once(name.into_any_element())
+                                .chain(branch.map(IntoElement::into_any_element))
+                                .chain(settings.take()),
+                        )
+                        .chevron_size(IconSize::Medium),
+                    ),
                 )
+                .children(worktrees)
                 .children(restricted)
                 .into_any_element()
         });
@@ -362,7 +429,7 @@ impl RenderOnce for TitleBar {
             .flex()
             .flex_none()
             .items_center()
-            .h(density.row_height + dp(12.))
+            .h(bar_height)
             .pl(crate::rail::icon_center(cx) - TILE / 2. - CRUMB_PADDING)
             .pr_1()
             .when(cfg!(target_os = "macos"), |bar| {
@@ -394,6 +461,40 @@ impl RenderOnce for TitleBar {
                     .children(controls),
             )
     }
+}
+
+/// `crumb` lit under the pointer, and calling `on_click` when clicked.
+fn clicked(
+    crumb: Stateful<Div>,
+    on_click: Option<Callback<()>>,
+    colors: &theme::ThemeColors,
+) -> Stateful<Div> {
+    let hovered = colors.surface_raised;
+    crumb
+        .hover(move |crumb| crumb.bg(hovered))
+        .when_some(on_click, |crumb, on_click| {
+            crumb.on_click(move |_, window, cx| on_click((), window, cx))
+        })
+}
+
+/// `menu` under the crumb it's a child of, no wider or taller than the window has room for.
+fn menu_under(menu: AnyElement, bar_height: Dp, window: &Window) -> impl IntoElement + use<> {
+    let rem = window.rem_size();
+    let margin = MENU_MARGIN.to_pixels(rem);
+    let room = window.viewport_size();
+    let fitted = div()
+        .flex()
+        .flex_col()
+        .max_w(room.width - margin * 2.)
+        .max_h(room.height - bar_height.to_pixels(rem) - margin)
+        .whitespace_normal()
+        .child(menu);
+    div()
+        .absolute()
+        .top_full()
+        .left_0()
+        .mt_1()
+        .child(deferred(anchored().snap_to_window_with_margin(margin).child(fitted)).priority(1))
 }
 
 /// Space that moves the window when dragged and maximizes it when double-clicked. The move
@@ -469,6 +570,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 initial: "P".into(),
                 name: "tarkka".into(),
                 branch: Some("feat/command-palette".into()),
+                worktrees: 1,
             };
             crate::Gallery::new("TitleBar")
                 .section(
@@ -479,6 +581,41 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                     )],
                 )
                 .section(
+                    "Worktrees",
+                    [
+                        (
+                            "Past its main worktree, a button says how many it has",
+                            bar(TitleBar::new(Some(TitleBarProject {
+                                initial: "H".into(),
+                                name: "harbor".into(),
+                                branch: Some("morgan/ui-scaling".into()),
+                                worktrees: 6,
+                            }))
+                            .controls(true)),
+                        ),
+                        (
+                            "The branch's menu open under it",
+                            div()
+                                .w(dp(960.))
+                                .h(dp(360.))
+                                .child(
+                                    TitleBar::new(Some(TitleBarProject {
+                                        initial: "H".into(),
+                                        name: "harbor".into(),
+                                        branch: Some("morgan/ui-scaling".into()),
+                                        worktrees: 6,
+                                    }))
+                                    .controls(true)
+                                    .menu(
+                                        TitleBarCrumb::Branch,
+                                        crate::command_palette::menu_mock(),
+                                    ),
+                                )
+                                .into_any_element(),
+                        ),
+                    ],
+                )
+                .section(
                     "Restricted",
                     [(
                         "The repository isn't trusted",
@@ -486,6 +623,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             initial: "P".into(),
                             name: "tarkka".into(),
                             branch: Some("feat/command-palette".into()),
+                            worktrees: 1,
                         }))
                         .controls(true)
                         .restricted(true)),
@@ -499,6 +637,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             initial: "P".into(),
                             name: "tarkka".into(),
                             branch: Some("main".into()),
+                            worktrees: 1,
                         }))
                         .controls(true)
                         .settings_open(true)),
@@ -519,6 +658,7 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                             initial: "P".into(),
                             name: "tarkka".into(),
                             branch: Some("main".into()),
+                            worktrees: 1,
                         }))
                         .controls(true)
                         .activity(crate::Activity::progress("indexing", 0.62))
@@ -547,6 +687,6 @@ pub(crate) fn mocks() -> Vec<mock::Mock> {
                 )
                 .into_any_element()
         })
-        .size(1088., 900.),
+        .size(1088., 1340.),
     ]
 }
