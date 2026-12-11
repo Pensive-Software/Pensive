@@ -24,7 +24,7 @@ use futures::future::Shared;
 use gpui::{Context, EventEmitter, SharedString, Task};
 pub use operations::{Finished, GitWork, Operation};
 pub use trust::{Trust, TrustedRepositories};
-pub use writes::stash_conflicted;
+pub use writes::{stash_conflicted, stopped_on_conflicts};
 
 use crate::{
     Backend, Changes, Claims, Failure, FileKey, GitBackend, Load, Notice, Notices, Origin,

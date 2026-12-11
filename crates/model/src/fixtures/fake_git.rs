@@ -20,8 +20,9 @@ use super::changes;
 use super::states::State;
 use crate::{
     Base, Branch, Changes, Checkout, ConflictSides, FileKey, FileSource, FileVersions, FixtureGap,
-    GitBackend, Merged, Prompts, Reconcile, RemoteBranch, Repository, Restore, Restored, Source,
-    Stash, TomlFile, Tracking, Trust, Upstream, Version, Worktree, WorktreeFiles, clock,
+    GitBackend, InProgress, Merged, Prompts, Rebasing, Reconcile, RemoteBranch, Repository,
+    Restore, Restored, Source, Stash, TomlFile, Tracking, Trust, Upstream, Version, Worktree,
+    WorktreeFiles, clock,
 };
 use worktree::git_order;
 pub(super) use worktree::{Described, FakeWorktree, Recorded, SetAside, set};
@@ -245,6 +246,17 @@ impl FakeGit {
             );
         }
         Ok(())
+    }
+
+    /// Leaves the worktree at `worktree` partway through `rebasing`, as a pull that rebases and
+    /// stops on a conflict does. Its files stay as they are, conflicted ones too.
+    pub fn start_rebase(&self, worktree: &Path, rebasing: Rebasing) {
+        let started = self.in_worktree(worktree, |state| {
+            state.before_rebase = Some(state.head.clone());
+            state.in_progress = Some(InProgress::Rebase(rebasing));
+            Ok(())
+        });
+        started.expect("a sample worktree");
     }
 
     /// Runs `run` on the files, index and HEAD of the worktree at `path`.

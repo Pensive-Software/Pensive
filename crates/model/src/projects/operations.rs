@@ -21,10 +21,13 @@ pub enum GitWork {
     PopStash,
     ApplyStash,
     DropStash,
+    ContinueRebase,
+    AbortMerge,
+    AbortRebase,
 }
 
 impl GitWork {
-    pub const ALL: [GitWork; 8] = [
+    pub const ALL: [GitWork; 11] = [
         GitWork::Fetch,
         GitWork::Pull,
         GitWork::Push,
@@ -33,6 +36,9 @@ impl GitWork {
         GitWork::PopStash,
         GitWork::ApplyStash,
         GitWork::DropStash,
+        GitWork::ContinueRebase,
+        GitWork::AbortMerge,
+        GitWork::AbortRebase,
     ];
 
     /// Whether it talks to the remotes, which two at once of in one repository can make fail.
@@ -51,6 +57,9 @@ impl GitWork {
             GitWork::PopStash => "Couldn't pop stash",
             GitWork::ApplyStash => "Couldn't apply stash",
             GitWork::DropStash => "Couldn't drop stash",
+            GitWork::ContinueRebase => "Couldn't continue the rebase",
+            GitWork::AbortMerge => "Couldn't abort the merge",
+            GitWork::AbortRebase => "Couldn't abort the rebase",
         }
     }
 
@@ -65,6 +74,9 @@ impl GitWork {
             GitWork::PopStash => "popping a stash",
             GitWork::ApplyStash => "applying a stash",
             GitWork::DropStash => "dropping a stash",
+            GitWork::ContinueRebase => "continuing a rebase",
+            GitWork::AbortMerge => "aborting a merge",
+            GitWork::AbortRebase => "aborting a rebase",
         }
     }
 
@@ -79,6 +91,8 @@ impl GitWork {
             GitWork::PopStash => "Popped",
             GitWork::ApplyStash => "Applied",
             GitWork::DropStash => "Dropped",
+            GitWork::ContinueRebase => "Rebased",
+            GitWork::AbortMerge | GitWork::AbortRebase => "Aborted",
         }
     }
 }
