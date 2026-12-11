@@ -33,7 +33,9 @@ pub(crate) fn pull_with(cli: &Runner<'_>, how: Reconcile) -> Result<Merged> {
         Reconcile::Rebase => &["--rebase"],
     };
     let conflicted = conflicts::any(cli)?;
-    match cli.git(&[&["pull", "--quiet"], how].concat()) {
+    // The apply backend keeps a stopped rebase where `rebase::rebasing` doesn't look.
+    let pull = ["-c", "rebase.backend=merge", "pull", "--quiet"];
+    match cli.git(&[&pull[..], how].concat()) {
         Ok(_) => Ok(Merged::Done),
         Err(_) if merge::in_progress(cli).is_some() && conflicts::stopped_on(cli, conflicted)? => {
             Ok(Merged::Conflicted)

@@ -54,6 +54,23 @@ fn stashes(projects: Projects, window: &mut Window, cx: &mut App) -> AnyView {
     view.into()
 }
 
+/// Harbor's window on the worktrees agents left behind, with the palette open on `worktree:`
+/// and set up by `setup`.
+fn worktrees(
+    setup: fn(&mut PaletteView, &mut Context<PaletteView>),
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    let view = mock_window::tarkka_on(fixtures::leftover_projects(), Some(HARBOR), window, cx);
+    let palette = view.update(cx, |tarkka, cx| {
+        tarkka.open_palette_scoped(Keyword::Worktree, window, cx);
+        tarkka.palette.clone()
+    });
+    // After the palette hears its query was cleared, which puts the selection back on top.
+    cx.defer(move |cx| palette.update(cx, setup));
+    view.into()
+}
+
 /// The first window waiting at `launch`, without the timer that moves it on.
 fn launching(launch: Launch, window: &mut Window, cx: &mut App) -> AnyView {
     crate::declare_settings(cx);
@@ -190,6 +207,39 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 cx,
             )
         }),
+        mock_window::mock("root", "worktrees", |w, cx| {
+            // On fix/tooltip-clip, which is merged.
+            worktrees(|palette, _| palette.select(2), w, cx)
+        }),
+        mock_window::fixed("root", "worktrees_dense", |w, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            worktrees(|palette, _| palette.select(2), w, cx)
+        }),
+        mock_window::mock("root", "worktree_asking", |w, cx| {
+            // agent/settings-search has uncommitted files.
+            worktrees(|palette, cx| palette.delete_row(1, cx), w, cx)
+        }),
+        mock_window::mock("root", "branch_asking", |w, cx| {
+            // hotfix/1.8.2, after the six worktrees, has commits master lacks.
+            worktrees(|palette, cx| palette.delete_row(9, cx), w, cx)
+        }),
+        mock_window::mock("root", "worktree_deleted", |w, cx| {
+            for notice in fixtures::leftover_notices() {
+                model::Notices::post(notice, cx);
+            }
+            window(Some(HARBOR), None, untouched, w, cx)
+        }),
+        mock_window::mock("root", "worktree_gone", |w, cx| {
+            let view = mock_window::tarkka(Some(HARBOR), w, cx);
+            view.update(cx, |tarkka, cx| {
+                // As another window deleting it leaves this one.
+                let gone = std::path::Path::new("~/code/harbor-wt/tooltip-clip");
+                tarkka.show_worktree(HARBOR, gone.into(), w, cx);
+                (tarkka.projects).update(cx, |projects, _| projects.forget_worktree(HARBOR, gone));
+                tarkka.leave_deleted_worktree(w, cx);
+            });
+            view.into()
+        }),
         mock_window::mock("root", "merge", |w, cx| {
             window(
                 Some(TARKKA),
@@ -287,6 +337,27 @@ pub(crate) fn mocks() -> Vec<Mock> {
                 |palette, cx| {
                     palette.set_keyword(Some(Keyword::New), cx);
                     palette.set_query("lantern-docs", cx);
+                },
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "line_keyword", |w, cx| {
+            window(
+                Some(TARKKA),
+                Some(Tab::All),
+                |palette, cx| palette.set_keyword(Some(Keyword::Line), cx),
+                w,
+                cx,
+            )
+        }),
+        mock_window::mock("root", "line_typed", |w, cx| {
+            window(
+                Some(TARKKA),
+                Some(Tab::All),
+                |palette, cx| {
+                    palette.set_keyword(Some(Keyword::Line), cx);
+                    palette.set_query("16", cx);
                 },
                 w,
                 cx,

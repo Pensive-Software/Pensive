@@ -378,6 +378,26 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn picking_another_file_before_a_step_arrives_drops_the_step(cx: &mut TestAppContext) {
+        let (view, _, _, cx) = merging_window(ConflictLayout::Inline, cx).await;
+        view.update(cx, |view, cx| {
+            view.editor.update(cx, |editor, cx| {
+                editor.step_conflict(ConflictStep::Previous, cx);
+            });
+        });
+        view.update(cx, |view, cx| {
+            view.select_uncommitted_path(Path::new(OTHER), cx)
+        });
+        cx.run_until_parked();
+        // Coming back to the file by hand lands on its first change, not the step's last conflict.
+        view.update(cx, |view, cx| {
+            view.select_uncommitted_path(Path::new(CONFLICTED_SAMPLE), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(place(&view, cx), (CONFLICTED_SAMPLE.to_owned(), 2, 2));
+    }
+
+    #[gpui::test]
     async fn marking_a_file_resolved_saves_its_edits_and_stages_it(cx: &mut TestAppContext) {
         let (view, projects, git, cx) = merging_window(ConflictLayout::Panes, cx).await;
         let root = Path::new(HARBOR_ROOT);

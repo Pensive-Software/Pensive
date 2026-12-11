@@ -367,7 +367,6 @@ impl ProjectView {
         view
     }
 
-    #[cfg(test)]
     pub(crate) fn editor(&self) -> &Entity<Editor> {
         &self.editor
     }
@@ -561,6 +560,8 @@ impl ProjectView {
         if key.source == Source::Uncommitted {
             self.files_panel.follow(&key.path, self.scope(), cx);
         }
+        self.entering_conflicts
+            .take_if(|(entering, _)| *entering != key);
         self.selected = Some(key);
         self.selected_symbol = symbol;
         self.resolving = None;
@@ -1018,6 +1019,14 @@ impl ProjectView {
         );
     }
 
+    /// Puts the cursor on `line` of the editor's file, counted from zero, and focuses the editor,
+    /// as the palette's `line:` does.
+    pub(crate) fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+        window.focus(&self.editor.focus_handle(cx), cx);
+    }
+
     /// Shows the Changes panel with the commit message focused, as the palette's Commit does.
     pub(crate) fn focus_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_panel(Panel::Changes, cx);
@@ -1439,7 +1448,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_file_opened_from_the_files_panel_shows_whole(cx: &mut TestAppContext) {
+    async fn a_file_opened_from_the_files_panel_shows_plain(cx: &mut TestAppContext) {
         let (view, _, _, cx) = project_window(cx).await;
         open_from_files(&view, cx);
         view.read_with(cx, |view, cx| {
@@ -1449,7 +1458,7 @@ mod tests {
                 Path::new(fixtures::LANGUAGE_SAMPLE)
             );
         });
-        assert_eq!(editor_mode(&view, cx), Mode::File);
+        assert_eq!(editor_mode(&view, cx), Mode::Plain);
     }
 
     #[gpui::test]
@@ -1468,15 +1477,15 @@ mod tests {
     async fn each_panel_keeps_the_mode_picked_in_it(cx: &mut TestAppContext) {
         let (view, _, _, cx) = project_window(cx).await;
         open_from_files(&view, cx);
-        view.update(cx, |view, cx| view.set_editor_mode(Mode::Plain, cx));
+        view.update(cx, |view, cx| view.set_editor_mode(Mode::File, cx));
         view.update(cx, |view, cx| view.show_panel(Panel::Changes, cx));
         assert_eq!(editor_mode(&view, cx), Mode::Changes);
 
-        view.update(cx, |view, cx| view.set_editor_mode(Mode::File, cx));
+        view.update(cx, |view, cx| view.set_editor_mode(Mode::Plain, cx));
         view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
-        assert_eq!(editor_mode(&view, cx), Mode::Plain);
-        view.update(cx, |view, cx| view.show_panel(Panel::Changes, cx));
         assert_eq!(editor_mode(&view, cx), Mode::File);
+        view.update(cx, |view, cx| view.show_panel(Panel::Changes, cx));
+        assert_eq!(editor_mode(&view, cx), Mode::Plain);
     }
 
     #[gpui::test]

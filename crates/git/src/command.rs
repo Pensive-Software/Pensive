@@ -42,6 +42,9 @@ pub(crate) fn clean(git: &Path) -> Command {
     command
         // Git must never wait for a password on a terminal nobody can see.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Nor for an editor, which outranks `core.editor` when the user's shell sets one. Git
+        // keeps the message it would have opened as it is.
+        .env("GIT_EDITOR", "true")
         // Skipping optional locks keeps reads from failing the user's own Git commands.
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null());

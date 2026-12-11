@@ -1,6 +1,134 @@
-//! Bundled filename and extension catalog.
+//! Bundled catalog: each language's filenames and extensions, and how it writes a comment.
 
-use crate::{LanguageRegistration, syntax};
+use crate::{Comment, LanguageRegistration, syntax};
+
+/// The bundled languages that write a comment each way. A language left out has no comments, or
+/// none Tarkka knows.
+const COMMENTS: &[(Comment, &[&str])] = &[
+    (
+        Comment::Line("//"),
+        &[
+            "asciidoc",
+            "c",
+            "c-sharp",
+            "cedar",
+            "cedarschema",
+            "cpp",
+            "d",
+            "dart",
+            "devicetree",
+            "dot",
+            "fsharp",
+            "gleam",
+            "glsl",
+            "go",
+            "groovy",
+            "hlsl",
+            "java",
+            "javascript",
+            "json",
+            "kdl",
+            "kotlin",
+            "objc",
+            "odin",
+            "php",
+            "proto",
+            "rescript",
+            "ron",
+            "rust",
+            "scala",
+            "scss",
+            "solidity",
+            "swift",
+            "thrift",
+            "tsx",
+            "typescript",
+            "typst",
+            "verilog",
+            "wit",
+            "zig",
+        ],
+    ),
+    (
+        Comment::Line("#"),
+        &[
+            "awk",
+            "bash",
+            "caddy",
+            "capnp",
+            "cmake",
+            "dockerfile",
+            "elixir",
+            "fish",
+            "gitattributes",
+            "graphql",
+            "hcl",
+            "ini",
+            "jq",
+            "julia",
+            "just",
+            "kconfig",
+            "make",
+            "meson",
+            "ninja",
+            "nix",
+            "perl",
+            "powershell",
+            "python",
+            "r",
+            "rego",
+            "ruby",
+            "sparql",
+            "ssh-config",
+            "starlark",
+            "textproto",
+            "toml",
+            "uiua",
+            "yaml",
+            "zsh",
+        ],
+    ),
+    (
+        Comment::Line("--"),
+        &[
+            "ada", "agda", "elm", "haskell", "idris", "lean", "lua", "sql", "vhdl",
+        ],
+    ),
+    (
+        Comment::Line(";"),
+        &[
+            "asm",
+            "clojure",
+            "commonlisp",
+            "elisp",
+            "query",
+            "scheme",
+            "x86asm",
+        ],
+    ),
+    (
+        Comment::Line("%"),
+        &["erlang", "matlab", "postscript", "prolog"],
+    ),
+    (Comment::Line("REM"), &["batch"]),
+    (Comment::Line("'"), &["vb"]),
+    (Comment::Line("\""), &["vim"]),
+    (Comment::Line("\\*"), &["tlaplus"]),
+    (Comment::Block("/*", "*/"), &["css"]),
+    (
+        Comment::Block("<!--", "-->"),
+        &["html", "markdown", "svelte", "vue", "xml"],
+    ),
+    (Comment::Block("{#", "#}"), &["jinja2"]),
+    (Comment::Block("(*", "*)"), &["ocaml"]),
+];
+
+fn comment(language: &str) -> Option<Comment> {
+    let (comment, _) = COMMENTS
+        .iter()
+        .find(|(_, languages)| languages.contains(&language))?;
+    Some(*comment)
+}
 
 pub(crate) fn registrations() -> Vec<LanguageRegistration> {
     let entries: &[(&str, &[&str], &[&str])] = &[
@@ -155,8 +283,31 @@ pub(crate) fn registrations() -> Vec<LanguageRegistration> {
                 .map(|extension| (*extension).into())
                 .collect();
             registration.aliases = registration.extensions.clone();
+            registration.comment = comment(id);
             registration.providers.extend(syntax::registration(id));
             registration
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_language_with_a_comment_is_in_the_catalog_once() {
+        let catalog = registrations();
+        let mut listed: Vec<&str> = Vec::new();
+        for (_, languages) in COMMENTS {
+            listed.extend(*languages);
+        }
+        for language in &listed {
+            let found = catalog.iter().any(|entry| entry.id == *language);
+            assert!(found, "{language} isn't a bundled language");
+        }
+        let count = listed.len();
+        listed.sort_unstable();
+        listed.dedup();
+        assert_eq!(listed.len(), count, "a language is listed twice");
+    }
 }
