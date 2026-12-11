@@ -8,7 +8,7 @@ use components::Answer;
 use gpui::{App, Context};
 use model::{Conflict, ConflictSide, Rope, conflicts};
 
-use super::Editor;
+use super::{Editor, Mode};
 use crate::text_editing::movement;
 
 /// The first answer a conflict got.
@@ -120,6 +120,13 @@ impl Editor {
             self.conflicted = conflicted;
             self.update_rows(cx);
         }
+    }
+
+    /// Finds the conflicts that show as their sides in the text as it is now: a conflicted
+    /// file's, outside Plain mode.
+    pub(super) fn find_conflicts(&mut self, cx: &App) {
+        let shown = self.conflicted && self.mode != Mode::Plain && self.editable(cx);
+        self.conflicts.find(self.text(cx).filter(|_| shown));
     }
 
     /// Moves the cursor off a conflict's marker line, which only its label shows. From the
