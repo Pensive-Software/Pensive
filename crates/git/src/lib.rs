@@ -1672,6 +1672,15 @@ mod tests {
     }
 
     #[test]
+    fn a_rebase_stops_where_tarkka_reads_it_whatever_backend_the_user_set() {
+        let (cli, repo) = (GitCli::from_env(), diverged(true));
+        repo.run(&["config", "rebase.backend", "apply"]);
+        let pulled = cli.pull_with(&repo.path(), Trust::Trusted, Reconcile::Rebase);
+        assert_eq!(pulled.unwrap(), Merged::Conflicted);
+        assert!(repo.changes().rebasing().is_some());
+    }
+
+    #[test]
     fn a_failed_clone_leaves_no_folders_behind() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nowhere.git");
