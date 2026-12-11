@@ -13,6 +13,7 @@ mod main_view;
 #[cfg(feature = "mocks")]
 mod mocks;
 mod new_file;
+mod reconcile;
 mod side_panel;
 mod stash;
 mod tree;
@@ -140,6 +141,9 @@ pub enum Control {
     Fetch,
     Pull,
     Push,
+    /// Stands where Pull does while a merge or a rebase is left to finish.
+    Abort,
+    /// Continues a rebase too, while one is left to finish.
     Commit,
     Stash,
     /// The Stashed row's Pop, where what's done to any stash reports.
@@ -155,6 +159,7 @@ impl Control {
             Control::Fetch => "Fetch",
             Control::Pull => "Pull",
             Control::Push => "Push",
+            Control::Abort => "Abort",
             Control::Commit => "Commit",
             Control::Stash => "Stash",
             Control::Stashed(verb) => verb.name(),
@@ -165,10 +170,13 @@ impl Control {
 
     /// Whether it's in the Changes header, whose tooltip shows under the header's right edge.
     fn in_header(self) -> bool {
-        matches!(self, Control::Fetch | Control::Pull | Control::Push)
+        matches!(
+            self,
+            Control::Fetch | Control::Pull | Control::Push | Control::Abort
+        )
     }
 
-    /// The Git work it starts, for a control that runs Git.
+    /// The Git work it's named for, for a control that runs Git: the first it starts.
     fn work(self) -> Option<GitWork> {
         GitWork::ALL
             .into_iter()
@@ -198,6 +206,8 @@ impl Control {
             GitWork::PopStash => Control::Stashed(StashVerb::Pop),
             GitWork::ApplyStash => Control::Stashed(StashVerb::Apply),
             GitWork::DropStash => Control::Stashed(StashVerb::Drop),
+            GitWork::ContinueRebase => Control::Commit,
+            GitWork::AbortMerge | GitWork::AbortRebase => Control::Abort,
         }
     }
 }
@@ -240,6 +250,11 @@ pub struct ProjectView {
     entering_conflicts: Option<(FileKey, ConflictStep)>,
     /// Waits for the file being marked resolved to save, so it's staged as edited.
     resolving: Option<Subscription>,
+    /// Whether Abort was pressed once, so it asks before it aborts.
+    abort_armed: bool,
+    /// Whether the Pull button's menu is open, and the action filled in it for a mock.
+    pull_menu: bool,
+    pull_menu_highlighted: Option<usize>,
     /// The conflicted file whose two sides the editor has or is being read, and the read.
     conflict_sides: Option<(FileKey, Task<()>)>,
     _subscriptions: [Subscription; 6],
@@ -335,6 +350,9 @@ impl ProjectView {
             focus_handle: cx.focus_handle(),
             entering_conflicts: None,
             resolving: None,
+            abort_armed: false,
+            pull_menu: false,
+            pull_menu_highlighted: None,
             conflict_sides: None,
             _subscriptions: [
                 subscription,
@@ -710,14 +728,18 @@ impl ProjectView {
         control: Control,
         rest: impl Into<SharedString>,
     ) -> Button {
-        let severity = self.notice.on(control).map(|notice| notice.severity);
-        // Only the failure whose tooltip shows says so, so two fit side by side.
-        let label: SharedString = match (severity, control.work()) {
-            (Some(Severity::Success), Some(work)) => work.done().into(),
-            (Some(Severity::Error), Some(work)) if self.notice.says_why(control) => {
-                work.failed().into()
-            }
-            _ => rest.into(),
+        let notice = self.notice.on(control);
+        let severity = notice.map(|notice| notice.severity);
+        // In the notice's own words, since a control can start more than one kind of work. Only
+        // the failure whose tooltip shows says so, so two fit side by side.
+        let says = match severity {
+            Some(Severity::Success) => true,
+            Some(Severity::Error) => control.work().is_some() && self.notice.says_why(control),
+            _ => false,
+        };
+        let label: SharedString = match notice.filter(|_| says) {
+            Some(notice) => notice.title.clone(),
+            None => rest.into(),
         };
         Button::new(id, label).outcome(self.notice.tone(control))
     }
@@ -794,7 +816,10 @@ impl ProjectView {
             return;
         }
         let changes = self.changes(cx);
-        if !changes.can_commit() {
+        if changes.can_continue_rebase() {
+            return self.continue_rebase(cx);
+        }
+        if !changes.offers_commit() {
             let hint = match changes.conflicted_count() {
                 0 => "Stage a file to commit",
                 _ => "Resolve the conflicts first",
@@ -830,9 +855,10 @@ impl ProjectView {
         self.run_git(control, sync, |_, (), _| {}, cx);
     }
 
-    /// Whether the Git work `control` starts is running in this worktree, from any window.
+    /// Whether Git work `control` starts is running in this worktree, from any window.
     fn is_running(&self, control: Control, cx: &App) -> bool {
-        control.work().is_some_and(|work| {
+        let starts = |work: &GitWork| Control::starting(*work) == control;
+        GitWork::ALL.into_iter().filter(starts).any(|work| {
             let operation = Operation::git(&self.worktree, work);
             self.projects.read(cx).running(&operation)
         })
@@ -944,9 +970,9 @@ impl ProjectView {
     /// with.
     pub(crate) fn merge_stopped(&mut self, cx: &mut Context<Self>) {
         let changes = self.changes(cx);
-        let Some(merging) = changes.merging().cloned() else {
+        if changes.merging().is_none() {
             return;
-        };
+        }
         let conflicts = changes.conflicted_count();
         Notices::post(
             Notice {
@@ -960,6 +986,14 @@ impl ProjectView {
             },
             cx,
         );
+        self.offer_merge_message(cx);
+    }
+
+    /// Puts Git's message for the merge left to finish in the commit box, unless one is typed.
+    pub(super) fn offer_merge_message(&mut self, cx: &mut Context<Self>) {
+        let Some(merging) = self.changes(cx).merging().cloned() else {
+            return;
+        };
         self.message.update(cx, |message, cx| {
             if message.text().is_empty() {
                 message.set_text(merging.message.to_string(), cx);
@@ -968,29 +1002,21 @@ impl ProjectView {
     }
 
     /// Puts the worktree back as it was before the merge left to finish.
-    pub(crate) fn abort_merge(&mut self, cx: &mut Context<Self>) {
-        if !self.trusted_or_ask(cx) {
-            return;
-        }
-        let worktree = self.worktree.clone();
+    pub(super) fn abort_merge(&mut self, cx: &mut Context<Self>) {
         let merge_message = self.changes(cx).merging().map(|it| it.message.clone());
-        let abort = self
-            .projects
-            .update(cx, |projects, cx| projects.abort_merge(&worktree, cx));
-        cx.spawn(async move |this, cx| {
-            if abort.await.is_err() {
-                return;
-            }
-            this.update(cx, |this, cx| {
+        self.run_git(
+            Control::Abort,
+            |projects, worktree, cx| projects.abort_merge(worktree, cx),
+            move |this, (), cx| {
+                // The message it offered goes with the merge.
                 this.message.update(cx, |message, cx| {
                     if Some(message.text()) == merge_message.as_ref() {
                         message.set_text("", cx);
                     }
                 })
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     /// Puts the cursor on `line` of the editor's file, counted from zero, and focuses the editor,
@@ -1310,11 +1336,13 @@ mod tests {
     }
 
     #[test]
-    fn each_git_work_is_started_and_shown_by_one_control() {
+    fn each_git_work_is_shown_by_the_control_that_starts_it() {
         for work in GitWork::ALL {
             let control = Control::starting(work);
-            assert_eq!(control.work(), Some(work));
             assert!(control.shows().contains(&work));
+            // A control can start more than one kind, and is named for the first.
+            let named_for = control.work().expect("the control runs Git");
+            assert_eq!(Control::starting(named_for), control);
         }
     }
 
@@ -1688,9 +1716,9 @@ mod tests {
         assert_eq!(claims(&view, cx), 0, "the window isn't active");
 
         activate(&view, cx);
-        // Fetch, Pull and Push in the header, Commit at the foot, and Stash on the Uncommitted
-        // row, which the list draws as it lays out.
-        assert_eq!(claims(&view, cx), 5);
+        // Fetch, Pull and Push in the header, Commit at the foot, which continues a rebase too,
+        // and Stash on the Uncommitted row, which the list draws as it lays out.
+        assert_eq!(claims(&view, cx), 6);
         view.update(cx, |view, cx| view.show_panel(Panel::Files, cx));
         cx.run_until_parked();
         assert_eq!(claims(&view, cx), 0);

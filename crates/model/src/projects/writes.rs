@@ -207,38 +207,47 @@ impl Projects {
     }
 
     /// Brings an upstream `worktree`'s branch has diverged from into it, by a merge or a rebase.
-    /// Stopping on conflicts isn't a failure: the changes then show what's left to finish.
+    /// Stopping on conflicts isn't a failure: it's posted as a warning, and the changes then show
+    /// what's left to finish.
     pub fn pull_with(
         &mut self,
         worktree: &Path,
         how: Reconcile,
         cx: &mut Context<Self>,
     ) -> Task<Result<Merged>> {
-        self.write_work(worktree, GitWork::Pull, cx, move |git, worktree, trust| {
-            git.pull_with(worktree, trust, how)
-        })
+        let stopped = move |merged: &Merged| {
+            (*merged == Merged::Conflicted).then(|| stopped_on_conflicts(how))
+        };
+        self.write_work_saying(
+            worktree,
+            GitWork::Pull,
+            stopped,
+            cx,
+            move |git, at, trust| git.pull_with(at, trust, how),
+        )
     }
 
     /// Goes on with the rebase left to finish in `worktree`. Stopping again on the next commit
-    /// that conflicts isn't a failure.
+    /// that conflicts isn't a failure, and is posted as a warning.
     pub fn continue_rebase(
         &mut self,
         worktree: &Path,
         cx: &mut Context<Self>,
     ) -> Task<Result<Merged>> {
-        self.write(
-            worktree,
-            "Couldn't continue the rebase".into(),
-            cx,
-            |git, worktree, trust| git.continue_rebase(worktree, trust),
-        )
+        let stopped = |merged: &Merged| {
+            (*merged == Merged::Conflicted).then(|| stopped_on_conflicts(Reconcile::Rebase))
+        };
+        let work = GitWork::ContinueRebase;
+        self.write_work_saying(worktree, work, stopped, cx, |git, worktree, trust| {
+            git.continue_rebase(worktree, trust)
+        })
     }
 
     /// Puts `worktree` and its branch back as they were before the rebase left to finish.
     pub fn abort_rebase(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(
+        self.write_work(
             worktree,
-            "Couldn't abort the rebase".into(),
+            GitWork::AbortRebase,
             cx,
             |git, worktree, trust| git.abort_rebase(worktree, trust),
         )
@@ -325,12 +334,9 @@ impl Projects {
 
     /// Puts `worktree` back as it was before the merge left to finish.
     pub fn abort_merge(&mut self, worktree: &Path, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.write(
-            worktree,
-            "Couldn't abort the merge".into(),
-            cx,
-            |git, worktree, trust| git.abort_merge(worktree, trust),
-        )
+        self.write_work(worktree, GitWork::AbortMerge, cx, |git, worktree, trust| {
+            git.abort_merge(worktree, trust)
+        })
     }
 
     /// Sets aside every uncommitted change in `worktree`, untracked files too, as a stash named
@@ -399,13 +405,26 @@ impl Projects {
         cx: &mut Context<Self>,
         git_work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
     ) -> Task<Result<T>> {
+        self.write_work_saying(worktree, work, |_| None, cx, git_work)
+    }
+
+    /// [`Self::write_work`], posting what `said` gives for the result in place of the work's own
+    /// word for done.
+    fn write_work_saying<T: Send + 'static>(
+        &mut self,
+        worktree: &Path,
+        work: GitWork,
+        said: impl FnOnce(&T) -> Option<Notice> + 'static,
+        cx: &mut Context<Self>,
+        git_work: impl FnOnce(&dyn GitBackend, &Path, Trust) -> Result<T> + Send + 'static,
+    ) -> Task<Result<T>> {
         let project = self.project_at(worktree).filter(|_| work.reaches_remote());
         let state = project.and_then(|project| self.project_states.get(&project));
         let fetching = state.and_then(|state| state.fetching.clone());
         self.run(
             Operation::git(worktree, work),
             |this, failure, cx| this.write_after(fetching, worktree, failure, cx, git_work),
-            |_| None,
+            said,
             cx,
         )
     }
@@ -454,6 +473,26 @@ impl Projects {
         );
         cx.background_executor()
             .spawn(async move { written.await? })
+    }
+}
+
+/// The warning that a pull stopped on conflicts, with a merge or a rebase left to finish.
+pub fn stopped_on_conflicts(how: Reconcile) -> Notice {
+    let (title, detail) = match how {
+        Reconcile::Merge => (
+            "Merge stopped on conflicts",
+            "Settle each file's conflicts, then commit the merge",
+        ),
+        Reconcile::Rebase => (
+            "Rebase stopped on conflicts",
+            "Settle each file's conflicts, then continue",
+        ),
+    };
+    Notice {
+        severity: Severity::Warning,
+        origin: Origin::Git,
+        title: title.into(),
+        detail: Some(detail.into()),
     }
 }
 

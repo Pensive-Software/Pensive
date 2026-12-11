@@ -163,7 +163,7 @@ pub(crate) enum Action {
         project: ProjectId,
         branch: SharedString,
     },
-    /// Ends the merge left to finish in the worktree the window shows.
+    /// Ends the merge or the rebase left to finish in the worktree the window shows.
     AbortMerge,
     /// Goes to the commit message.
     Commit,
@@ -223,7 +223,7 @@ pub enum PaletteEvent {
         project: ProjectId,
         branch: SharedString,
     },
-    /// Closes the palette and aborts the shown worktree's merge.
+    /// Closes the palette and aborts the shown worktree's merge or rebase.
     AbortMerge,
     /// Closes the palette on the project's commit message.
     Commit,

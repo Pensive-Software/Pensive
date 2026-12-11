@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, Context, ListAlignment, ListState, Pixels, SharedString, Window, div, list,
     prelude::*, px,
 };
-use model::{Changes, Commit, FileKey, Load, Merging, Staging, short_sha};
+use model::{Changes, Commit, FileKey, InProgress, Load, Staging, short_sha};
 use strum::VariantArray;
 use theme::{ActiveTheme, Dp, IconSize, Typeset, dp};
 
@@ -405,8 +405,9 @@ impl ProjectView {
             .child(self.header(changes, cx))
             .children(
                 changes
-                    .merging()
-                    .map(|merging| merging_strip(merging, changes.conflicted_count(), cx)),
+                    .in_progress
+                    .as_ref()
+                    .map(|unfinished| unfinished_strip(unfinished, changes.conflicted_count(), cx)),
             )
             .child(
                 div()
@@ -523,10 +524,6 @@ impl ProjectView {
         let colors = &cx.theme().colors;
         let density = cx.density();
         // A branch with no upstream yet has every commit to push.
-        let behind = changes
-            .upstream
-            .as_ref()
-            .map_or(0, |upstream| upstream.behind);
         let ahead = changes.ahead_of_upstream();
         div()
             .relative()
@@ -570,23 +567,9 @@ impl ProjectView {
                     cx,
                 ),
             )
-            // Each stays while its outcome shows, though its count is gone by then.
-            .when(
-                (behind > 0 && changes.can_merge()) || self.notice.on(Control::Pull).is_some(),
-                |header| {
-                    header.child(
-                        self.with_notice(
-                            Control::Pull,
-                            self.result_button("pull", Control::Pull, behind.to_string())
-                                .icon(IconName::ArrowDownToLine)
-                                .small()
-                                .busy(self.is_running(Control::Pull, cx))
-                                .on_click(self.on_sync(Control::Pull, cx)),
-                            cx,
-                        ),
-                    )
-                },
-            )
+            .children(self.render_abort(changes, cx))
+            .children(self.render_pull(changes, cx))
+            // It stays while its outcome shows, though its count is gone by then.
             .when(
                 ahead > 0 || self.notice.on(Control::Push).is_some(),
                 |header| {
@@ -834,14 +817,18 @@ impl ProjectView {
         let density = cx.density();
         let staged = changes.staged_count();
         let committing = self.is_running(Control::Commit, cx);
+        let rebasing = changes.rebasing();
         let label = match staged {
+            _ if committing && rebasing.is_some() => "Continuing…".to_string(),
             _ if committing => "Committing…".to_string(),
+            _ if rebasing.is_some() => "Continue rebase".to_string(),
             _ if changes.merging().is_some() => "Commit merge".to_string(),
             0 => "Nothing staged".to_string(),
             1 => "Commit 1 file".to_string(),
             staged => format!("Commit {staged} files"),
         };
         let shown = self.notice.on(Control::Commit).is_some();
+        let ready = changes.offers_commit() || changes.can_continue_rebase();
         div()
             .flex()
             .flex_col()
@@ -858,10 +845,18 @@ impl ProjectView {
                     .rounded(density.radius_md)
                     .border_1()
                     .border_color(colors.border_subtle)
-                    .bg(colors.surface_raised)
                     .typeset(density.body)
-                    .text_color(colors.text_strong)
-                    .child(self.message.clone()),
+                    // Continuing a rebase keeps the commit's own message, so there's none to type.
+                    .map(|message| match rebasing {
+                        Some(rebasing) => message
+                            .overflow_hidden()
+                            .text_color(colors.text_muted)
+                            .child(rebasing.message.clone()),
+                        None => message
+                            .bg(colors.surface_raised)
+                            .text_color(colors.text_strong)
+                            .child(self.message.clone()),
+                    }),
             )
             .child(
                 div().flex().justify_end().child(
@@ -870,7 +865,7 @@ impl ProjectView {
                         self.result_button("commit", Control::Commit, label)
                             .style(ButtonStyle::Outline)
                             .when_some(shortcut(&super::CommitStaged, cx), Button::shortcut)
-                            .disabled(!changes.can_commit() && !committing && !shown)
+                            .disabled(!ready && !committing && !shown)
                             .busy(committing)
                             .on_click(|window: &mut Window, cx| {
                                 window.dispatch_action(Box::new(super::CommitStaged), cx)
@@ -882,16 +877,39 @@ impl ProjectView {
     }
 }
 
-/// What a merge left to finish brings in, and how many conflicted files are left before it can be
-/// committed. The name gets its own line, since a remote branch's is often long.
-fn merging_strip(merging: &Merging, conflicts: usize, cx: &App) -> impl IntoElement {
+/// What a merge or a rebase left to finish is bringing together, and how many conflicted files
+/// are left before it can go on. The name gets its own line, since a remote branch's is often
+/// long. A rebase also says which of the branch's commits it stopped on.
+fn unfinished_strip(unfinished: &InProgress, conflicts: usize, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let (colors, density) = (&theme.colors, cx.density());
+    let (icon, doing, ready, name, stopped) = match unfinished {
+        InProgress::Merge(merging) => (
+            IconName::GitMerge,
+            "Merging",
+            "Ready to commit",
+            merging.from.clone(),
+            None,
+        ),
+        InProgress::Rebase(rebasing) => {
+            let title = rebasing.message.lines().next().unwrap_or_default();
+            let stopped = format!("Commit {} of {} · {title}", rebasing.step, rebasing.total);
+            (
+                IconName::GitCommitHorizontal,
+                "Rebasing onto",
+                "Ready to continue",
+                rebasing.onto.clone(),
+                Some(stopped),
+            )
+        }
+    };
     let left = match conflicts {
-        0 => "Ready to commit".to_string(),
+        0 => ready.to_string(),
         1 => "1 conflicted file".to_string(),
         conflicts => format!("{conflicts} conflicted files"),
     };
+    let under_the_name = || div().min_w_0().pl(density.icon_sm + dp(8.));
+    let faded = |text: SharedString| FadeText::new(text).background(|colors| colors.surface_raised);
     div()
         .flex()
         .flex_col()
@@ -913,11 +931,11 @@ fn merging_strip(merging: &Merging, conflicts: usize, cx: &App) -> impl IntoElem
                 .gap_2()
                 .text_color(colors.diff_modified)
                 .child(
-                    Icon::new(IconName::GitMerge)
+                    Icon::new(icon)
                         .size(IconSize::Small)
                         .color(colors.diff_modified),
                 )
-                .child("Merging")
+                .child(doing)
                 .child(
                     div()
                         .ml_auto()
@@ -927,15 +945,16 @@ fn merging_strip(merging: &Merging, conflicts: usize, cx: &App) -> impl IntoElem
                 ),
         )
         .child(
-            div()
-                .min_w_0()
-                .pl(density.icon_sm + dp(8.))
+            under_the_name()
                 .font_family(theme.fonts.code.clone())
                 .text_color(colors.text_strong)
-                .child(
-                    FadeText::new(merging.from.clone()).background(|colors| colors.surface_raised),
-                ),
+                .child(faded(name)),
         )
+        .children(stopped.map(|stopped| {
+            under_the_name()
+                .text_color(colors.text_faint)
+                .child(faded(stopped.into()))
+        }))
 }
 
 /// A row of a file list on the timeline, beside `line`.

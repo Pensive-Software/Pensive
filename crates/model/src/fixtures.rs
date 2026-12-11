@@ -23,8 +23,8 @@ use std::{
 
 use crate::{
     Branch, Changes, FileChange, GitBackend, Identity, InProgress, Load, Merging, ProjectId,
-    Projects, RemoteBranch, Repository, Stash, Tracking, Trust, TrustedRepositories, Worktree,
-    WorktreeFiles,
+    Projects, Rebasing, RemoteBranch, Repository, Stash, Tracking, Trust, TrustedRepositories,
+    Worktree, WorktreeFiles,
 };
 
 const MINUTE: u64 = 60;
@@ -140,6 +140,30 @@ pub fn stashed_projects(uncommitted: fn(&mut Vec<FileChange>)) -> Projects {
     let mut changes = Changes::clone(projects.changes(&root).expect("the samples are read"));
     changes.stashes = stashes();
     uncommitted(&mut changes.uncommitted);
+    projects.insert_changes(root, Load::Ready(changes));
+    projects
+}
+
+/// The rebase the samples stop partway through: onto harbor's upstream, on the first of the
+/// branch's three commits.
+pub fn rebasing() -> Rebasing {
+    Rebasing {
+        onto: "origin/morgan/ui-scaling".into(),
+        step: 1,
+        total: 3,
+        message: "feat: scale the GUI with the display".into(),
+    }
+}
+
+/// The same projects with harbor partway through [`rebasing`] in place of its merge.
+pub fn rebasing_projects() -> Projects {
+    let mut projects = projects();
+    let root = PathBuf::from(HARBOR_ROOT);
+    let git = FakeGit::default();
+    git.start_rebase(&root, rebasing());
+    let changes = git
+        .changes(&root, Trust::Trusted, usize::MAX, None)
+        .expect("a sample repository");
     projects.insert_changes(root, Load::Ready(changes));
     projects
 }

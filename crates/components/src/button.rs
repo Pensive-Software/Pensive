@@ -3,7 +3,7 @@
 
 use gpui::{App, ElementId, FontWeight, Hsla, SharedString, Window, div, prelude::*};
 use strum::{IntoStaticStr, VariantArray};
-use theme::{ActiveTheme, HAIRLINE, IconSize, ThemeColors, Typeset, dp};
+use theme::{ActiveTheme, ColorRole, HAIRLINE, IconSize, ThemeColors, Typeset, dp};
 
 use crate::{Callback, Icon, IconName, OnClick as _, Spinner, callback, outcome};
 
@@ -102,6 +102,7 @@ pub struct Button {
     label: SharedString,
     style: ButtonStyle,
     icon: Option<IconName>,
+    icon_color: Option<ColorRole>,
     shortcut: Option<SharedString>,
     small: bool,
     disabled: bool,
@@ -119,6 +120,7 @@ impl Button {
             label: label.into(),
             style: ButtonStyle::default(),
             icon: None,
+            icon_color: None,
             shortcut: None,
             small: false,
             disabled: false,
@@ -137,6 +139,13 @@ impl Button {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Picks the icon's color role, where the label's own wouldn't say what the icon means, such
+    /// as the red of an X that undoes something.
+    pub fn icon_color(mut self, color: ColorRole) -> Self {
+        self.icon_color = Some(color);
         self
     }
 
@@ -187,6 +196,7 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let bare = self.label.is_empty();
         let size = cx.density().small;
         let label = outcome::label(
             &self.id,
@@ -232,11 +242,14 @@ impl RenderOnce for Button {
             .flex()
             .flex_none()
             .items_center()
-            .when_else(
-                self.joined.is_some(),
-                |button| button.gap_1(),
-                |button| button.gap_2(),
-            )
+            // A button with no label is its icon alone, with nothing to keep it apart from.
+            .when(!bare, |button| {
+                button.when_else(
+                    self.joined.is_some(),
+                    |button| button.gap_1(),
+                    |button| button.gap_2(),
+                )
+            })
             .h(if self.small { dp(24.) } else { dp(28.) })
             .when_else(self.small, |button| button.px_2(), |button| button.px_3())
             .when(first, |button| button.rounded_l(radius).border_l_1())
@@ -254,7 +267,11 @@ impl RenderOnce for Button {
                 } else if let Some(mark) = mark {
                     button.child(mark)
                 } else {
-                    button.children(self.icon.map(|name| icon(name).color(text)))
+                    let color = match self.icon_color {
+                        Some(color) if !self.disabled => color(colors),
+                        _ => text,
+                    };
+                    button.children(self.icon.map(|name| icon(name).color(color)))
                 }
             })
             .child(label)

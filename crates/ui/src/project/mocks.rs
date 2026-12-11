@@ -4,7 +4,7 @@
 use gpui::{AnyView, App, Context, Window};
 use mock::Mock;
 use model::{
-    FileChange, FileStatus, Notice, Notices, ProjectId, Projects, Restore,
+    FileChange, FileStatus, Notice, Notices, Origin, ProjectId, Projects, Restore,
     fixtures::{self, FailingRead, HARBOR, TARKKA},
     stash_conflicted,
 };
@@ -256,6 +256,37 @@ pub(crate) fn mocks() -> Vec<Mock> {
         }),
         mock_window::mock("project", "renamed_and_conflicted", |window, cx| {
             mock_window::tarkka(Some(HARBOR), window, cx).into()
+        }),
+        // Pull pressed on a branch that has diverged. Rebase can't start over uncommitted files.
+        mock_window::mock("project", "pull_menu", |window, cx| {
+            framed(|view, _, cx| view.show_pull_menu(Some(0), cx), window, cx)
+        }),
+        // A pull that rebases stopped on a conflict. Abort stands where Pull was, and the commit
+        // box continues the rebase with the commit's own message.
+        mock_window::mock("project", "rebase_stopped", |window, cx| {
+            framed_on(fixtures::rebasing_projects(), HARBOR, untouched, window, cx)
+        }),
+        mock_window::fixed("project", "rebase_stopped_dense", |window, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            framed_on(fixtures::rebasing_projects(), HARBOR, untouched, window, cx)
+        }),
+        // Abort pressed once, which asks before it aborts.
+        mock_window::mock("project", "abort_armed", |window, cx| {
+            let arm = |view: &mut ProjectView, _: &mut Window, cx: &mut Context<ProjectView>| {
+                view.arm_abort(cx)
+            };
+            framed_on(fixtures::rebasing_projects(), HARBOR, arm, window, cx)
+        }),
+        // Aborted, which shows on the button for a moment before Pull is back.
+        mock_window::mock("project", "aborted", |window, cx| {
+            framed(
+                |view, _, cx| {
+                    let aborted = Notice::done("Aborted", Origin::Git);
+                    view.show_lasting(Control::Abort, aborted, cx)
+                },
+                window,
+                cx,
+            )
         }),
         // The last conflict in the file settled, so it can be marked resolved.
         mock_window::mock("project", "no_conflicts_left", |window, cx| {
