@@ -8,8 +8,8 @@ use crate::key_binding;
 actions!(
     editor,
     [
-        Up, Down, SelectUp, SelectDown, Top, Bottom, PageUp, PageDown, Newline, Indent, Undo, Redo,
-        Save,
+        Up, Down, SelectUp, SelectDown, Top, Bottom, PageUp, PageDown, Newline, Indent, Outdent,
+        Undo, Redo, Save,
     ]
 );
 
@@ -27,6 +27,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("pagedown", PageDown, Some(CONTEXT), cx),
         key_binding("enter", Newline, Some(CONTEXT), cx),
         key_binding("tab", Indent, Some(CONTEXT), cx),
+        key_binding("shift-tab", Outdent, Some(CONTEXT), cx),
         key_binding("secondary-z", Undo, Some(CONTEXT), cx),
         key_binding("secondary-shift-z", Redo, Some(CONTEXT), cx),
         key_binding("secondary-s", Save, Some(CONTEXT), cx),
