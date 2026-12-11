@@ -8,7 +8,7 @@ use components::Answer;
 use gpui::{App, Context, EventEmitter, Window, actions};
 use model::{Conflict, ConflictSide, Rope, conflicts};
 
-use super::{Editor, Mode, rows::Row};
+use super::{Editor, Mode, pane_view::Landing, rows::Row};
 use crate::text_editing::movement;
 
 actions!(editor, [NextConflict, PreviousConflict]);
@@ -299,13 +299,34 @@ impl Editor {
             return;
         };
         let text = document.read(cx).text();
+        // Where this side's lines land if this answer settles the conflict: after the other
+        // side's, when those were accepted first.
+        let landing = self.conflicts.all().get(conflict).map(|found| {
+            let other = match side {
+                ConflictSide::Ours => ConflictSide::Theirs,
+                _ => ConflictSide::Ours,
+            };
+            let before = match self.conflicts.answer(conflict, other) {
+                Some(Answer::Accepted) => found.side(other).len(),
+                _ => 0,
+            };
+            let start = found.lines().start + before;
+            start..start + found.side(side).len()
+        });
+        let accepts = answer == Answer::Accepted;
         let Some((range, accepted)) = self.conflicts.give(conflict, side, answer, text) else {
+            if accepts {
+                self.slide(side, Landing::Band(conflict), cx);
+            }
             cx.notify();
             return;
         };
         document.update(cx, |document, _| document.break_undo_group());
         self.edit(range, &accepted, cx);
         document.update(cx, |document, _| document.break_undo_group());
+        if let Some(lines) = landing.filter(|_| accepts) {
+            self.slide(side, Landing::Lines(lines), cx);
+        }
     }
 }
 

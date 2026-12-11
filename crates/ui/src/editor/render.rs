@@ -130,6 +130,12 @@ impl Editor {
             let Some((x, card)) = self.hover_card(line, cx) else {
                 return row.into_any_element();
             };
+            // The card hangs from this row, which in the three panes starts a pane in.
+            let x = if panes {
+                x - self.list.viewport_bounds().size.width / 3.
+            } else {
+                x
+            };
             let margin = dp(8.).to_pixels(window.rem_size());
             let hovered = this.clone();
             // Right below the row, so the pointer reaches it without crossing other text,

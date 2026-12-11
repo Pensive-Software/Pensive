@@ -1,12 +1,13 @@
-//! The three panes a conflicted file opens in: when they show, the names over them, and what
-//! ours and theirs draw beside each of the result's rows.
+//! The three panes a conflicted file opens in: when they show, the names over them, what ours
+//! and theirs draw beside each of the result's rows, and an accepted side's lines crossing into
+//! the result.
 
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use components::{Answer, AnswerButtons, DiffRow, IconName, LineKind, SideName};
 use gpui::{
-    AnyElement, App, Context, CursorStyle, ElementId, Entity, MouseButton, Subscription,
-    WeakEntity, Window, div, prelude::*,
+    Animation, AnimationExt as _, AnyElement, App, Context, CursorStyle, ElementId, Entity,
+    MouseButton, Subscription, Task, WeakEntity, Window, div, ease_out_quint, prelude::*, relative,
 };
 use model::{ConflictSide, Document, DocumentSide, SyntaxViewport};
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,27 @@ use crate::text_editing::movement;
 /// An editor slimmer than this shows conflicts inline, since three panes of it would each be
 /// too slim to read code in.
 const NARROW: Dp = dp(900.);
+
+/// How long an accepted side's lines take to cross into the result.
+pub(super) const SLIDE: Duration = Duration::from_millis(240);
+
+/// Where the lines crossing from a side into the result land.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Landing {
+    /// In the band of the conflict, which waits for its other side's answer.
+    Band(usize),
+    /// On these lines of the result, which settling the conflict just wrote.
+    Lines(Range<usize>),
+}
+
+/// An accepted side's lines on their way into the result.
+struct Sliding {
+    from: ConflictSide,
+    to: Landing,
+    /// Names the animation, so the next slide starts from its beginning.
+    nth: usize,
+    _landed: Task<()>,
+}
 
 /// How a conflicted file's conflicts are laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +91,8 @@ pub(super) struct PaneView {
     names: [String; 2],
     /// Whether the editor is too slim for three panes.
     narrow: bool,
+    sliding: Option<Sliding>,
+    slides: usize,
     /// Repaints when the sides' colors arrive, after their lines.
     _colored: Option<Subscription>,
 }
@@ -167,6 +191,59 @@ impl Editor {
         }
     }
 
+    /// Shows the lines `from` a side crossing into the result, where they land at `to`. Nothing
+    /// moves outside the three panes, where a side's lines are already in the file.
+    pub(super) fn slide(&mut self, from: ConflictSide, to: Landing, cx: &mut Context<Self>) {
+        if !self.shows_panes() {
+            return;
+        }
+        self.panes.slides += 1;
+        let nth = self.panes.slides;
+        let landed = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLIDE).await;
+            this.update(cx, |this, cx| {
+                if this.panes.sliding.as_ref().is_some_and(|it| it.nth == nth) {
+                    this.panes.sliding = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.panes.sliding = Some(Sliding {
+            from,
+            to,
+            nth,
+            _landed: landed,
+        });
+        cx.notify();
+    }
+
+    /// Drops a slide under way, as an edit does, since its lines may have moved.
+    pub(super) fn stop_sliding(&mut self) {
+        self.panes.sliding = None;
+    }
+
+    /// Where lines are crossing into the result, and from which side.
+    #[cfg(test)]
+    pub(super) fn sliding(&self) -> Option<(ConflictSide, Landing)> {
+        let sliding = self.panes.sliding.as_ref()?;
+        Some((sliding.from, sliding.to.clone()))
+    }
+
+    /// The line of the merged text crossing into the result on `row`, and the side it's from.
+    fn crossing(&self, row: &Row) -> Option<(ConflictSide, usize, usize)> {
+        let sliding = self.panes.sliding.as_ref()?;
+        let line = match (row, &sliding.to) {
+            (Row::Band { conflict, nth }, Landing::Band(landing)) if conflict == landing => {
+                let found = self.conflicts.all().get(*conflict)?;
+                found.side(sliding.from).nth(*nth)?
+            }
+            (Row::Line { line, .. }, Landing::Lines(lines)) if lines.contains(line) => *line,
+            _ => return None,
+        };
+        Some((sliding.from, line, sliding.nth))
+    }
+
     /// Whose text each pane holds, over the panes.
     pub(super) fn render_pane_heads(&self, cx: &App) -> Option<AnyElement> {
         self.panes.aligned.as_ref()?;
@@ -238,13 +315,47 @@ impl Editor {
         };
         let pane = || div().flex_1().min_w_0().border_color(colors.border_subtle);
         let side = |cell, side| self.render_side_cell(cell, side, band, this, window, cx);
+        // A line crossing from a side is drawn over the row, and the result's own shows once
+        // it lands.
+        let crossing = self.crossing(row).and_then(|(from, line, nth)| {
+            let line = self.merged_line(line, false, window, cx)?;
+            let height = cx.density().code.line_height;
+            // Theirs starts past the slot its buttons are in.
+            let (start, slot) = match from {
+                ConflictSide::Theirs => (2. / 3., height * 2. + dp(8.)),
+                _ => (0., dp(0.)),
+            };
+            let copy = div()
+                .absolute()
+                .top_0()
+                .w(relative(1. / 3.))
+                .h(height)
+                .bg(colors.surface_app)
+                .child(
+                    div()
+                        .size_full()
+                        .bg(colors.conflict_fill)
+                        .child(DiffRow::new(LineKind::Conflict, None, line).narrow(true)),
+                );
+            let id = ElementId::Name(format!("slide-{nth}-{index}").into());
+            let slide = Animation::new(SLIDE).with_easing(ease_out_quint());
+            Some(copy.with_animation(id, slide, move |copy, delta| {
+                copy.left(relative(start + (1. / 3. - start) * delta))
+                    .ml(slot * (1. - delta))
+            }))
+        });
+        let center = pane().border_l_1().child(
+            div()
+                .when(crossing.is_some(), |center| center.invisible())
+                .child(center),
+        );
         div()
             .relative()
             .flex()
             .w_full()
             .when(band.is_some(), |row| row.bg(colors.conflict_fill))
             .child(pane().child(side(ours, ConflictSide::Ours)))
-            .child(pane().border_l_1().child(center))
+            .child(center)
             .child(
                 pane()
                     .border_l_1()
@@ -252,6 +363,7 @@ impl Editor {
             )
             .when(top, |row| row.child(edge().top_0()))
             .when(bottom, |row| row.child(edge().bottom_0()))
+            .children(crossing)
             .into_any_element()
     }
 
