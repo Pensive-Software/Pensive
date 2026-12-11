@@ -1,6 +1,8 @@
 //! A code editor over a document: it shows the document's diff in one of three modes, edits it
-//! from the keyboard, mouse and input method, and saves as the save setting says.
+//! from the keyboard, mouse and input method, settles a conflicted file's conflicts side by side,
+//! and saves as the save setting says.
 
+mod conflicts;
 mod definition;
 mod display_line;
 mod hover;
@@ -16,12 +18,13 @@ mod syntax;
 
 use std::ops::Range;
 
+use conflicts::Conflicts;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Subscription, Task, Window, px,
 };
 use hover::{HOVER_DELAY, HoverState};
-use model::{Document, LinesStamp, Rope, SyntaxViewport};
+use model::{Document, DocumentEvent, LinesStamp, Rope, SyntaxViewport};
 use settings::Scope;
 use theme::WindowTheme;
 
@@ -57,6 +60,10 @@ pub struct Editor {
     mode: Mode,
     /// Unchanged lines opened from folds in Changes mode, by line.
     revealed: Vec<Range<usize>>,
+    /// Whether Git has the file as conflicted. Marker lines in any other file are text of its own.
+    conflicted: bool,
+    /// The conflicts that show as their sides: a conflicted file's, outside Plain mode.
+    conflicts: Conflicts,
     rows: Vec<Row>,
     /// A syntax completion leaves it unchanged, so it only repaints the rows.
     rows_from: Option<LinesStamp>,
@@ -83,7 +90,7 @@ pub struct Editor {
     /// The settings it reads, its project's.
     scope: Scope,
     focus_handle: FocusHandle,
-    _document: Option<Subscription>,
+    _document: Option<[Subscription; 2]>,
     _release: Subscription,
     _blur: [Subscription; 2],
 }
@@ -102,6 +109,8 @@ impl Editor {
             document: None,
             mode: Mode::default(),
             revealed: Vec::new(),
+            conflicted: false,
+            conflicts: Conflicts::default(),
             rows: Vec::new(),
             rows_from: None,
             scroll: SmoothScroll::of(list.clone()),
@@ -129,8 +138,9 @@ impl Editor {
         self.document.as_ref()
     }
 
-    /// Shows `document` with the cursor on its first change. With auto-save, the document it
-    /// replaces saves first.
+    /// Shows `document` with the cursor on its first change, as a file that isn't conflicted
+    /// until [`Self::set_conflicted`] says so. With auto-save, the document it replaces saves
+    /// first.
     pub fn set_document(&mut self, document: Option<Entity<Document>>, cx: &mut Context<Self>) {
         if self.document == document {
             return;
@@ -139,7 +149,7 @@ impl Editor {
         self.release_syntax_viewport(cx);
         self.clear_hover(cx);
         self._document = document.as_ref().map(|document| {
-            cx.observe(document, |this, _, cx| {
+            let changed = cx.observe(document, |this, _, cx| {
                 this.clamp_selection(cx);
                 this.follow_text_under_hover(cx);
                 if this.rows_from != this.lines_stamp(cx) {
@@ -147,7 +157,15 @@ impl Editor {
                 } else {
                     cx.notify();
                 }
-            })
+            });
+            let edited = cx.subscribe(document, |this, _, event, _| {
+                if let DocumentEvent::Changed(change) = event {
+                    for edit in &change.edits {
+                        this.conflicts.follow(&edit.old, &edit.new);
+                    }
+                }
+            });
+            [changed, edited]
         });
         let first_change = document.as_ref().map_or(0, |document| {
             let document = document.read(cx);
@@ -170,6 +188,8 @@ impl Editor {
         self.definition = None;
         self.goal_column = None;
         self.revealed.clear();
+        self.conflicted = false;
+        self.conflicts = Conflicts::default();
         self.scroll_x = Pixels::ZERO;
         self.rows.clear();
         self.rows_from = None;
@@ -230,6 +250,9 @@ impl Editor {
     /// Rebuilds the rows from the document and tells the list which ones changed height.
     fn update_rows(&mut self, cx: &mut Context<Self>) {
         self.rows_from = self.lines_stamp(cx);
+        let shown = self.conflicted && self.mode != Mode::Plain && self.editable(cx);
+        self.conflicts.find(self.text(cx).filter(|_| shown));
+        self.leave_markers(cx);
         let rows = match &self.document {
             Some(document) => {
                 let document = document.read(cx);
@@ -240,13 +263,12 @@ impl Editor {
                     self.mode,
                     &self.revealed,
                     Some(cursor),
+                    self.conflicts.all(),
                 )
             }
             None => Vec::new(),
         };
-        splice_changed(&self.list, &self.rows, &rows, |old, new| {
-            old.is_fold() == new.is_fold()
-        });
+        splice_changed(&self.list, &self.rows, &rows, Row::as_tall_as);
         self.rows = rows;
         cx.notify();
     }
@@ -376,16 +398,21 @@ impl Editor {
     }
 
     /// Replaces the selection, or the bytes in `range`, with `text`, and puts the cursor after
-    /// it. Does nothing in a read-only document.
+    /// it. Does nothing in a read-only document, or where it would reach into a conflict's
+    /// marker line.
     fn insert(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
+        let range = self.selection.replaced(range);
+        if self.editable(cx) && !self.reaches_marker(&range, cx) {
+            self.edit(range, text, cx);
+        }
+    }
+
+    /// Replaces the bytes in `range` with `text` and puts the cursor after it.
+    fn edit(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         let Some(document) = self.document.clone() else {
             return;
         };
-        if !self.editable(cx) {
-            return;
-        }
         self.clear_hover(cx);
-        let range = self.selection.replaced(range);
         let lines = document.read(cx).text();
         let first = lines.byte_to_line(range.start);
         let removed = lines.byte_to_line(range.end) - first;
@@ -637,14 +664,16 @@ impl Focusable for Editor {
 mod tests {
     use std::{path::Path, sync::Arc};
 
+    use components::Answer;
     use gpui::{
         AppContext as _, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
         VisualTestContext, point,
     };
     use model::{
-        DocumentSide, FileKey, GitBackend, Projects, Source, TokenRole, Version,
+        ConflictSide, DocumentSide, FileKey, GitBackend, Projects, Source, TokenRole, Version,
         fixtures::{
-            self, FakeGit, FakeLanguageServers, LANGUAGE_SAMPLE, SYNTAX_SAMPLE, TARKKA_ROOT,
+            self, CONFLICTED_SAMPLE, FakeGit, FakeLanguageServers, HARBOR_ROOT, LANGUAGE_SAMPLE,
+            SYNTAX_SAMPLE, TARKKA_ROOT,
         },
     };
 
@@ -653,9 +682,19 @@ mod tests {
 
     const PATH: &str = "crates/theme/src/colors.rs";
 
-    /// An editor in a window, focused, on the sample file at `path` from `source`, with the
+    /// An editor in a window, focused, on tarkka's sample file at `path` from `source`, with the
     /// cursor at its start.
     async fn editor_on<'a>(
+        source: Source,
+        path: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Editor>, Arc<FakeGit>, &'a mut VisualTestContext) {
+        editor_in(TARKKA_ROOT, source, path, cx).await
+    }
+
+    /// [`editor_on`] a sample file of the repository at `root`.
+    async fn editor_in<'a>(
+        root: &str,
         source: Source,
         path: &str,
         cx: &'a mut TestAppContext,
@@ -672,11 +711,11 @@ mod tests {
             path: path.into(),
         };
         let open = projects.update(cx, |projects, cx| {
-            projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
+            projects.open_document(root.into(), key.clone(), cx)
         });
         open.await.unwrap();
         let document = projects.read_with(cx, |projects: &Projects, _| {
-            projects.document(Path::new(TARKKA_ROOT), &key).cloned()
+            projects.document(Path::new(root), &key).cloned()
         });
         let (editor, cx) =
             cx.add_window_view(|window, cx| Editor::new(Scope::Everywhere, window, cx));
@@ -858,6 +897,90 @@ mod tests {
         cx.simulate_input("x");
         cx.simulate_keystrokes("enter backspace");
         assert_eq!(text(&editor, cx), original);
+    }
+
+    /// An editor on the sample file a merge left two conflicts in, told that it's conflicted as
+    /// the project view tells it.
+    async fn conflicted_editor(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Editor>, &mut VisualTestContext) {
+        let source = Source::Uncommitted;
+        let (editor, _, cx) = editor_in(HARBOR_ROOT, source, CONFLICTED_SAMPLE, cx).await;
+        editor.update(cx, |editor, cx| editor.set_conflicted(true, cx));
+        (editor, cx)
+    }
+
+    fn side_labels(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> usize {
+        editor.read_with(cx, |editor, _| {
+            let label = |row: &&Row| matches!(row, Row::SideLabel { .. });
+            editor.rows.iter().filter(label).count()
+        })
+    }
+
+    #[gpui::test]
+    async fn only_a_conflicted_file_shows_its_conflicts_as_sides(cx: &mut TestAppContext) {
+        let source = Source::Uncommitted;
+        let (editor, _, cx) = editor_in(HARBOR_ROOT, source, CONFLICTED_SAMPLE, cx).await;
+        assert_eq!(side_labels(&editor, cx), 0);
+        editor.update(cx, |editor, cx| editor.set_conflicted(true, cx));
+        assert_eq!(side_labels(&editor, cx), 4);
+        editor.update(cx, |editor, cx| editor.set_mode(Mode::Plain, cx));
+        assert_eq!(side_labels(&editor, cx), 0);
+    }
+
+    #[gpui::test]
+    async fn answering_both_sides_settles_a_conflict_as_one_undo_step(cx: &mut TestAppContext) {
+        let (editor, cx) = conflicted_editor(cx).await;
+        let conflicted = text(&editor, cx);
+        editor.update(cx, |editor, cx| {
+            editor.answer(1, ConflictSide::Theirs, Answer::Accepted, cx);
+        });
+        assert_eq!(text(&editor, cx), conflicted);
+        editor.update(cx, |editor, cx| {
+            editor.answer(1, ConflictSide::Ours, Answer::Accepted, cx);
+        });
+        cx.run_until_parked();
+        let settled = text(&editor, cx);
+        // Theirs was answered first, so its lines come first.
+        assert!(settled.contains(
+            "    let size = base * scale;\n    let size = size.max(MIN_FONT);\n    \
+             size.round()\n    size.round()\n}"
+        ));
+        assert_eq!(side_labels(&editor, cx), 2);
+
+        editor.update_in(cx, |editor, window, cx| editor.undo(&Undo, window, cx));
+        cx.run_until_parked();
+        assert_eq!(text(&editor, cx), conflicted);
+        assert_eq!(side_labels(&editor, cx), 4);
+    }
+
+    #[gpui::test]
+    async fn the_cursor_and_edits_stay_off_marker_lines(cx: &mut TestAppContext) {
+        let (editor, cx) = conflicted_editor(cx).await;
+        let conflicted = text(&editor, cx);
+        let ours = "    window.scale_factor() * settings.ui_scale";
+        let ours_end = conflicted.find(ours).unwrap() + ours.len();
+        let theirs = conflicted.find("    window.scale_factor().max").unwrap();
+        let cursor = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.selection.cursor())
+        };
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.move_cursor(ours_end, false, window, cx)
+        });
+        // Past the end of ours is theirs, with the marker line between them stepped over.
+        cx.simulate_keystrokes("right");
+        assert_eq!(cursor(cx), theirs);
+        // Backspace there would join theirs onto the marker.
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(&editor, cx), conflicted);
+        cx.simulate_keystrokes("left");
+        assert_eq!(cursor(cx), ours_end);
+        cx.simulate_keystrokes("delete");
+        assert_eq!(text(&editor, cx), conflicted);
+        // Typing on a side's own line still edits it.
+        cx.simulate_input("x");
+        assert!(text(&editor, cx).contains(&format!("{ours}x\n=======")));
     }
 
     #[gpui::test]

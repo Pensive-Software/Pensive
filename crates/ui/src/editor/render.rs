@@ -1,15 +1,20 @@
-//! Draws the editor: its rows, the folds between them, and the text it scrolls.
+//! Draws the editor: its rows, the folds between them, each conflict's labels, and the text it
+//! scrolls.
 
 use std::ops::Range;
 
-use components::{Button, ButtonGroup, ButtonStyle, DiffRow, IconName, LineKind};
+use components::{
+    Answer, AnswerButtons, Button, ButtonGroup, ButtonStyle, ConflictEdge, DiffRow, IconName,
+    LineKind, SideLabel,
+};
 use gpui::{
     AnchoredPositionMode, AnyElement, App, Context, CursorStyle, ElementId, ElementInputHandler,
-    MouseButton, TextRun, UnderlineStyle, WeakEntity, Window, anchored, canvas, deferred, div,
-    list, point, prelude::*,
+    Hsla, MouseButton, TextRun, UnderlineStyle, WeakEntity, Window, anchored, canvas, deferred,
+    div, list, point, prelude::*,
 };
 use model::{
-    Diagnostic, DiagnosticSeverity, Document, DocumentSide, SyntaxViewport, changed_words,
+    ConflictSide, Diagnostic, DiagnosticSeverity, Document, DocumentSide, SyntaxViewport,
+    changed_words,
 };
 use theme::{ActiveTheme, ThemeColors, Typeset, dp};
 
@@ -39,14 +44,19 @@ impl Editor {
         let marks = self.mode != Mode::Plain;
         let word = |kind: LineKind| kind.word_fill(colors);
         let display_line =
-            |side, start, text: String, highlights: &[_], marked: Option<&Range<usize>>| {
-                let foregrounds = foregrounds(
-                    document.syntax_spans(&self.syntax_viewport, side),
-                    start,
-                    &text,
-                    &colors.syntax,
-                );
-                let base = window.text_style().to_run(text.len());
+            |side, start, text: String, highlights: &[_], marked: Option<&Range<usize>>, dimmed| {
+                let mut base = window.text_style().to_run(text.len());
+                let foregrounds = if dimmed {
+                    base.color = colors.text_disabled;
+                    Vec::new()
+                } else {
+                    foregrounds(
+                        document.syntax_spans(&self.syntax_viewport, side),
+                        start,
+                        &text,
+                        &colors.syntax,
+                    )
+                };
                 // Only the file in the worktree is analyzed.
                 let (problems, hints, link) = match side {
                     DocumentSide::New => (
@@ -66,67 +76,64 @@ impl Editor {
                 let styles = runs(&text, base, &foregrounds, highlights, underlines);
                 DisplayLine::compose(start, text, styles, &hints).into()
             };
-        match row.clone() {
-            Row::Line { line, added, pair } => {
-                let kind = if added && marks {
-                    LineKind::Added
-                } else {
-                    LineKind::Context
-                };
-                let (start, text) = movement::line(document.text(), line);
-                let end = start + text.len();
-                let highlights: Vec<_> = match (pair, word(kind)) {
-                    (Some(pair), Some(color)) if marks => {
-                        changed_words(document.base_line(pair), &text)
-                            .1
-                            .into_iter()
-                            .map(|range| (range, color))
-                            .collect()
-                    }
-                    _ => Vec::new(),
-                };
-                let selected = &self.selection.range;
-                let selection = (selected.start <= end
-                    && selected.end >= start
-                    && !selected.is_empty())
-                .then(|| {
-                    let from = selected.start.max(start);
-                    let to = selected.end.min(end);
-                    (from..to, selected.end > end)
-                });
-                let cursor = self.selection.cursor();
-                let focused = self.focus_handle.is_focused(window);
-                let marked = self
-                    .selection
-                    .marked
-                    .as_ref()
-                    .and_then(|range| local_range(&text, start, range));
-                let element = LineElement {
-                    display: display_line(
-                        DocumentSide::New,
-                        start,
-                        text,
-                        &highlights,
-                        marked.as_ref(),
-                    ),
-                    interaction: Some(LineInteraction {
-                        line,
-                        selection,
-                        cursor: (focused && (start..=end).contains(&cursor)).then_some(cursor),
-                        autoscroll: self.autoscroll.then(|| this.clone()),
-                        layouts: self.layouts.clone(),
-                    }),
-                    scroll_x: self.scroll_x,
-                };
-                let row = DiffRow::new(kind, Some(line + 1), element);
-                let Some((x, card)) = self.hover_card(line, cx) else {
-                    return row.into_any_element();
-                };
-                let margin = dp(8.).to_pixels(window.rem_size());
-                let hovered = this.clone();
-                // Right below the row, so the pointer reaches it without crossing other text,
-                // from where it rests, and inside the window.
-                let card = anchored()
+        // A line of the text, which the cursor can sit on. `replaced` is the committed line it
+        // took the place of and the fill for the words that differ from it.
+        let text_line = |line: usize, kind, dimmed, replaced: Option<(usize, Hsla)>| {
+            let (start, text) = movement::line(document.text(), line);
+            let end = start + text.len();
+            let highlights: Vec<_> = replaced
+                .map(|(pair, color)| {
+                    changed_words(document.base_line(pair), &text)
+                        .1
+                        .into_iter()
+                        .map(|range| (range, color))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let selected = &self.selection.range;
+            let selection = (selected.start <= end
+                && selected.end >= start
+                && !selected.is_empty())
+            .then(|| {
+                let from = selected.start.max(start);
+                let to = selected.end.min(end);
+                (from..to, selected.end > end)
+            });
+            let cursor = self.selection.cursor();
+            let focused = self.focus_handle.is_focused(window);
+            let marked = self
+                .selection
+                .marked
+                .as_ref()
+                .and_then(|range| local_range(&text, start, range));
+            let element = LineElement {
+                display: display_line(
+                    DocumentSide::New,
+                    start,
+                    text,
+                    &highlights,
+                    marked.as_ref(),
+                    dimmed,
+                ),
+                interaction: Some(LineInteraction {
+                    line,
+                    selection,
+                    cursor: (focused && (start..=end).contains(&cursor)).then_some(cursor),
+                    autoscroll: self.autoscroll.then(|| this.clone()),
+                    layouts: self.layouts.clone(),
+                }),
+                scroll_x: self.scroll_x,
+            };
+            let row = DiffRow::new(kind, Some(line + 1), element);
+            let Some((x, card)) = self.hover_card(line, cx) else {
+                return row.into_any_element();
+            };
+            let margin = dp(8.).to_pixels(window.rem_size());
+            let hovered = this.clone();
+            // Right below the row, so the pointer reaches it without crossing other text,
+            // from where it rests, and inside the window.
+            let card =
+                anchored()
                     .position_mode(AnchoredPositionMode::Local)
                     .position(point(x, window.line_height()))
                     .snap_to_window_with_margin(margin)
@@ -137,18 +144,39 @@ impl Editor {
                                 .ok();
                         },
                     ));
-                div()
-                    .relative()
-                    .child(row)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .child(deferred(card).with_priority(1)),
-                    )
-                    .into_any_element()
+            div()
+                .relative()
+                .child(row)
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .child(deferred(card).with_priority(1)),
+                )
+                .into_any_element()
+        };
+        match row.clone() {
+            Row::Line { line, added, pair } => {
+                let kind = if added && marks {
+                    LineKind::Added
+                } else {
+                    LineKind::Context
+                };
+                text_line(line, kind, false, pair.zip(word(kind)).filter(|_| marks))
             }
+            Row::Sided {
+                line,
+                conflict,
+                side,
+            } => {
+                // What won't go into the result reads as set aside.
+                let dimmed = side == ConflictSide::Base
+                    || self.conflicts.answer(conflict, side) == Some(Answer::Dismissed);
+                text_line(line, LineKind::Conflict, dimmed, None)
+            }
+            Row::SideLabel { conflict, side } => self.render_side_label(conflict, side, this),
+            Row::ConflictEnd => ConflictEdge.into_any_element(),
             Row::Removed { line, pair } => {
                 let text = document.base_line(line);
                 let highlights: Vec<_> = pair
@@ -171,6 +199,7 @@ impl Editor {
                         text.to_owned(),
                         &highlights,
                         None,
+                        false,
                     ),
                     scroll_x: self.scroll_x,
                     interaction: None,
@@ -183,6 +212,46 @@ impl Editor {
             }
             Row::Fold { lines, down, up } => self.render_fold(lines, down, up, this, cx),
         }
+    }
+
+    /// Whose side of a conflict the lines under it are and what Git calls it, then the buttons
+    /// that answer for it, or the answer it has. The base both sides started from has neither.
+    fn render_side_label(
+        &self,
+        index: usize,
+        side: ConflictSide,
+        this: &WeakEntity<Self>,
+    ) -> AnyElement {
+        let Some(conflict) = self.conflicts.all().get(index) else {
+            return div().into_any_element();
+        };
+        let (name, arrow) = match side {
+            ConflictSide::Ours => ("Ours", Some(IconName::ChevronsRight)),
+            ConflictSide::Base => ("Base", None),
+            ConflictSide::Theirs => ("Theirs", Some(IconName::ChevronsLeft)),
+        };
+        let label = SideLabel::new(name, conflict.label(side).to_owned()).muted(arrow.is_none());
+        let label = match arrow {
+            Some(arrow) => {
+                let this = this.clone();
+                let id = ElementId::Name(format!("answer-{index}-{name}").into());
+                label.trailing(
+                    AnswerButtons::new(id, arrow)
+                        .answer(self.conflicts.answer(index, side))
+                        .on_answer(move |answer, _, cx| {
+                            this.update(cx, |this, cx| this.answer(index, side, answer, cx))
+                                .ok();
+                        }),
+                )
+            }
+            None => label,
+        };
+        div()
+            .cursor(CursorStyle::Arrow)
+            // A click on a label is for its buttons, not for placing the cursor.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(label)
+            .into_any_element()
     }
 
     /// Buttons that show hidden lines from the top, from the bottom, or all of them, then how

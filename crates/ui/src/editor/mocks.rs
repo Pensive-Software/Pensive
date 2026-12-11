@@ -1,16 +1,20 @@
 use std::{path::Path, sync::Arc};
 
+use components::Answer;
 use gpui::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
     div,
 };
 use mock::Mock;
 use model::{
-    FileKey, Source,
-    fixtures::{self, FakeLanguageServers, LANGUAGE_SAMPLE, SYNTAX_SAMPLE, TARKKA_ROOT},
+    ConflictSide, FileKey, Source,
+    fixtures::{
+        self, CONFLICTED_SAMPLE, FakeLanguageServers, HARBOR_ROOT, LANGUAGE_SAMPLE, SYNTAX_SAMPLE,
+        TARKKA_ROOT,
+    },
 };
 use settings::Scope;
-use theme::{ActiveTheme, Theme, dp};
+use theme::{ActiveTheme, DensityPreset, Theme, dp};
 
 use super::{Editor, Mode};
 
@@ -72,11 +76,71 @@ pub(crate) fn mocks() -> Vec<Mock> {
             )
         })
         .size(760., 620.),
+        // A conflicted file: each conflict as its two sides, waiting for their answers.
+        Mock::new("editor", "conflicts", |window, cx| {
+            conflicted(&[], window, cx)
+        })
+        .size(712., 440.),
+        Mock::new("editor", "conflicts_dense", |window, cx| {
+            cx.set_global(DensityPreset::Dense.density());
+            conflicted(&[], window, cx)
+        })
+        .size(712., 360.),
+        // One side answered, which waits for the other side's answer.
+        Mock::new("editor", "conflict_side_accepted", |window, cx| {
+            conflicted(&[(ConflictSide::Ours, Answer::Accepted)], window, cx)
+        })
+        .size(712., 440.),
+        Mock::new("editor", "conflict_side_dismissed", |window, cx| {
+            conflicted(&[(ConflictSide::Theirs, Answer::Dismissed)], window, cx)
+        })
+        .size(712., 440.),
+        // Both sides answered, so the first conflict is the side that was accepted.
+        Mock::new("editor", "conflict_settled", |window, cx| {
+            const ANSWERS: &[(ConflictSide, Answer)] = &[
+                (ConflictSide::Ours, Answer::Accepted),
+                (ConflictSide::Theirs, Answer::Dismissed),
+            ];
+            conflicted(ANSWERS, window, cx)
+        })
+        .size(712., 440.),
     ]
 }
 
 fn editor(mode: Mode, source: Source, window: &mut Window, cx: &mut App) -> AnyView {
-    open(SYNTAX_SAMPLE, mode, source, None, window, cx)
+    open(
+        TARKKA_ROOT,
+        SYNTAX_SAMPLE,
+        mode,
+        source,
+        |_, _, _| {},
+        window,
+        cx,
+    )
+}
+
+/// The sample file a merge left two conflicts in, after the first one's sides got `answers`.
+fn conflicted(
+    answers: &'static [(ConflictSide, Answer)],
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    let answer = move |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| {
+        editor.set_conflicted(true, cx);
+        for &(side, answer) in answers {
+            editor.answer(0, side, answer, cx);
+        }
+    };
+    let source = Source::Uncommitted;
+    open(
+        HARBOR_ROOT,
+        CONFLICTED_SAMPLE,
+        Mode::File,
+        source,
+        answer,
+        window,
+        cx,
+    )
 }
 
 /// Where the pointer is, on the first occurrence of some text.
@@ -89,21 +153,41 @@ enum Pointer {
 /// The Rust sample, analyzed by the fake language server, with the pointer on it when there's
 /// a `pointer`.
 fn language(mode: Mode, pointer: Option<Pointer>, window: &mut Window, cx: &mut App) -> AnyView {
+    let point = move |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+        let (Some(pointer), Some(text)) = (pointer, editor.text(cx)) else {
+            return;
+        };
+        let (Pointer::Rests(on) | Pointer::HoldsCtrl(on)) = pointer;
+        let offset = text.to_string().find(on).expect("the sample has the text");
+        match pointer {
+            Pointer::Rests(_) => {
+                // About where the text is, past the line numbers.
+                let x = dp(300.).to_pixels(window.rem_size());
+                editor.hover(offset, x, cx);
+            }
+            Pointer::HoldsCtrl(_) => editor.show_link(offset, cx),
+        }
+    };
+    let source = Source::Uncommitted;
     open(
+        TARKKA_ROOT,
         LANGUAGE_SAMPLE,
         mode,
-        Source::Uncommitted,
-        pointer,
+        source,
+        point,
         window,
         cx,
     )
 }
 
+/// An editor in `mode` on the sample file at `path` in the repository at `root`. Once the file
+/// is open, `then` puts the editor in the state to show.
 fn open(
+    root: &'static str,
     path: &str,
     mode: Mode,
     source: Source,
-    pointer: Option<Pointer>,
+    then: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
@@ -118,32 +202,17 @@ fn open(
         path: path.into(),
     };
     let open = projects.update(cx, |projects, cx| {
-        projects.open_document(TARKKA_ROOT.into(), key.clone(), cx)
+        projects.open_document(root.into(), key.clone(), cx)
     });
     let editor = cx.new(|cx| {
         cx.spawn_in(window, async move |editor, cx| {
             open.await.expect("the sample opens");
             editor
                 .update_in(cx, |editor: &mut Editor, window, cx| {
-                    let document = projects
-                        .read(cx)
-                        .document(Path::new(TARKKA_ROOT), &key)
-                        .cloned();
+                    let document = projects.read(cx).document(Path::new(root), &key).cloned();
                     editor.set_mode(mode, cx);
-                    editor.set_document(document.clone(), cx);
-                    if let (Some(pointer), Some(document)) = (pointer, document) {
-                        let (Pointer::Rests(on) | Pointer::HoldsCtrl(on)) = pointer;
-                        let text = document.read(cx).text().to_string();
-                        let offset = text.find(on).expect("the sample has the text");
-                        match pointer {
-                            Pointer::Rests(_) => {
-                                // About where the text is, past the line numbers.
-                                let x = dp(300.).to_pixels(window.rem_size());
-                                editor.hover(offset, x, cx);
-                            }
-                            Pointer::HoldsCtrl(_) => editor.show_link(offset, cx),
-                        }
-                    }
+                    editor.set_document(document, cx);
+                    then(editor, window, cx);
                 })
                 .ok();
         })
